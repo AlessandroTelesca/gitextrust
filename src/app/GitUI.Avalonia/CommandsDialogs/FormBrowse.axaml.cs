@@ -264,11 +264,109 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
 
     public RevisionGridControl RevisionGridControl => RevisionGrid;
 
+    // The Diff and File tree pages are created when their tab is first selected (or when code needs them),
+    // not while the window is built: the default page is the commit info and these are costly to construct.
+    private RevisionDiffControl? _revisionDiff;
+    private RevisionDiffControl? _fileTree;
+    private RelativePath? _pendingFallbackFollowedFile;
+
+    private static readonly TimeSpan FirstActivationRefreshWindow = TimeSpan.FromSeconds(2);
+    private bool _activatedBefore;
+    private bool _splitterPositionsSet;
+    private long _lastActivatePass;
+
+    /// <summary>Gets the Diff page's control, creating it on first use.</summary>
+    internal RevisionDiffControl revisionDiff => _revisionDiff ?? CreateRevisionDiff();
+
+    /// <summary>Gets the File tree page's control, creating it on first use.</summary>
+    internal RevisionDiffControl fileTree => _fileTree ?? CreateFileTree();
+
+    /// <summary>Gets whether the control is displayed in this window (an inactive tab's content is detached).</summary>
+    private bool IsShownInThisForm(RevisionDiffControl? control)
+        => control is { IsEffectivelyVisible: true } && TopLevel.GetTopLevel(control) == this;
+
+    /// <summary>Creates the content of the selected workspace page, if it is one of the lazily created ones.</summary>
+    private void EnsureSelectedTabContent()
+    {
+        object? selected = CommitInfoTabControl.SelectedItem;
+        if (ReferenceEquals(selected, DiffTabPage))
+        {
+            _ = revisionDiff;
+        }
+        else if (ReferenceEquals(selected, TreeTabPage))
+        {
+            _ = fileTree;
+        }
+    }
+
+    private RevisionDiffControl CreateRevisionDiff()
+    {
+        RevisionDiffControl control = BuildPageContent(DiffTabPage);
+        _revisionDiff = control;
+        if (_hasRuntimeCommands)
+        {
+            control.UICommandsSource = this;
+            control.Bind(RevisionGrid, RevisionGrid, () => fileTree, () => RevisionGrid.CurrentFilter.PathFilter, RefreshGitStatusMonitor);
+        }
+
+        InitializeLazyPage(control, DiffTabPage);
+        return control;
+    }
+
+    private RevisionDiffControl CreateFileTree()
+    {
+        RevisionDiffControl control = BuildPageContent(TreeTabPage);
+        _fileTree = control;
+        if (_hasRuntimeCommands)
+        {
+            control.UICommandsSource = this;
+            control.Bind(RevisionGrid, RevisionGrid, revisionFileTree: null, () => RevisionGrid.CurrentFilter.PathFilter, RefreshGitStatusMonitor, requestBlame: _isFileHistoryMode);
+        }
+
+        InitializeLazyPage(control, TreeTabPage);
+        return control;
+    }
+
+    // The page's XAML template declares the control (its name and margin), which keeps the input metadata generated from the
+    // XAML and the Designer unchanged; it is instantiated here instead of while the window is built.
+    private static RevisionDiffControl BuildPageContent(SourceControls.TabPage page)
+        => (RevisionDiffControl)((Avalonia.Controls.Templates.IDataTemplate)page.Resources["PageContent"]!).Build(null)!;
+
+    private void InitializeLazyPage(RevisionDiffControl control, SourceControls.TabPage page)
+    {
+        // The source Designer's TabIndex for these controls, which the metadata applies to the controls it finds by name.
+        KeyboardNavigation.SetTabIndex(control, 0);
+        AutomationProperties.SetAutomationId(control, control.Name!);
+
+        if (_pendingFallbackFollowedFile is { } fallback)
+        {
+            control.FallbackFollowedFile = fallback;
+        }
+
+        if (_splitterPositionsSet && _splitterManager is not null)
+        {
+            // Created after SetSplitterPositions: register and restore here. Pages created earlier are registered there.
+            int registered = _splitterManager.SplitterCount;
+            control.InitSplitterManager(_splitterManager);
+            _splitterManager.RestoreSplittersAddedSince(registered);
+        }
+
+        page.Content = control;
+        if (_hasRuntimeCommands)
+        {
+            control.RegisterGitHostingPluginInBlameControl();
+        }
+    }
+
     public FormBrowse()
     {
         _commitDataManager = new CommitDataManager(() => Module);
         _commitDataManager.RevisionDetailsLoaded += (_, _) => RevisionGrid.InvalidateVisual();
         InitializeComponent();
+
+        // The designer shows (and the parity captures read) every page, so nothing is deferred there.
+        _ = revisionDiff;
+        _ = fileTree;
         WindowsCloseRequests.Install(this, WndProc);
         commitInfoBelowHost.SizeChanged += CommitInfoHost_SizeChanged;
         commitInfoLeftHost.SizeChanged += CommitInfoHost_SizeChanged;
@@ -333,8 +431,6 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
         RevisionGrid.UICommandsSource = this;
         RevisionInfo.UICommandsSource = this;
         RevisionGrid.ShowBuildServerInfo = true;
-        revisionDiff.UICommandsSource = this;
-        fileTree.UICommandsSource = this;
         notificationBarBisectInProgress.UICommandsSource = this;
         notificationBarGitActionInProgress.UICommandsSource = this;
         _consoleEmulatorsRegistry = UICommands.GetService(typeof(IConsoleEmulatorsRegistry)) as IConsoleEmulatorsRegistry;
@@ -346,14 +442,13 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
         RevisionGrid.SuspendRefreshRevisions();
 
         ToolStripFilters.Bind(() => Module, RevisionGrid);
-        revisionDiff.Bind(RevisionGrid, RevisionGrid, fileTree, () => RevisionGrid.CurrentFilter.PathFilter, RefreshGitStatusMonitor);
-        fileTree.Bind(RevisionGrid, RevisionGrid, revisionFileTree: null, () => RevisionGrid.CurrentFilter.PathFilter, RefreshGitStatusMonitor, requestBlame: _isFileHistoryMode);
         _splitterManager = new(settingsSource);
         InitRevisionGrid(args.SelectedId, args.FirstId, args.IsFileHistoryMode);
 
         InitCommitDetails();
         RevisionInfo.CommandClicked += RevisionInfo_CommandClicked;
         CommitInfoTabControl.SelectionChanged += CommitInfoTabControl_SelectedIndexChanged;
+        EnsureSelectedTabContent();
 
         refreshToolStripMenuItem.Click += RefreshToolStripMenuItemClick;
         refreshDashboardToolStripMenuItem.Click += RefreshDashboardToolStripMenuItemClick;
@@ -571,11 +666,11 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
         {
             if (CommitInfoTabControl.SelectedItem == DiffTabPage)
             {
-                revisionDiff.RefreshArtificial();
+                _revisionDiff?.RefreshArtificial();
             }
             else if (CommitInfoTabControl.SelectedItem == TreeTabPage)
             {
-                fileTree.RefreshArtificial();
+                _fileTree?.RefreshArtificial();
             }
         }
 
@@ -671,7 +766,17 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
 
         _windowsJumpListManager?.EnableThumbnailToolbar(_dashboard?.IsVisible is not true && Module.IsValidGitWorkingDir());
 
-        Dispatcher.UIThread.Post(OnActivate);
+        // The first activation comes with the window being shown, while the initialization of the repository has
+        // just refreshed (or is about to refresh) the same state. Later activations refresh what changed meanwhile.
+        bool firstActivation = !_activatedBefore;
+        _activatedBefore = true;
+        bool redundant = firstActivation
+            && (_lastActivatePass == 0 || Stopwatch.GetElapsedTime(_lastActivatePass) < FirstActivationRefreshWindow);
+        if (!redundant)
+        {
+            Dispatcher.UIThread.Post(OnActivate);
+        }
+
         base.OnActivated(e);
     }
 
@@ -721,8 +826,8 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
         _gitStatusMonitor?.Dispose();
         _windowsJumpListManager?.Dispose();
         ((IDisposable)RevisionGrid).Dispose();
-        revisionDiff.CancelBackgroundTasks();
-        fileTree.CancelBackgroundTasks();
+        _revisionDiff?.CancelBackgroundTasks();
+        _fileTree?.CancelBackgroundTasks();
         _loadOperations.JoinPendingOperations();
 
         if (_ownsSubmoduleStatusProvider)
@@ -731,8 +836,8 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
         }
 
         // Avalonia does not dispose the child controls when the owner closes.
-        ((IDisposable)revisionDiff).Dispose();
-        ((IDisposable)fileTree).Dispose();
+        (_revisionDiff as IDisposable)?.Dispose();
+        (_fileTree as IDisposable)?.Dispose();
 
         _loadOperationsCancellationTokenSource.Dispose();
         (_terminal as IDisposable)?.Dispose();
@@ -1169,8 +1274,8 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
 
         UpdateRepositoryHostsMenu();
         UpdatePluginMenu(Module.IsValidGitWorkingDir());
-        revisionDiff.RegisterGitHostingPluginInBlameControl();
-        fileTree.RegisterGitHostingPluginInBlameControl();
+        _revisionDiff?.RegisterGitHostingPluginInBlameControl();
+        _fileTree?.RegisterGitHostingPluginInBlameControl();
     }
 
     /// <summary>
@@ -1383,6 +1488,8 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
             return;
         }
 
+        _lastActivatePass = Stopwatch.GetTimestamp();
+
         // check if we are in the middle of bisect
         notificationBarBisectInProgress.RefreshBisect();
 
@@ -1430,14 +1537,14 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
     {
         // Inactive Avalonia tab content is detached and can retain effective visibility.
         // Source Control.Visible excludes that page as well as a collapsed parent pane.
-        if (fileTree.IsEffectivelyVisible && TopLevel.GetTopLevel(fileTree) == this)
+        if (_fileTree is not null && IsShownInThisForm(_fileTree))
         {
-            return fileTree.ScriptOptionsProvider;
+            return _fileTree.ScriptOptionsProvider;
         }
 
-        if (revisionDiff.IsEffectivelyVisible && TopLevel.GetTopLevel(revisionDiff) == this)
+        if (_revisionDiff is not null && IsShownInThisForm(_revisionDiff))
         {
-            return revisionDiff.ScriptOptionsProvider;
+            return _revisionDiff.ScriptOptionsProvider;
         }
 
         return base.GetScriptOptionsProvider();
@@ -1798,7 +1905,7 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
     {
         UICommands.StartResetChangesDialog(this, Module.GetWorkTreeFiles(), onlyWorkTree: false);
         RefreshGitStatusMonitor();
-        revisionDiff.RefreshArtificial();
+        _revisionDiff?.RefreshArtificial();
     }
 
     private void RunMergetoolToolStripMenuItemClick(object sender, EventArgs e)
@@ -1903,8 +2010,8 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
         RevisionGrid.ReloadHotkeys();
         RevisionGrid.ReloadTranslation();
         RevisionInfo.ReloadHotkeys();
-        fileTree.ReloadHotkeys();
-        revisionDiff.ReloadHotkeys();
+        _fileTree?.ReloadHotkeys();
+        _revisionDiff?.ReloadHotkeys();
         repoObjectsTree.ReloadHotkeys();
         SetShortcutKeyDisplayStringsFromHotkeySettings();
         _NO_TRANSLATE_WorkingDir.RefreshShortcutKeys(Hotkeys);
@@ -1922,14 +2029,14 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
         CancellationToken cancellationToken = _loadOperationsCancellationTokenSource.Token;
         _loadOperations.FileAndForget(async () =>
         {
-            revisionDiff.CancelLoadCustomDifftools();
+            _revisionDiff?.CancelLoadCustomDifftools();
             RevisionGrid.CancelLoadCustomDifftools();
 
             await new CustomDiffMergeToolProvider().ClearAsync(isDiff: true);
 
             // The tool lists are created when the forms are init, must be redone after clearing the cache
             await _loadOperations.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
-            revisionDiff.LoadCustomDifftools();
+            _revisionDiff?.LoadCustomDifftools();
             RevisionGrid.LoadCustomDifftools();
         });
 
@@ -2215,6 +2322,7 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
             return;
         }
 
+        EnsureSelectedTabContent();
         object? selectedTab = CommitInfoTabControl.SelectedItem;
         bool selectingGpgInfo = selectedTab == GpgInfoTabPage;
         if (!selectingGpgInfo)
@@ -2407,7 +2515,7 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
                 // If we're applying custom branch or revision filters - reset them
                 RevisionGrid.ResetAllFilters();
                 ToolStripFilters.ClearQuickFilters();
-                revisionDiff.RepositoryChanged();
+                _revisionDiff?.RepositoryChanged();
 
                 _selectedRevisionUpdatedTargets = UpdateTargets.None;
             }
@@ -2803,12 +2911,12 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
                 RevisionInfo.Focus();
                 break;
             case Command.FocusDiff:
-                bool diffAlreadyContainedFocus = revisionDiff.IsKeyboardFocusWithin;
+                bool diffAlreadyContainedFocus = _revisionDiff?.IsKeyboardFocusWithin == true;
                 CommitInfoTabControl.SelectedItem = DiffTabPage;
                 revisionDiff.SwitchFocus(diffAlreadyContainedFocus);
                 break;
             case Command.FocusFileTree:
-                bool fileTreeAlreadyContainedFocus = fileTree.IsKeyboardFocusWithin;
+                bool fileTreeAlreadyContainedFocus = _fileTree?.IsKeyboardFocusWithin == true;
                 CommitInfoTabControl.SelectedItem = TreeTabPage;
                 fileTree.SwitchFocus(fileTreeAlreadyContainedFocus);
                 break;
@@ -2863,8 +2971,8 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
             case Command.OpenWithDifftoolFirstToLocal: OpenWithDifftoolFirstToLocal(); break;
             case Command.OpenWithDifftoolSelectedToLocal: OpenWithDifftoolSelectedToLocal(); break;
             case Command.EditFile: EditFile(); break;
-            case Command.OpenAsTempFile when fileTree.IsEffectivelyVisible && TopLevel.GetTopLevel(fileTree) == this: fileTree.ExecuteCommand(RevisionDiffControl.Command.OpenAsTempFile); break;
-            case Command.OpenAsTempFileWith when fileTree.IsEffectivelyVisible && TopLevel.GetTopLevel(fileTree) == this: fileTree.ExecuteCommand(RevisionDiffControl.Command.OpenAsTempFileWith); break;
+            case Command.OpenAsTempFile when IsShownInThisForm(_fileTree): _fileTree!.ExecuteCommand(RevisionDiffControl.Command.OpenAsTempFile); break;
+            case Command.OpenAsTempFileWith when IsShownInThisForm(_fileTree): _fileTree!.ExecuteCommand(RevisionDiffControl.Command.OpenAsTempFileWith); break;
             case Command.ToggleBetweenArtificialAndHeadCommits: RevisionGrid?.ExecuteCommand(RevisionGridControl.Command.ToggleBetweenArtificialAndHeadCommits); break;
             case Command.GoToChild: RestoreFileStatusListFocus(() => RevisionGrid?.ExecuteCommand(RevisionGridControl.Command.GoToChild)); break;
             case Command.GoToParent: RestoreFileStatusListFocus(() => RevisionGrid?.ExecuteCommand(RevisionGridControl.Command.GoToParent)); break;
@@ -2884,53 +2992,53 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
 
         void OpenWithDifftool()
         {
-            if (revisionDiff.IsEffectivelyVisible && TopLevel.GetTopLevel(revisionDiff) == this)
+            if (IsShownInThisForm(_revisionDiff))
             {
-                revisionDiff.ExecuteCommand(RevisionDiffControl.Command.OpenWithDifftool);
+                _revisionDiff!.ExecuteCommand(RevisionDiffControl.Command.OpenWithDifftool);
             }
-            else if (fileTree.IsEffectivelyVisible && TopLevel.GetTopLevel(fileTree) == this)
+            else if (IsShownInThisForm(_fileTree))
             {
-                fileTree.ExecuteCommand(RevisionDiffControl.Command.OpenWithDifftool);
+                _fileTree!.ExecuteCommand(RevisionDiffControl.Command.OpenWithDifftool);
             }
         }
 
         void OpenWithDifftoolFirstToLocal()
         {
-            if (revisionDiff.IsEffectivelyVisible && TopLevel.GetTopLevel(revisionDiff) == this)
+            if (IsShownInThisForm(_revisionDiff))
             {
-                revisionDiff.ExecuteCommand(RevisionDiffControl.Command.OpenWithDifftoolFirstToLocal);
+                _revisionDiff!.ExecuteCommand(RevisionDiffControl.Command.OpenWithDifftoolFirstToLocal);
             }
         }
 
         void OpenWithDifftoolSelectedToLocal()
         {
-            if (revisionDiff.IsEffectivelyVisible && TopLevel.GetTopLevel(revisionDiff) == this)
+            if (IsShownInThisForm(_revisionDiff))
             {
-                revisionDiff.ExecuteCommand(RevisionDiffControl.Command.OpenWithDifftoolSelectedToLocal);
+                _revisionDiff!.ExecuteCommand(RevisionDiffControl.Command.OpenWithDifftoolSelectedToLocal);
             }
         }
 
         void EditFile()
         {
-            if (revisionDiff.IsEffectivelyVisible && TopLevel.GetTopLevel(revisionDiff) == this)
+            if (IsShownInThisForm(_revisionDiff))
             {
-                revisionDiff.ExecuteCommand(RevisionDiffControl.Command.EditFile);
+                _revisionDiff!.ExecuteCommand(RevisionDiffControl.Command.EditFile);
             }
-            else if (fileTree.IsEffectivelyVisible && TopLevel.GetTopLevel(fileTree) == this)
+            else if (IsShownInThisForm(_fileTree))
             {
-                fileTree.ExecuteCommand(RevisionDiffControl.Command.EditFile);
+                _fileTree!.ExecuteCommand(RevisionDiffControl.Command.EditFile);
             }
         }
 
         void RestoreFileStatusListFocus(Action action)
         {
-            bool restoreFocus = revisionDiff.IsKeyboardFocusWithin;
+            bool restoreFocus = _revisionDiff?.IsKeyboardFocusWithin == true;
 
             action();
 
             if (restoreFocus)
             {
-                revisionDiff.SwitchFocus(alreadyContainedFocus: false);
+                _revisionDiff!.SwitchFocus(alreadyContainedFocus: false);
             }
         }
     }
@@ -3064,8 +3172,10 @@ public partial class FormBrowse : GitModuleForm, IBrowseRepo
                 visibilityControls: outputHistoryPanelController.VisibilityControls);
         }
 
-        revisionDiff.InitSplitterManager(_splitterManager);
-        fileTree.InitSplitterManager(_splitterManager);
+        // Pages not created yet register their splitters when they are.
+        _revisionDiff?.InitSplitterManager(_splitterManager);
+        _fileTree?.InitSplitterManager(_splitterManager);
+        _splitterPositionsSet = true;
         _splitterManager.RestoreSplitters();
 
         double GetCommitInfoWidth()

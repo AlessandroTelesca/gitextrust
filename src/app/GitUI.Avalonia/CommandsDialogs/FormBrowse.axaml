@@ -553,14 +553,25 @@ compat:TranslationCompat.UseToolTipText="True" Header="_Manage stashes..." ToolT
                    Classes="gitextensions-workspace-tab"
                    Header="Diff"
                    Icon="{x:Static properties:Images.Diff}">
-            <!-- Native TabPage's display rectangle leaves a one-DIP side/bottom inset. -->
-            <commandsDialogs:RevisionDiffControl x:Name="revisionDiff" Margin="1,0,1,1" />
+            <!-- The page content is created from this template when the page is first needed
+                 (FormBrowse.CreateRevisionDiff), not while the window is built.
+                 Native TabPage's display rectangle leaves a one-DIP side/bottom inset. -->
+            <wf:TabPage.Resources>
+              <DataTemplate x:Key="PageContent">
+                <commandsDialogs:RevisionDiffControl x:Name="revisionDiff" Margin="1,0,1,1" />
+              </DataTemplate>
+            </wf:TabPage.Resources>
           </wf:TabPage>
           <wf:TabPage x:Name="TreeTabPage"
                    Classes="gitextensions-workspace-tab"
                    Header="File tree"
                    Icon="{x:Static properties:Images.FileTree}">
-            <commandsDialogs:RevisionDiffControl x:Name="fileTree" Margin="1,0,1,1" />
+            <!-- Created from this template when the page is first needed (FormBrowse.CreateFileTree). -->
+            <wf:TabPage.Resources>
+              <DataTemplate x:Key="PageContent">
+                <commandsDialogs:RevisionDiffControl x:Name="fileTree" Margin="1,0,1,1" />
+              </DataTemplate>
+            </wf:TabPage.Resources>
           </wf:TabPage>
           <wf:TabPage x:Name="GpgInfoTabPage"
                    Classes="gitextensions-workspace-tab"

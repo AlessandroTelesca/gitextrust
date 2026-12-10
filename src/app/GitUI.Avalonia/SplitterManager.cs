@@ -65,6 +65,24 @@ public sealed class SplitterManager
         return data;
     }
 
+    /// <summary>
+    ///  Gets the number of registered splitters; pass it to <see cref="RestoreSplittersAddedSince"/>
+    ///  before registering the splitters of a control that is created after the form was loaded.
+    /// </summary>
+    internal int SplitterCount => _splitters.Count;
+
+    /// <summary>
+    ///  Restores only the splitters that were registered after the given count, leaving those the user may
+    ///  have moved since <see cref="RestoreSplitters"/> untouched.
+    /// </summary>
+    internal void RestoreSplittersAddedSince(int count)
+    {
+        for (int i = count; i < _splitters.Count; i++)
+        {
+            _splitters[i].RestoreFromSettings(_settings);
+        }
+    }
+
     public void RestoreSplitters()
     {
         foreach (SplitterData splitter in _splitters)

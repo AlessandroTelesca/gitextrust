@@ -7203,6 +7203,9 @@ public sealed class FormBrowseTests
         GitModule module = CreateRepositoryWithInitialCommit();
         using FormBrowse form = new(new GitUICommands(_serviceContainer, module), new BrowseArguments());
         form.Show();
+
+        // The Diff and File tree pages are created on first use; the tree read below expects both of their file lists.
+        _ = (form.revisionDiff, form.fileTree);
         try
         {
             SourceControls.ToolStripContainer toolPanel = form.FindControl<SourceControls.ToolStripContainer>("toolPanel")!;

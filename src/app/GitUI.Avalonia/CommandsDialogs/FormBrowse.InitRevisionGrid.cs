@@ -62,8 +62,16 @@ partial class FormBrowse
             if (!string.IsNullOrWhiteSpace(path))
             {
                 RelativePath relativePath = RelativePath.From(path);
-                revisionDiff.FallbackFollowedFile = relativePath;
-                fileTree.FallbackFollowedFile = relativePath;
+                _pendingFallbackFollowedFile = relativePath;
+                if (_revisionDiff is not null)
+                {
+                    _revisionDiff.FallbackFollowedFile = relativePath;
+                }
+
+                if (_fileTree is not null)
+                {
+                    _fileTree.FallbackFollowedFile = relativePath;
+                }
             }
         };
 
@@ -122,10 +130,10 @@ partial class FormBrowse
                 CommitInfoTabControl.SelectedItem = DiffTabPage;
             }
 
-            if (revisionDiff.IsEffectivelyVisible && TopLevel.GetTopLevel(revisionDiff) == this)
+            if (IsShownInThisForm(_revisionDiff))
             {
                 // force focus of file list
-                revisionDiff.SwitchFocus(alreadyContainedFocus: false);
+                _revisionDiff!.SwitchFocus(alreadyContainedFocus: false);
             }
         };
 

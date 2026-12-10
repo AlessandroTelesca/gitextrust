@@ -19,7 +19,8 @@ public partial class RevisionDiffControl : GitModuleControl, IRevisionGridFileUp
     private IRevisionGridUpdate? _revisionGridUpdate;
     private Func<string>? _pathFilter;
 
-    private RevisionDiffControl? _revisionFileTree;
+    // The companion file-tree control is resolved on demand, so the browse window need not create it before it is shown.
+    private Func<RevisionDiffControl>? _getRevisionFileTree;
 
     // Avalonia's designer constructs views before the application initializes ThreadHelper.
     private readonly TaskManager _taskManager = GitUI.Compat.DesignTimeTaskManager.Create();
@@ -323,7 +324,7 @@ public partial class RevisionDiffControl : GitModuleControl, IRevisionGridFileUp
     ///  Gets whether this control is showing the file tree in contrast to showing diffs.
     /// </summary>
     // The RevisionDiff has a companion RevisionFileTree, but the latter has none.
-    private bool IsFileTreeMode => _revisionFileTree is null;
+    private bool IsFileTreeMode => _getRevisionFileTree is null;
 
     private async Task SetDiffsAsync(IReadOnlyList<GitRevision> revisions)
     {
@@ -430,10 +431,29 @@ public partial class RevisionDiffControl : GitModuleControl, IRevisionGridFileUp
         Func<string>? pathFilter,
         Action? refreshGitStatus,
         bool requestBlame = false)
+        => Bind(
+            revisionGridInfo,
+            revisionGridUpdate,
+            revisionFileTree is null ? null : () => revisionFileTree,
+            pathFilter,
+            refreshGitStatus,
+            requestBlame);
+
+    /// <summary>
+    ///  Binds the control; a non-null <paramref name="getRevisionFileTree"/> makes this the Diff page and is
+    ///  called (once per use) to get, and if needed create, the companion file-tree page.
+    /// </summary>
+    public void Bind(
+        IRevisionGridInfo revisionGridInfo,
+        IRevisionGridUpdate revisionGridUpdate,
+        Func<RevisionDiffControl>? getRevisionFileTree,
+        Func<string>? pathFilter,
+        Action? refreshGitStatus,
+        bool requestBlame = false)
     {
         _revisionGridInfo = revisionGridInfo;
         _revisionGridUpdate = revisionGridUpdate;
-        _revisionFileTree = revisionFileTree;
+        _getRevisionFileTree = getRevisionFileTree;
         _pathFilter = pathFilter;
         _refreshGitStatus = refreshGitStatus;
         _showBlame = requestBlame;
@@ -450,7 +470,7 @@ public partial class RevisionDiffControl : GitModuleControl, IRevisionGridFileUp
             cherryPickChanges: DiffText.CherryPickAllChanges,
             filterFileInGrid: FilterFileInGrid,
             refreshParent: RequestRefresh,
-            openInFileTreeTab_AsBlame: revisionFileTree is null ? null : OpenInFileTreeTab,
+            openInFileTreeTab_AsBlame: getRevisionFileTree is null ? null : OpenInFileTreeTab,
             getCurrentRevision: () => _revisionGridInfo?.GetRevision(_revisionGridInfo.CurrentCheckout),
             getLineNumber: () => BlameControl.IsVisible ? BlameControl.CurrentFileLine : DiffText.CurrentFileLine,
             getSelectedText: DiffText.GetSelectedText,
@@ -780,7 +800,7 @@ public partial class RevisionDiffControl : GitModuleControl, IRevisionGridFileUp
     /// <param name="requestBlame">Request that Blame is shown in the FileTree</param>
     private void OpenInFileTreeTab(bool requestBlame)
     {
-        if (_revisionFileTree is null)
+        if (_getRevisionFileTree is null)
         {
             return;
         }
@@ -794,7 +814,7 @@ public partial class RevisionDiffControl : GitModuleControl, IRevisionGridFileUp
 
         int line = BlameControl.IsVisible ? BlameControl.CurrentFileLine : DiffText.CurrentFileLine;
         Action focusView = () => (TopLevel.GetTopLevel(this) as FormBrowse)?.ExecuteCommand(FormBrowse.Command.FocusFileTree);
-        _revisionFileTree.SelectFileOrFolder(focusView, path, line, requestBlame);
+        _getRevisionFileTree().SelectFileOrFolder(focusView, path, line, requestBlame);
     }
 
     public void SwitchFocus(bool alreadyContainedFocus)
