@@ -1,0 +1,169 @@
+//! Bundled fonts: Selawik (proportional UI font, metric-compatible with Segoe UI) and Cascadia
+//! Mono (monospace). Both are SIL OFL 1.1, see `assets/fonts/OFL-*.txt` and the root `NOTICE.md`.
+//!
+//! The Avalonia port ships the same files and uses them as its defaults when no font is configured
+//! (`Compat/AvaloniaFontSettings.cs:18-22`, `GitUI.Avalonia.csproj:217`).
+//!
+//! egui's built-in fonts stay behind them as fallbacks, so emoji and symbols that Selawik lacks
+//! still render.
+
+use std::sync::Arc;
+
+use egui::{Context, FontData, FontDefinitions, FontFamily};
+
+static SELAWIK_REGULAR: &[u8] = include_bytes!("../assets/fonts/Selawik-Regular.ttf");
+static SELAWIK_BOLD: &[u8] = include_bytes!("../assets/fonts/Selawik-Bold.ttf");
+static CASCADIA_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/CascadiaMono-Regular.ttf");
+
+/// Key of Selawik Regular in [`FontDefinitions::font_data`].
+pub const SELAWIK: &str = "Selawik";
+/// Key of Selawik Bold.
+pub const SELAWIK_BOLD_NAME: &str = "Selawik-Bold";
+/// Key of Cascadia Mono Regular.
+pub const CASCADIA_MONO: &str = "CascadiaMono";
+
+/// Name of the custom font family that renders bold UI text (Selawik Bold, then the usual
+/// fallbacks). Use it as `FontFamily::Name(fonts::BOLD_FAMILY.into())`, or call [`bold_family`].
+pub const BOLD_FAMILY: &str = "Selawik-Bold";
+
+/// The font family for bold proportional text (e.g. the checked-out branch).
+pub fn bold_family() -> FontFamily {
+    FontFamily::Name(Arc::from(BOLD_FAMILY))
+}
+
+/// Build the font definitions: egui's defaults plus the bundled fonts in front.
+pub fn definitions() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        SELAWIK.to_owned(),
+        Arc::new(FontData::from_static(SELAWIK_REGULAR)),
+    );
+    fonts.font_data.insert(
+        SELAWIK_BOLD_NAME.to_owned(),
+        Arc::new(FontData::from_static(SELAWIK_BOLD)),
+    );
+    fonts.font_data.insert(
+        CASCADIA_MONO.to_owned(),
+        Arc::new(FontData::from_static(CASCADIA_MONO_REGULAR)),
+    );
+
+    // Fallbacks: whatever egui already lists for the family.
+    let proportional_fallbacks = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, SELAWIK.to_owned());
+    fonts
+        .families
+        .entry(FontFamily::Monospace)
+        .or_default()
+        .insert(0, CASCADIA_MONO.to_owned());
+
+    let mut bold = vec![SELAWIK_BOLD_NAME.to_owned(), SELAWIK.to_owned()];
+    // Skip the entry we just inserted at the front of the proportional list in `proportional_fallbacks`
+    // (it was cloned before the insert, so it only holds egui's own fonts).
+    bold.extend(proportional_fallbacks);
+    fonts.families.insert(bold_family(), bold);
+    fonts
+}
+
+/// Install Selawik and Cascadia Mono into the context. Call once at start-up.
+pub fn install(ctx: &Context) {
+    ctx.set_fonts(definitions());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn definitions_put_bundled_fonts_first_and_keep_fallbacks() {
+        let fonts = definitions();
+        let prop = &fonts.families[&FontFamily::Proportional];
+        assert_eq!(prop[0], SELAWIK);
+        assert!(prop.len() > 1, "egui's default fonts stay as fallbacks");
+        let mono = &fonts.families[&FontFamily::Monospace];
+        assert_eq!(mono[0], CASCADIA_MONO);
+        assert!(mono.len() > 1);
+        let bold = &fonts.families[&bold_family()];
+        assert_eq!(bold[0], SELAWIK_BOLD_NAME);
+        for name in [SELAWIK, SELAWIK_BOLD_NAME, CASCADIA_MONO] {
+            assert!(fonts.font_data.contains_key(name), "{name} missing");
+        }
+    }
+
+    #[test]
+    fn bundled_fonts_are_truetype() {
+        for bytes in [SELAWIK_REGULAR, SELAWIK_BOLD, CASCADIA_MONO_REGULAR] {
+            assert_eq!(&bytes[..4], &[0, 1, 0, 0], "not a TrueType file");
+        }
+    }
+}
+
+#[cfg(test)]
+mod kittest_tests {
+    use super::*;
+    use egui::FontId;
+    use egui_kittest::Harness;
+
+    fn text_width(ctx: &Context, family: FontFamily) -> f32 {
+        ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "Git Extensions".to_owned(),
+                FontId::new(12.0, family),
+                egui::Color32::BLACK,
+            )
+            .size()
+            .x
+        })
+    }
+
+    #[test]
+    fn install_and_theme_apply_register_the_bundled_families() {
+        let mut harness = Harness::new_ui(|ui| {
+            ui.label("hello");
+        });
+        let ctx = harness.ctx.clone();
+        harness.run();
+        let default_prop = text_width(&ctx, FontFamily::Proportional);
+        let default_mono = text_width(&ctx, FontFamily::Monospace);
+
+        install(&ctx);
+        crate::theme::apply(&ctx);
+        harness.run();
+
+        let families = ctx.fonts(|f| f.families());
+        assert!(families.contains(&FontFamily::Proportional));
+        assert!(families.contains(&FontFamily::Monospace));
+        assert!(
+            families.contains(&bold_family()),
+            "bold family missing: {families:?}"
+        );
+        // Different faces have different advance widths for the same string.
+        assert_ne!(text_width(&ctx, FontFamily::Proportional), default_prop);
+        assert_ne!(text_width(&ctx, FontFamily::Monospace), default_mono);
+        assert_ne!(
+            text_width(&ctx, bold_family()),
+            text_width(&ctx, FontFamily::Proportional)
+        );
+        // Cascadia Mono is monospace: "iiiiii" and "WWWWWW" have the same width.
+        let w = |s: &str| {
+            ctx.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    s.to_owned(),
+                    FontId::new(12.0, FontFamily::Monospace),
+                    egui::Color32::BLACK,
+                )
+                .size()
+                .x
+            })
+        };
+        assert!((w("iiiiii") - w("WWWWWW")).abs() < 0.01);
+    }
+}

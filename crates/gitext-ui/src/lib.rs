@@ -1,16 +1,24 @@
-//! Theme, fonts, icons and reusable egui widgets.
+//! Theme, fonts, icons and reusable egui widgets that give gitextrust the look of
+//! Git Extensions 6.x (light theme).
+//!
+//! Typical start-up, from `eframe`'s creation callback:
+//!
+//! ```no_run
+//! # fn setup(ctx: &egui::Context) {
+//! gitext_ui::fonts::install(ctx);
+//! gitext_ui::theme::apply(ctx);
+//! # }
+//! ```
+//!
+//! * [`theme`]: colours ([`theme::Palette`]), metrics ([`theme::metrics`]) and [`theme::apply`].
+//! * [`fonts`]: bundled Selawik (UI) and Cascadia Mono (monospace).
+//! * [`icons`]: the 16x16 Git Extensions icons as an enum plus a texture cache.
+//! * [`widgets`]: toolbar, toolbar buttons, splitter helpers and revision-grid ref labels.
 
-/// Placeholder so the crate has a public item; replaced by the real modules.
-pub fn crate_name() -> &'static str {
-    "gitext-ui"
-}
+pub mod fonts;
+pub mod icons;
+pub mod theme;
+pub mod widgets;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crate_name_is_stable() {
-        assert_eq!(crate_name(), "gitext-ui");
-    }
-}
+pub use icons::Icon;
+pub use theme::{Palette, palette};

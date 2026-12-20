@@ -12,6 +12,10 @@ workspace = true
 
 [dependencies]
 egui.workspace = true
+# Decodes the bundled 16x16 PNG icons. Already in the dependency tree via egui_kittest.
+png = { version = "0.18", default-features = false }
 
 [dev-dependencies]
 egui_kittest.workspace = true
+# Only for examples/gallery.rs.
+eframe.workspace = true
