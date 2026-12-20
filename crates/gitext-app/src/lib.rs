@@ -337,8 +337,11 @@ impl GitExtApp {
         let mut actions = Vec::new();
         self.shortcuts(&ctx, &mut actions);
 
+        let bar_frame = egui::Frame::NONE.fill(gitext_ui::palette().window_bg);
         Panel::top("menu_bar")
             .exact_size(metrics::MENU_BAR_HEIGHT)
+            .frame(bar_frame)
+            .show_separator_line(false)
             .show(ui, |ui| ui_chrome::menu_bar(ui, self, &mut actions));
         Panel::top("toolbar")
             .exact_size(metrics::TOOLBAR_HEIGHT)
@@ -347,6 +350,8 @@ impl GitExtApp {
             .show(ui, |ui| ui_chrome::toolbar(ui, self, &mut actions));
         Panel::bottom("status_bar")
             .exact_size(ui_chrome::STATUS_BAR_HEIGHT)
+            .frame(bar_frame)
+            .show_separator_line(false)
             .show(ui, |ui| ui_chrome::status_bar(ui, self));
         egui::CentralPanel::default()
             .frame(widgets::content_frame())

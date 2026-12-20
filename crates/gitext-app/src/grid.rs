@@ -156,6 +156,11 @@ fn paint_text(
     w
 }
 
+/// Round `v` (points) to a whole device pixel.
+fn snap(v: f32, pixels_per_point: f32) -> f32 {
+    (v * pixels_per_point).round() / pixels_per_point
+}
+
 struct VisibleRow {
     row: usize,
     rev: Option<usize>,
@@ -325,16 +330,23 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
             });
         }
         let graph_w = graph_column_width(max_lanes, cell.lane_width);
+        let ppp = ui.pixels_per_point();
         let id_chars = id_chars_for_width(st.id_w, mono_char_w);
 
         for vr in &rows {
-            let (rect, resp) =
+            let (slot, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            // Snap the painted row to whole device pixels so neighbouring rows (and the graph
+            // lines that run through them) join without seams while scrolling.
+            let rect = Rect::from_min_max(
+                pos2(slot.left(), snap(slot.top(), ppp)),
+                pos2(slot.right(), snap(slot.bottom(), ppp)),
+            );
             let cols = Columns::layout(rect.left(), rect.right(), graph_w, st);
             st.last_row_right = rect.right();
             let rev = vr.rev.map(|i| &view.revisions[i]);
             let selected = rev.is_some_and(|r| Some(r.id) == view.selected);
-            if !ui.is_rect_visible(rect) {
+            if !ui.is_rect_visible(slot) {
                 continue;
             }
             let bg = if selected {

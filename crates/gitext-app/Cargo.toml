@@ -29,4 +29,4 @@ eframe.workspace = true
 libc = "0.2"
 
 [dev-dependencies]
-egui_kittest.workspace = true
+egui_kittest = { workspace = true, features = ["eframe"] }

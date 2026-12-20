@@ -36,6 +36,8 @@ fn disabled_menu(ui: &mut Ui, title: &str, items: &[&str]) {
 pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let has_repo = app.repo.is_some();
     egui::MenuBar::new().ui(ui, |ui| {
+        // Top-level menu items have 8 px side padding in GE (`mainMenuStrip > MenuItem`).
+        ui.spacing_mut().button_padding = vec2(8.0, 1.0);
         ui.menu_button("Start", |ui| {
             disabled_item(ui, "Create new repository...");
             if ui

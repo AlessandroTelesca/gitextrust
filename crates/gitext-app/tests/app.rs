@@ -117,7 +117,7 @@ fn builder() -> HarnessBuilder<GitExtApp> {
 }
 
 fn harness(app: GitExtApp) -> Harness<'static, GitExtApp> {
-    builder().build_ui_state(|ui, app: &mut GitExtApp| app.ui(ui), app)
+    builder().build_eframe(|_cc| app)
 }
 
 fn options(config: Option<&Path>, path: Option<&Path>) -> AppOptions {
@@ -408,4 +408,51 @@ fn bench_pipeline_loads_every_row() {
     assert_eq!(report.commits, SUBJECTS.len());
     assert!(gitext_app::bench::bench_load(&dir.join("missing")).is_err());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Run with `GITEXTRUST_BIG_REPO=/path/to/big/repo cargo test -- --ignored big_repo`: jump around
+/// a large history and report how long a frame takes.
+#[test]
+#[ignore = "needs GITEXTRUST_BIG_REPO"]
+fn big_repo_scrolls_to_both_ends() {
+    let Some(path) = std::env::var_os("GITEXTRUST_BIG_REPO") else {
+        return;
+    };
+    let mut h = harness(GitExtApp::with_options(options(
+        None,
+        Some(Path::new(&path)),
+    )));
+    wait_until(&mut h, "the history to load", loaded);
+    let count = h.state().repo().unwrap().commit_count();
+    h.key_press(Key::End);
+    for _ in 0..40 {
+        h.step();
+    }
+    let last = h
+        .state()
+        .repo()
+        .unwrap()
+        .selected_revision()
+        .unwrap()
+        .subject
+        .clone();
+    assert!(
+        h.query_all_by_role_and_label(Role::ListItem, &last)
+            .next()
+            .is_some(),
+        "the last row is visible"
+    );
+    h.key_press(Key::Home);
+    for _ in 0..5 {
+        h.step();
+    }
+    let start = Instant::now();
+    for _ in 0..50 {
+        h.key_press(Key::PageDown);
+        h.step();
+    }
+    eprintln!(
+        "{count} commits, {:?} per frame (debug build, with accessibility tree)",
+        start.elapsed() / 50
+    );
 }
