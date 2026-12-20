@@ -5,7 +5,7 @@ the `git` CLI for all repository operations.
 
 ## Status
 
-Phase A of 4 is in progress: foundation and read-only browse window.
+Phase A of 4 (foundation and read-only browse window: revision grid with graph, ref labels, branch tree, commit info) is done and awaiting user testing on desktops. Phase B (diff viewer, blame, file history) is next.
 
 ## Planned phases
 

@@ -63,16 +63,30 @@ Decision: UI tests run headlessly through `egui_kittest` and AccessKit, with no 
 container has no display or GPU; the wgpu/snapshot features of `egui_kittest` are not used).
 Look-and-feel is checked by the user on real desktops.
 
-Structure code so the UI is a plain `fn ui(&mut self, ui: &mut egui::Ui)`, and test it like
-`crates/gitext-app/tests/placeholder_ui.rs`:
+UI tests live in `crates/gitext-app/tests/app.rs`. They build a real git fixture repository
+(`make_fixture`), start `GitExtApp::with_options(...)` inside an `egui_kittest` harness
+(`Harness::builder().build_eframe(...)`), step frames until the background load finishes
+(`wait_until`), and query the accessibility tree with role-aware lookups: grid rows are
+`Role::ListItem` nodes labelled with the commit subject, ref labels are `Role::Label` nodes.
 
 ```rust
-let mut app = GitExtApp::new();
-let harness = Harness::new_ui(|ui| app.ui(ui));
-harness.get_by_label("some label");
+fn open_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
+    let dir = make_fixture(name);
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    let mut h = harness(app);
+    wait_until(&mut h, "the history to load", loaded);
+    (h, dir)
+}
+
+// in a test:
+row(&h, subject);       // h.get_by_role_and_label(Role::ListItem, subject)
+ref_label(&h, "main");  // h.get_by_role_and_label(Role::Label, "main")
 ```
 
 Query traits come from `egui_kittest::kittest::Queryable`.
+
+Each integration-test file is its own binary, and the debug test binaries are ~270 MB each, so add
+new UI tests to `tests/app.rs` instead of creating new test files.
 
 ## Crate layout
 
