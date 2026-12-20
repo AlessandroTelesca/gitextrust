@@ -11,4 +11,6 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-
+# Only used to parse merge commit subjects (BranchFinder). No default features: no perf or
+# unicode tables beyond case folding, to keep the build small.
+regex = { version = "1", default-features = false, features = ["std", "unicode-case"] }
