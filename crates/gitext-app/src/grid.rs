@@ -6,6 +6,8 @@
 //! date 130 (relative, author date), commit id 60. The avatar and notes columns are not shown
 //! (avatars need network access; notes are off by default).
 
+use std::borrow::Borrow;
+
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Align2, Color32, CursorIcon, EventFilter, FontFamily, FontId, Key, Modifiers, Painter, Rect,
@@ -85,6 +87,66 @@ pub fn label_kind(r: &GitRef) -> RefKind {
         GitRefKind::Stash => RefKind::Stash,
         GitRefKind::Other => RefKind::Other,
     }
+}
+
+/// What the message column draws for the refs of a commit, in order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RefGroup<'a> {
+    /// One label (tags get the `<` point).
+    Single(&'a GitRef),
+    /// A local branch and the remote branch of the same name at the same commit, drawn as one
+    /// nestled label (`MessageColumnProvider.DrawBranchWithNestledRemote`).
+    Nestled {
+        /// The local branch (`▶` and bold when checked out).
+        local: &'a GitRef,
+        /// `<remote>/<same name>`, shown as just the remote name.
+        remote: &'a GitRef,
+    },
+}
+
+/// Group the refs of one commit for drawing: `refs/remotes/<remote>/<name>` joins the local branch
+/// `<name>` (GE joins the configured upstream; the same name is the common case and is what we
+/// know without reading the config), and remote `HEAD`s are dropped. Order follows `refs`, a pair
+/// sits where its local branch is.
+pub fn group_refs<R: Borrow<GitRef>>(refs: &[R]) -> Vec<RefGroup<'_>> {
+    let tracked_by = |local: &GitRef| {
+        refs.iter().position(|r| {
+            let r: &GitRef = r.borrow();
+            !r.is_remote_head()
+                && r.kind == GitRefKind::RemoteBranch
+                && r.remote()
+                    .and_then(|remote| r.short_name().strip_prefix(remote))
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    == Some(local.short_name())
+        })
+    };
+    let mut paired = vec![false; refs.len()];
+    let mut remote_of = vec![None; refs.len()];
+    for (i, r) in refs.iter().enumerate() {
+        let r: &GitRef = r.borrow();
+        if r.kind == GitRefKind::LocalBranch
+            && let Some(j) = tracked_by(r)
+            && !paired[j]
+        {
+            paired[j] = true;
+            remote_of[i] = Some(j);
+        }
+    }
+    let mut groups = Vec::with_capacity(refs.len());
+    for (i, r) in refs.iter().enumerate() {
+        let r: &GitRef = r.borrow();
+        if r.is_remote_head() || paired[i] {
+            continue;
+        }
+        groups.push(match remote_of[i] {
+            Some(j) => RefGroup::Nestled {
+                local: r,
+                remote: refs[j].borrow(),
+            },
+            None => RefGroup::Single(r),
+        });
+    }
+    groups
 }
 
 /// How many hex characters of the commit id fit into `width` pixels of mono text.
@@ -192,8 +254,9 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
     let ctx = ui.ctx().clone();
     let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
     let mono = FontId::new(metrics::MONO_FONT_SIZE, FontFamily::Monospace);
-    let (text_h, mono_char_w) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&mono, '8')));
-    let row_h = metrics::grid_row_height(text_h);
+    let mono_char_w = ui.fonts_mut(|f| f.glyph_width(&mono, '8'));
+    // GE sizes rows from the GDI text height (16 px at 12 px), not from egui's row height (14 px).
+    let row_h = metrics::grid_row_height(metrics::text_line_height(metrics::UI_FONT_SIZE));
     let cell = cell_metrics(row_h);
     let area = ui.available_rect_before_wrap();
 
@@ -288,7 +351,7 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
     }
 
     let now = fmt::now_unix();
-    let output = scroll.show_rows(ui, row_h, total, |ui, range| {
+    let output = widgets::scroll_area_rows(ui, scroll, row_h, total, |ui, range| {
         if range.is_empty() {
             return;
         }
@@ -389,24 +452,49 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
                 ..Default::default()
             };
             let mut ref_nodes: Vec<(Rect, &str)> = Vec::new();
-            for r in &rev.refs {
-                if r.is_remote_head() || x >= msg_right {
-                    continue;
+            for group in group_refs(&rev.refs) {
+                if x >= msg_right {
+                    break;
                 }
-                let name = r.short_name();
                 let label_cell =
                     Rect::from_min_max(pos2(x, rect.top()), pos2(msg_right, rect.bottom()));
-                let used =
-                    widgets::paint_ref_label(&painter, label_cell, name, label_kind(r), &opts);
-                let node = Rect::from_min_max(
-                    pos2(x, rect.top()),
-                    pos2(
-                        (x + used - metrics::REF_LABEL_MARGIN_RIGHT).min(msg_right),
-                        rect.bottom(),
-                    ),
-                );
-                ref_nodes.push((node, name));
-                x += used;
+                let row_rect = |r: Rect| {
+                    Rect::from_min_max(pos2(r.left(), rect.top()), pos2(r.right(), rect.bottom()))
+                };
+                match group {
+                    RefGroup::Single(r) => {
+                        let name = r.short_name();
+                        let paint = widgets::paint_ref_label_at(
+                            &painter,
+                            label_cell,
+                            name,
+                            label_kind(r),
+                            &opts,
+                        );
+                        if let Some(capsule) = paint.capsule {
+                            ref_nodes.push((row_rect(capsule), name));
+                        }
+                        x += paint.used;
+                    }
+                    RefGroup::Nestled { local, remote } => {
+                        let paint = widgets::paint_nestled_ref_label(
+                            &painter,
+                            label_cell,
+                            local.short_name(),
+                            label_kind(local),
+                            remote.remote().unwrap_or_else(|| remote.short_name()),
+                            &opts,
+                        );
+                        if let Some(r) = paint.local {
+                            ref_nodes.push((row_rect(r), local.short_name()));
+                        }
+                        if let Some(r) = paint.remote {
+                            // The accessible name stays the full ref name, `origin/main`.
+                            ref_nodes.push((row_rect(r), remote.short_name()));
+                        }
+                        x += paint.used;
+                    }
+                }
             }
             paint_text(
                 &painter,
@@ -530,6 +618,67 @@ mod tests {
         // A very narrow grid keeps a minimum message width.
         let narrow = Columns::layout(0.0, 200.0, 22.0, &st);
         assert!(narrow.message.1 - narrow.message.0 >= MIN_MESSAGE_WIDTH);
+    }
+
+    fn git_ref(full_name: &str, kind: GitRefKind, checked_out: bool) -> GitRef {
+        GitRef {
+            full_name: full_name.to_owned(),
+            target: ObjectId::from_bytes([0xab; 20]),
+            tag_object: None,
+            kind,
+            is_checked_out: checked_out,
+        }
+    }
+
+    #[test]
+    fn local_branch_and_same_name_remote_nestle() {
+        let refs = [
+            git_ref("refs/remotes/origin/main", GitRefKind::RemoteBranch, false),
+            git_ref("refs/remotes/origin/HEAD", GitRefKind::RemoteBranch, false),
+            git_ref("refs/heads/main", GitRefKind::LocalBranch, true),
+            git_ref("refs/tags/v1.0", GitRefKind::Tag, false),
+            git_ref("refs/heads/feature", GitRefKind::LocalBranch, false),
+            git_ref(
+                "refs/remotes/upstream/feature",
+                GitRefKind::RemoteBranch,
+                false,
+            ),
+            git_ref("refs/remotes/origin/other", GitRefKind::RemoteBranch, false),
+        ];
+        let groups = group_refs(&refs);
+        assert_eq!(
+            groups,
+            vec![
+                RefGroup::Nestled {
+                    local: &refs[2],
+                    remote: &refs[0]
+                },
+                RefGroup::Single(&refs[3]),
+                RefGroup::Nestled {
+                    local: &refs[4],
+                    remote: &refs[5]
+                },
+                RefGroup::Single(&refs[6]),
+            ],
+            "remote HEAD dropped, pairs sit at the local branch"
+        );
+    }
+
+    #[test]
+    fn remote_with_a_different_branch_name_stays_separate() {
+        let refs = [
+            git_ref("refs/heads/main", GitRefKind::LocalBranch, false),
+            git_ref(
+                "refs/remotes/origin/main-old",
+                GitRefKind::RemoteBranch,
+                false,
+            ),
+        ];
+        assert!(
+            group_refs(&refs)
+                .iter()
+                .all(|g| matches!(g, RefGroup::Single(_)))
+        );
     }
 
     #[test]

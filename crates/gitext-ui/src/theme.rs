@@ -16,7 +16,7 @@
 use egui::{
     Color32, Context, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, Style, TextStyle,
     Theme, ThemePreference, Vec2,
-    style::{ScrollStyle, WidgetVisuals},
+    style::{ScrollFadeStyle, ScrollStyle, WidgetVisuals},
 };
 
 /// Build a [`Color32`] from `0xRRGGBB`.
@@ -102,12 +102,29 @@ pub mod metrics {
     /// and uses half of it as the arc radius (`:63`, `radius / 2d`), so the capsule is nearly square.
     pub const REF_LABEL_CORNER_RADIUS: f32 = 2.5;
 
+    /// Ratio of the line height GDI reports (`MeasureString`/`TextRenderer.MeasureText`, which the
+    /// C# row and ref label metrics are built on) to the font size, for Segoe UI/Selawik: a 12 px
+    /// font measures 16 px, whereas egui's `row_height` is only the 14 px of ascent plus descent.
+    pub const GDI_LINE_HEIGHT_FACTOR: f32 = 1.33;
+
+    /// Height of one line of text as GE measures it: `ceil(font_size * 1.33)`, so 16 at 12 px.
+    /// Use this, not egui's `row_height`, for [`grid_row_height`] and the ref label capsule
+    /// (`WinFormsTextMeasurer.MeasureTextRendererNoPadding`, `RevisionGridRefRenderer.cs:498`).
+    pub fn text_line_height(font_size: f32) -> f32 {
+        (font_size * GDI_LINE_HEIGHT_FACTOR).ceil()
+    }
+
     /// Height of a revision-grid row for a text line `text_height` points tall.
     ///
-    /// `RevisionGridControl.axaml.cs:4631`: `text height (truncated) + 9`.
+    /// `RevisionGridControl.axaml.cs:4631`: `text height (truncated) + 9`. Pass
+    /// [`text_line_height`] (16 at the default font size, which gives the 25 px row).
     pub fn grid_row_height(text_height: f32) -> f32 {
         text_height.trunc() + GRID_ROW_SPACING
     }
+
+    /// Width and height of a scroll bar, `Styles/GitExtensionsVisualParity.axaml:2941-2947`
+    /// (`ScrollBar:vertical Width=17`, `:horizontal Height=17`).
+    pub const SCROLL_BAR_WIDTH: f32 = 17.0;
 }
 
 /// Named colours of the light theme.
@@ -168,8 +185,37 @@ pub struct Palette {
     pub toolbar_separator: Color32,
 
     // --- scrollbars
+    /// Scroll bar track (`GitExtensionsNativeScrollBarBackgroundBrush`, axaml:433).
     pub scrollbar_track: Color32,
+    /// Scroll bar thumb at rest. The axaml only defines `GitExtensionsNativeScrollBarThumbBrush`
+    /// (#858585, axaml:434, used here as the pressed colour); the rest/hover pair is the Windows
+    /// scroll bar that WinForms GE 6.x shows (#CDCDCD / #A6A6A6).
     pub scrollbar_thumb: Color32,
+    /// Thumb under the pointer.
+    pub scrollbar_thumb_hover: Color32,
+    /// Thumb while dragged (`GitExtensionsNativeScrollBarThumbBrush`, axaml:434).
+    pub scrollbar_thumb_active: Color32,
+
+    // --- tabs and panes
+    /// Unselected browse tab (`GitExtensionsBrowseTabUnselectedBackgroundBrush`, axaml:432).
+    pub tab_unselected_bg: Color32,
+    /// Selected browse tab (`GitExtensionsBrowseTabSelectedBackgroundBrush`, axaml:431).
+    pub tab_selected_bg: Color32,
+    /// Tab border (`GitExtensionsNativeTabBorderBrush`, axaml:428).
+    pub tab_border: Color32,
+    /// Background of the commit message box: the window colour darker by 4 %
+    /// (`AvaloniaThemeResources.cs:127`, `window.MakeDarkerBy(0.04)`).
+    pub commit_message_bg: Color32,
+
+    // --- tree views (left panel, file lists)
+    /// Selected tree item while the tree has focus (`GitExtensionsNativeTreeSelectionBackgroundBrush`, axaml:361).
+    pub tree_selection_bg: Color32,
+    /// Its border (`GitExtensionsNativeTreeSelectionBorderBrush`, axaml:363).
+    pub tree_selection_border: Color32,
+    /// Selected tree item without focus (`GitExtensionsNativeTreeInactiveSelectionBackgroundBrush`, axaml:367).
+    pub tree_selection_inactive_bg: Color32,
+    /// Its border (`GitExtensionsNativeTreeInactiveSelectionBorderBrush`, axaml:369).
+    pub tree_selection_inactive_border: Color32,
 
     // --- revision grid
     /// Selected row while the grid has focus (`GitExtensionsDataGridViewSelectionBackgroundBrush`,
@@ -319,7 +365,19 @@ pub const LIGHT: Palette = Palette {
     toolbar_separator: rgb(0xBDBDBD),
 
     scrollbar_track: rgb(0xF0F0F0),
-    scrollbar_thumb: rgb(0x858585),
+    scrollbar_thumb: rgb(0xCDCDCD),
+    scrollbar_thumb_hover: rgb(0xA6A6A6),
+    scrollbar_thumb_active: rgb(0x858585),
+
+    tab_unselected_bg: rgb(0xF3F3F3),
+    tab_selected_bg: rgb(0xF9F9F9),
+    tab_border: rgb(0xE5E5E5),
+    commit_message_bg: rgb(0xF5F5F5),
+
+    tree_selection_bg: rgb(0xCCE8FF),
+    tree_selection_border: rgb(0x0078D4),
+    tree_selection_inactive_bg: rgb(0xD9D9D9),
+    tree_selection_inactive_border: rgb(0x949494),
 
     grid_row_selected: rgb(0x0078D7),
     grid_row_selected_text: rgb(0xFFFFFF),
@@ -430,12 +488,27 @@ pub fn style_light(style: &mut Style) {
     spacing.tooltip_width = 400.0;
     spacing.menu_width = 150.0;
     spacing.menu_spacing = 0.0;
+    // Scroll bars: always visible and fully opaque (`AllowAutoHide=False`, axaml:2941-2947), 17
+    // px wide, and no fade-out gradient at the edge of a scroll area (GE has none). The track and
+    // thumb colours cannot be set here: egui paints the thumb with `widgets.inactive.bg_fill`
+    // and the track with `extreme_bg_color`, so see `widgets::scroll_area`.
     spacing.scroll = ScrollStyle {
-        bar_width: 14.0,
         floating: false,
+        content_margin: Margin::ZERO,
+        bar_width: metrics::SCROLL_BAR_WIDTH,
         handle_min_length: 24.0,
-        bar_inner_margin: 1.0,
+        bar_inner_margin: 0.0,
         bar_outer_margin: 0.0,
+        dormant_background_opacity: 1.0,
+        active_background_opacity: 1.0,
+        interact_background_opacity: 1.0,
+        dormant_handle_opacity: 1.0,
+        active_handle_opacity: 1.0,
+        interact_handle_opacity: 1.0,
+        fade: ScrollFadeStyle {
+            strength: 0.0,
+            ..ScrollFadeStyle::default()
+        },
         ..ScrollStyle::solid()
     };
 
@@ -528,10 +601,39 @@ mod tests {
     fn grid_row_height_follows_csharp_formula() {
         assert_eq!(metrics::grid_row_height(16.0), 25.0);
         assert_eq!(metrics::grid_row_height(15.6), 24.0);
+        // 12 px Selawik measures 16 px in GDI terms, which makes the 25 px row.
+        assert_eq!(metrics::text_line_height(metrics::UI_FONT_SIZE), 16.0);
+        assert_eq!(
+            metrics::grid_row_height(metrics::text_line_height(metrics::UI_FONT_SIZE)),
+            25.0
+        );
         assert_eq!(
             metrics::DEFAULT_GRID_ROW_HEIGHT,
             metrics::grid_row_height(16.0)
         );
+    }
+
+    #[test]
+    fn scroll_bars_are_always_visible_and_do_not_fade() {
+        let ctx = Context::default();
+        apply(&ctx);
+        let scroll = ctx.global_style().spacing.scroll;
+        assert!(!scroll.floating);
+        assert_eq!(scroll.bar_width, 17.0);
+        assert_eq!(scroll.fade.strength, 0.0);
+        for opacity in [
+            scroll.dormant_background_opacity,
+            scroll.active_background_opacity,
+            scroll.interact_background_opacity,
+            scroll.dormant_handle_opacity,
+            scroll.active_handle_opacity,
+            scroll.interact_handle_opacity,
+        ] {
+            assert_eq!(opacity, 1.0);
+        }
+        // Thumb and track must be told apart.
+        assert_ne!(palette().scrollbar_thumb, palette().scrollbar_track);
+        assert_ne!(palette().scrollbar_thumb, palette().window_bg);
     }
 
     #[test]
