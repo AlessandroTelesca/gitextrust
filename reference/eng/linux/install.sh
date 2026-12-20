@@ -171,7 +171,7 @@ echo "Git Extensions $version installed to $prefix"
 echo "  launcher: $desktop_file"
 echo "  command:  $link_file   (needs ~/.local/bin in PATH)"
 ldconfig_bin=$(command -v ldconfig || echo /sbin/ldconfig)
-if [ -x "$ldconfig_bin" ] && ! "$ldconfig_bin" -p 2>/dev/null | grep -q 'libicuuc\.so'; then
+if [ -x "$ldconfig_bin" ] && ! "$ldconfig_bin" -p 2>/dev/null | grep 'libicuuc\.so' >/dev/null; then
     echo "Note: libicu was not found; if the app does not start, install it (Fedora/Nobara: sudo dnf install libicu)." >&2
 fi
 if ! command -v git >/dev/null 2>&1; then
