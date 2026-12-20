@@ -1,9 +1,9 @@
 [submodule "Externals/Git.hub"]
-	path = externals/Git.hub
+	path = reference/externals/Git.hub
 	url = ../../gitextensions/Git.hub.git
 [submodule "Externals/conemu-inside"]
-	path = externals/conemu-inside
+	path = reference/externals/conemu-inside
 	url = ../../gitextensions/conemu-inside.git
 [submodule "Externals/ICSharpCode.TextEditor"]
-	path = externals/ICSharpCode.TextEditor
+	path = reference/externals/ICSharpCode.TextEditor
 	url = ../../gitextensions/ICSharpCode.TextEditor.git
