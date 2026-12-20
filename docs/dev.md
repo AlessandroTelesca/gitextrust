@@ -62,6 +62,7 @@ in `/home/claude/work/gitextensions` instead.
 Decision: UI tests run headlessly through `egui_kittest` and AccessKit, with no rendering (the
 container has no display or GPU; the wgpu/snapshot features of `egui_kittest` are not used).
 Look-and-feel is checked by the user on real desktops.
+Visual checks on a real desktop: see CLAUDE.md → Visual testing.
 
 UI tests live in `crates/gitext-app/tests/app.rs`. They build a real git fixture repository
 (`make_fixture`), start `GitExtApp::with_options(...)` inside an `egui_kittest` harness

@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+#
+# hs-shots.sh - take real screenshots of gitextrust in a PRIVATE headless sway.
+# Runs ON the desktop machine (nobara-pc) over ssh; never touches the user's real session.
+# Copy it there with scp, run it with ./hs-shots.sh run (see CLAUDE.md, "Visual testing").
+#
+# Modelled on the user's own headless sway rig in ~/GIT/simple-screensharing/client/scripts/
+# (hs-lib.sh, hs-rig.sh, hs-drive.sh, hs-vptr.c): a private XDG_RUNTIME_DIR, sway with WLR_BACKENDS=headless, absolute
+# WAYLAND_DISPLAY, wtype with the Shift_L warm-up key, clicks through sway's own seat cursor
+# (`swaymsg seat - cursor set/press`) plus hs-vptr.c (a virtual pointer so the seat grows a
+# pointer capability). Nothing from the real desktop (WAYLAND_DISPLAY, DISPLAY, D-Bus) is reused.
+#
+# Usage (on nobara):   hs-shots.sh run            full capture sequence, then tear down
+#                      hs-shots.sh up             start sway only (state in $SCRATCH/hs.env)
+#                      hs-shots.sh app [PATH]     start gitextrust (kills a previous one)
+#                      hs-shots.sh shot NAME      window-only grab -> $SHOTS/NAME.png
+#                      hs-shots.sh full NAME      whole-output grab
+#                      hs-shots.sh key ...        wtype args (Shift_L warm-up added)
+#                      hs-shots.sh rep KEY N      press KEY N times, 250 ms apart
+#                      hs-shots.sh click X Y      click, window-relative
+#                      hs-shots.sh down           tear everything down
+# Env: GX_BIN (default ~/.local/bin/gitextrust), GX_REPO, SCRATCH (~/.cache/gitextrust-hs),
+#      SHOTS (default $SCRATCH/shots), VPTR_SRC (dir with hs-vptr.c + hs-vptr-protocol.xml),
+#      GX_CLICK_START / GX_CLICK_HELP / GX_CLICK_ABOUT: "x y" window-relative click points.
+set -u
+SCRATCH="${SCRATCH:-$HOME/.cache/gitextrust-hs}"
+SHOTS="${SHOTS:-$SCRATCH/shots}"
+GX_BIN="${GX_BIN:-$HOME/.local/bin/gitextrust}"
+GX_REPO="${GX_REPO:-$HOME/GIT/stGeoARgen}"
+VPTR_SRC="${VPTR_SRC:-$HOME/GIT/simple-screensharing/client/scripts}"
+RT="/run/user/$(id -u)/gx-hs"
+ENVF="$SCRATCH/hs.env"
+PIDS="$SCRATCH/hs.pids"
+log() { echo "[hs-shots] $*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+mkdir -p "$SCRATCH" "$SHOTS"
+
+rig_env() {   # point every tool at the PRIVATE desktop
+  export XDG_RUNTIME_DIR="$RT" SWAYSOCK="$RT/sway.sock" WINIT_UNIX_BACKEND=wayland
+  export WAYLAND_DISPLAY="$(compgen -G "$RT/wayland-[0-9]" | head -1)"
+  export XDG_CONFIG_HOME="$SCRATCH/config" XDG_DATA_HOME="$SCRATCH/data" XDG_CACHE_HOME="$SCRATCH/cache"
+  unset DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS
+  [[ "$WAYLAND_DISPLAY" == "$RT"/wayland-* && -S "$WAYLAND_DISPLAY" ]] || die "not pointed at the private sway"
+}
+spawn() { local n="$1"; shift; setsid "$@" >"$SCRATCH/$n.log" 2>&1 </dev/null & echo "$n $!" >>"$PIDS"; }
+pid_of() { awk -v n="$1" '$1==n{p=$2} END{print p}' "$PIDS" 2>/dev/null; }
+kill_group() {   # kill_group NAME: only the process group we started (pgid == setsid leader pid)
+  local p; p="$(pid_of "$1")"; [[ -n "$p" ]] || return 0
+  kill -TERM -- "-$p" 2>/dev/null; for _ in 1 2 3 4 5 6 7 8; do kill -0 "$p" 2>/dev/null || break; sleep 0.25; done
+  kill -KILL -- "-$p" 2>/dev/null; return 0
+}
+down() {
+  [[ -f "$PIDS" ]] && for n in app vptr sway; do kill_group $n; done
+  : >"$PIDS" 2>/dev/null; rm -rf "$RT"; return 0
+}
+wait_for() { local s="$1"; shift; for ((i=0;i<s*5;i++)); do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
+
+up() {
+  [[ -n "$(pid_of sway)" ]] && kill -0 "$(pid_of sway)" 2>/dev/null && return 0
+  mkdir -p "$RT" "$SCRATCH/config"; chmod 700 "$RT"; : >"$PIDS"
+  cat >"$SCRATCH/sway.conf" <<CONF
+xwayland disable
+default_border none
+default_floating_border none
+focus_follows_mouse no
+swaybg_command /usr/bin/true
+for_window [app_id=".*"] floating enable
+CONF
+  # sway's own env: no real WAYLAND_DISPLAY/DISPLAY, private runtime dir, headless backend
+  spawn sway env -u WAYLAND_DISPLAY -u DISPLAY XDG_RUNTIME_DIR="$RT" SWAYSOCK="$RT/sway.sock" \
+    WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway -c "$SCRATCH/sway.conf"
+  wait_for 20 bash -c "compgen -G '$RT/wayland-[0-9]'" || die "sway socket never appeared (see $SCRATCH/sway.log)"
+  rig_env
+  wait_for 20 swaymsg -t get_version || die "sway IPC not up"
+  swaymsg "output HEADLESS-1 mode 1920x1080@60Hz scale 1" >/dev/null
+  # virtual pointer so the seat has a pointer capability (clicks)
+  if [[ -f "$VPTR_SRC/hs-vptr.c" ]]; then
+    mkdir -p "$SCRATCH/bin"
+    wayland-scanner client-header "$VPTR_SRC/hs-vptr-protocol.xml" "$SCRATCH/bin/hs-vptr-protocol.h" &&
+    wayland-scanner private-code "$VPTR_SRC/hs-vptr-protocol.xml" "$SCRATCH/bin/hs-vptr-protocol.c" &&
+    gcc -O1 -I"$SCRATCH/bin" -o "$SCRATCH/bin/hs-vptr" "$VPTR_SRC/hs-vptr.c" "$SCRATCH/bin/hs-vptr-protocol.c" -lwayland-client \
+      && spawn vptr "$SCRATCH/bin/hs-vptr" \
+      && wait_for 10 bash -c "swaymsg -t get_seats | jq -e '(.[0].capabilities % 2) == 1'" \
+      || log "WARNING: no virtual pointer: clicks will not work"
+  else log "WARNING: $VPTR_SRC/hs-vptr.c missing: clicks will not work"; fi
+  log "sway up: $(swaymsg -t get_outputs | jq -r '.[0] | "\(.name) \(.current_mode.width)x\(.current_mode.height)"')"
+}
+
+win_json() { swaymsg -t get_tree | jq -c --argjson p "$1" '[.. | objects | select((.type?=="con" or .type?=="floating_con") and .pid?==$p)] | first // empty'; }
+win_rect() { local j; j="$(win_json "$(pid_of app)")"; [[ -n "$j" ]] || return 1
+  jq -r '"\(.rect.x + .window_rect.x) \(.rect.y + .window_rect.y) \(.window_rect.width) \(.window_rect.height)"' <<<"$j"; }
+
+app() {   # app [PATH]: start gitextrust (cwd = $SCRATCH so no repo is auto-detected)
+  rig_env; kill_group app; sed -i '/^app /d' "$PIDS"
+  local t0; t0=$(date +%s.%N)
+  ( cd "$SCRATCH" && spawn app "$GX_BIN" ${1:+"$1"} )
+  # spawn ran in a subshell: re-read the pid
+  for ((i=0;i<150;i++)); do [[ -n "$(pid_of app)" && -n "$(win_json "$(pid_of app)")" ]] && break; sleep 0.2; done
+  [[ -n "$(win_json "$(pid_of app)")" ]] || die "gitextrust opened no window in 30 s (see $SCRATCH/app.log)"
+  log "window up after $(echo "$(date +%s.%N) - $t0" | bc) s: $(win_rect)"
+  sleep 2
+}
+grab() { rig_env; local r; r="$(win_rect)" || die "no window"; read -r x y w h <<<"$r"; grim -g "$x,$y ${w}x${h}" "$SHOTS/$1.png"; log "shot $1 (${w}x${h})"; }
+fullgrab() { rig_env; grim -o HEADLESS-1 "$SHOTS/$1.png"; log "full $1"; }
+key() { rig_env; wtype -k Shift_L -s 300 "$@"; sleep 1.2; }
+rep() {   # rep KEY N: N presses of KEY, 250 ms apart (egui coalesces keys sent in one frame)
+  rig_env; local a=(-k Shift_L -s 300) i; for ((i=0;i<$2;i++)); do a+=(-k "$1" -s 250); done
+  wtype "${a[@]}"; sleep 1.2; }
+click() {   # click X Y (window-relative)
+  rig_env; local x y w h; read -r x y w h <<<"$(win_rect)"
+  swaymsg "seat - cursor set $((x+$1)) $((y+$2))" >/dev/null; sleep 0.3
+  swaymsg "seat - cursor press button1" >/dev/null; sleep 0.1
+  swaymsg "seat - cursor release button1" >/dev/null; sleep 1.2
+}
+tree_info() { rig_env; win_json "$(pid_of app)" | jq -r '"app_id=\(.app_id) name=\(.name) window_rect=\(.window_rect.width)x\(.window_rect.height) floating=\(.type)"'; }
+
+run() {
+  trap down EXIT INT TERM
+  rm -rf "$SCRATCH/config" "$SCRATCH/data" "$SCRATCH/cache"   # fresh app state: empty recent list
+  up; rig_env
+  app;                         grab 01-start-page; tree_info >"$SHOTS/window-info.txt"
+  app "$GX_REPO"
+  grab 02-loaded;              fullgrab 03-full-1920
+  rep Down 5; grab 04-down5
+  rep Next 3; grab 05-pagedown
+  key -k End;                   sleep 1; grab 06-end
+  key -k Home
+  click ${GX_CLICK_START:-20 10};  grab 07-menu-start; key -k Escape
+  rig_env; wtype -k Shift_L -s 300 -M ctrl -k o -m ctrl; sleep 2; grab 08-open-dialog; key -k Escape
+  click ${GX_CLICK_HELP:-418 10};  grab 09a-menu-help
+  click ${GX_CLICK_ABOUT:-420 189}; grab 09-about; key -k Escape
+  swaymsg "[pid=$(pid_of app)] fullscreen enable" >/dev/null; sleep 2; grab 10-tiled
+  tree_info >>"$SHOTS/window-info.txt"
+}
+
+case "${1:-run}" in
+  run) run ;;
+  up) up ;;
+  app) shift; app "$@" ;;
+  shot) grab "$2" ;;
+  full) fullgrab "$2" ;;
+  key) shift; key "$@" ;;
+  rep) rep "$2" "$3" ;;
+  click) click "$2" "$3" ;;
+  info) tree_info ;;
+  down) down ;;
+  *) die "unknown command $1" ;;
+esac
