@@ -15,7 +15,7 @@ use egui::{
 };
 use gitext_git::{GitRef, ObjectId};
 use gitext_ui::theme::{metrics, palette};
-use gitext_ui::{Icon, fonts, icons};
+use gitext_ui::{Icon, fonts, icons, widgets};
 
 use crate::repo::{RefNode, RepoView};
 
@@ -44,14 +44,9 @@ const ICON_SIZE: f32 = metrics::ICON_SIZE;
 
 /// Fluent chevron colour (approximation of the Fluent tree chevron foreground).
 const CHEVRON_COLOR: Color32 = Color32::from_rgb(0x6B, 0x6B, 0x6B);
-/// `GitExtensionsNativeTreeSelectionBackgroundBrush` / `...BorderBrush` (light), tree focused.
-const SELECTION_BG: Color32 = Color32::from_rgb(0xCC, 0xE8, 0xFF);
-const SELECTION_BORDER: Color32 = Color32::from_rgb(0x00, 0x78, 0xD4);
-/// `GitExtensionsNativeTreeInactiveSelectionBackgroundBrush` / `...BorderBrush`, tree not focused.
-const INACTIVE_SELECTION_BG: Color32 = Color32::from_rgb(0xD9, 0xD9, 0xD9);
-const INACTIVE_SELECTION_BORDER: Color32 = Color32::from_rgb(0x94, 0x94, 0x94);
 /// `treeMain` has `gitextensions-hide-tree-selection`: without keyboard focus the selection border
-/// and fill are transparent (the inactive colours above are only used when this is `false`).
+/// and fill are transparent (the palette's `tree_selection_inactive_*` colours are only used when
+/// this is `false`).
 const HIDE_INACTIVE_SELECTION: bool = true;
 /// `GitExtensionsNativeTreeSearchBackgroundBrush`: background of search matches.
 const SEARCH_MATCH_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xE1);
@@ -747,131 +742,140 @@ fn tree(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id, go: &mut 
     }
     let content_w = content_width(ui, &rows);
 
-    ScrollArea::both()
+    let area = ScrollArea::both()
         .id_salt("left_panel_scroll")
-        .auto_shrink([false, false])
-        .show_viewport(ui, |ui, viewport| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            let width = content_w.max(viewport.width());
-            let (content, _) =
-                ui.allocate_exact_size(vec2(width, rows.len() as f32 * ROW_HEIGHT), Sense::hover());
-            if let Some(key) = st.scroll_to.take()
-                && let Some(i) = rows.iter().position(|r| r.key == key)
-            {
-                let y = content.top() + i as f32 * ROW_HEIGHT;
-                ui.scroll_to_rect(
-                    Rect::from_min_size(pos2(content.left(), y), vec2(width, ROW_HEIGHT)),
-                    None,
-                );
-            }
-            let first = (viewport.top() / ROW_HEIGHT).floor().max(0.0) as usize;
-            let last = ((viewport.bottom() / ROW_HEIGHT).ceil().max(0.0) as usize).min(rows.len());
-            for (i, row) in rows.iter().enumerate().take(last).skip(first) {
-                let top = (content.top() + i as f32 * ROW_HEIGHT).round();
-                let rect = Rect::from_min_size(pos2(content.left(), top), vec2(width, ROW_HEIGHT));
-                let x0 = rect.left() + row_content_x(row.depth);
-                let chevron_rect = Rect::from_min_size(
-                    pos2(
-                        x0 - CHEVRON_MARGIN - CHEVRON_WIDTH - CHEVRON_MARGIN,
-                        rect.top(),
-                    ),
-                    vec2(CHEVRON_MARGIN + CHEVRON_WIDTH + CHEVRON_MARGIN, ROW_HEIGHT),
-                );
+        .auto_shrink([false, false]);
+    widgets::scroll_area(ui, area, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        // The visible part of the content, in screen coordinates.
+        let visible = ui.clip_rect();
+        let width = content_w.max(visible.width());
+        let (content, _) =
+            ui.allocate_exact_size(vec2(width, rows.len() as f32 * ROW_HEIGHT), Sense::hover());
+        if let Some(key) = st.scroll_to.take()
+            && let Some(i) = rows.iter().position(|r| r.key == key)
+        {
+            let y = content.top() + i as f32 * ROW_HEIGHT;
+            ui.scroll_to_rect(
+                Rect::from_min_size(pos2(content.left(), y), vec2(width, ROW_HEIGHT)),
+                None,
+            );
+        }
+        let first = ((visible.top() - content.top()) / ROW_HEIGHT)
+            .floor()
+            .max(0.0) as usize;
+        let last = (((visible.bottom() - content.top()) / ROW_HEIGHT)
+            .ceil()
+            .max(0.0) as usize)
+            .min(rows.len());
+        for (i, row) in rows.iter().enumerate().take(last).skip(first) {
+            let top = (content.top() + i as f32 * ROW_HEIGHT).round();
+            let rect = Rect::from_min_size(pos2(content.left(), top), vec2(width, ROW_HEIGHT));
+            let x0 = rect.left() + row_content_x(row.depth);
+            let chevron_rect = Rect::from_min_size(
+                pos2(
+                    x0 - CHEVRON_MARGIN - CHEVRON_WIDTH - CHEVRON_MARGIN,
+                    rect.top(),
+                ),
+                vec2(CHEVRON_MARGIN + CHEVRON_WIDTH + CHEVRON_MARGIN, ROW_HEIGHT),
+            );
 
-                let bold = row.leaf.is_some_and(|r| r.is_checked_out);
-                let galley =
-                    ui.painter()
-                        .layout_no_wrap(row.name.to_owned(), label_font(bold), p.text);
-                let label_w = SELECTION_INSET
-                    + ICON_SIZE
-                    + ICON_TEXT_GAP
-                    + galley.size().x.ceil()
-                    + SELECTION_INSET;
-                let label_rect =
-                    Rect::from_min_size(pos2(x0, rect.top()), vec2(label_w, ROW_HEIGHT));
+            let bold = row.leaf.is_some_and(|r| r.is_checked_out);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(row.name.to_owned(), label_font(bold), p.text);
+            let label_w = SELECTION_INSET
+                + ICON_SIZE
+                + ICON_TEXT_GAP
+                + galley.size().x.ceil()
+                + SELECTION_INSET;
+            let label_rect = Rect::from_min_size(pos2(x0, rect.top()), vec2(label_w, ROW_HEIGHT));
 
-                // Interaction: the row, and on top of it the chevron of nodes with children.
-                let resp = ui.interact(rect, tree_id.with(("row", &row.key)), Sense::CLICK);
-                let label = row
-                    .leaf
-                    .map_or_else(|| row.name.to_owned(), |r| r.full_name.clone());
-                let selected = st.selected.as_deref() == Some(row.key.as_str());
-                resp.widget_info(|| {
-                    WidgetInfo::selected(Role::TreeItem, true, selected, label.clone())
-                });
-                let resp = match row.leaf {
-                    Some(r) => resp.on_hover_text(&r.full_name),
-                    None => resp,
-                };
-                let expandable = row.kind != Kind::Leaf && row.has_children;
-                let chevron_clicked = expandable
-                    && ui
-                        .interact(
-                            chevron_rect,
-                            tree_id.with(("chevron", &row.key)),
-                            Sense::CLICK,
-                        )
-                        .clicked();
-                let toggled = chevron_clicked || (expandable && resp.double_clicked());
-                if toggled {
-                    if row.expanded {
-                        st.collapsed.insert(row.key.clone());
-                    } else {
-                        st.collapsed.remove(&row.key);
-                    }
-                } else if resp.clicked() {
-                    st.selected = Some(row.key.clone());
-                    st.selected_target = row.leaf.map(|r| r.target);
-                    if let Some(r) = row.leaf {
-                        *go = Some(r.target);
-                    }
-                }
-                if chevron_clicked || resp.clicked() || resp.double_clicked() {
-                    ui.memory_mut(|m| m.request_focus(tree_id));
-                    focused = true;
-                    ui.ctx().request_repaint();
-                }
-
-                // Painting.
-                if expandable {
-                    paint_chevron(ui, chevron_rect.center(), row.expanded);
-                }
-                let selected = st.selected.as_deref() == Some(row.key.as_str());
-                let (fill, border) = if selected && focused {
-                    (Some(SELECTION_BG), Some(SELECTION_BORDER))
-                } else if st.marked.contains(&row.key) {
-                    (Some(SEARCH_MATCH_BG), None)
-                } else if selected && !HIDE_INACTIVE_SELECTION {
-                    (Some(INACTIVE_SELECTION_BG), Some(INACTIVE_SELECTION_BORDER))
+            // Interaction: the row, and on top of it the chevron of nodes with children.
+            let resp = ui.interact(rect, tree_id.with(("row", &row.key)), Sense::CLICK);
+            let label = row
+                .leaf
+                .map_or_else(|| row.name.to_owned(), |r| r.full_name.clone());
+            let selected = st.selected.as_deref() == Some(row.key.as_str());
+            resp.widget_info(|| {
+                WidgetInfo::selected(Role::TreeItem, true, selected, label.clone())
+            });
+            let resp = match row.leaf {
+                Some(r) => resp.on_hover_text(&r.full_name),
+                None => resp,
+            };
+            let expandable = row.kind != Kind::Leaf && row.has_children;
+            let chevron_clicked = expandable
+                && ui
+                    .interact(
+                        chevron_rect,
+                        tree_id.with(("chevron", &row.key)),
+                        Sense::CLICK,
+                    )
+                    .clicked();
+            let toggled = chevron_clicked || (expandable && resp.double_clicked());
+            if toggled {
+                if row.expanded {
+                    st.collapsed.insert(row.key.clone());
                 } else {
-                    (None, None)
-                };
-                if let Some(fill) = fill {
-                    ui.painter().rect_filled(label_rect, 0.0, fill);
+                    st.collapsed.remove(&row.key);
                 }
-                if let Some(border) = border {
-                    ui.painter().rect_stroke(
-                        label_rect,
-                        0.0,
-                        Stroke::new(1.0, border),
-                        StrokeKind::Inside,
-                    );
+            } else if resp.clicked() {
+                st.selected = Some(row.key.clone());
+                st.selected_target = row.leaf.map(|r| r.target);
+                if let Some(r) = row.leaf {
+                    *go = Some(r.target);
                 }
-                let icon_rect = Rect::from_min_size(
-                    pos2(
-                        label_rect.left() + SELECTION_INSET,
-                        (rect.center().y - ICON_SIZE / 2.0).round(),
-                    ),
-                    vec2(ICON_SIZE, ICON_SIZE),
-                );
-                icons::image(ui.ctx(), row.icon).paint_at(ui, icon_rect);
-                let text_pos = pos2(
-                    icon_rect.right() + ICON_TEXT_GAP,
-                    (rect.center().y - galley.size().y / 2.0).round(),
-                );
-                ui.painter().galley(text_pos, galley, p.text);
             }
-        });
+            if chevron_clicked || resp.clicked() || resp.double_clicked() {
+                ui.memory_mut(|m| m.request_focus(tree_id));
+                focused = true;
+                ui.ctx().request_repaint();
+            }
+
+            // Painting.
+            if expandable {
+                paint_chevron(ui, chevron_rect.center(), row.expanded);
+            }
+            let selected = st.selected.as_deref() == Some(row.key.as_str());
+            let (fill, border) = if selected && focused {
+                (Some(p.tree_selection_bg), Some(p.tree_selection_border))
+            } else if st.marked.contains(&row.key) {
+                (Some(SEARCH_MATCH_BG), None)
+            } else if selected && !HIDE_INACTIVE_SELECTION {
+                (
+                    Some(p.tree_selection_inactive_bg),
+                    Some(p.tree_selection_inactive_border),
+                )
+            } else {
+                (None, None)
+            };
+            if let Some(fill) = fill {
+                ui.painter().rect_filled(label_rect, 0.0, fill);
+            }
+            if let Some(border) = border {
+                ui.painter().rect_stroke(
+                    label_rect,
+                    0.0,
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
+            let icon_rect = Rect::from_min_size(
+                pos2(
+                    label_rect.left() + SELECTION_INSET,
+                    (rect.center().y - ICON_SIZE / 2.0).round(),
+                ),
+                vec2(ICON_SIZE, ICON_SIZE),
+            );
+            icons::image(ui.ctx(), row.icon).paint_at(ui, icon_rect);
+            let text_pos = pos2(
+                icon_rect.right() + ICON_TEXT_GAP,
+                (rect.center().y - galley.size().y / 2.0).round(),
+            );
+            ui.painter().galley(text_pos, galley, p.text);
+        }
+    });
 }
 
 /// Draw the left panel. Returns the commit of a branch or tag the user selected.
