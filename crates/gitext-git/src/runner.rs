@@ -1,0 +1,416 @@
+//! Running the `git` executable: one-shot and streaming.
+//!
+//! Port of `GitCommands/Git/Executable.cs` (process start, redirected output, stderr capture,
+//! non-zero exit turned into an error) and the environment set up by
+//! `GitCommands/Git/EnvironmentConfiguration.cs`. Only the parts relevant to a read-only Linux
+//! client are kept; see the crate docs for what was left out.
+
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+use crate::cache::{CachedOutput, CommandCache};
+use crate::error::{GitError, Result};
+
+/// Stderr kept from a streaming process; the rest is drained and dropped so git never blocks.
+const MAX_STDERR: usize = 1 << 20;
+
+/// Locks a mutex, ignoring poisoning (the data is plain state that stays valid).
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The captured result of a finished `git` process.
+#[derive(Debug, Clone)]
+pub struct Output {
+    /// Exit code, `None` if the process was killed by a signal.
+    pub code: Option<i32>,
+    /// Everything written to stdout.
+    pub stdout: Vec<u8>,
+    /// Everything written to stderr.
+    pub stderr: Vec<u8>,
+}
+
+impl Output {
+    /// `true` if git exited with status 0.
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+
+    /// Stdout decoded as UTF-8, invalid sequences replaced.
+    pub fn stdout_lossy(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+
+    /// Stderr decoded as UTF-8, invalid sequences replaced, trimmed.
+    pub fn stderr_lossy(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).trim().to_owned()
+    }
+}
+
+/// Runs `git` in a fixed working directory.
+///
+/// Cheap to clone. Create one per repository with [`GitRunner::new`] and share it between
+/// threads (it holds no process state).
+///
+/// The child environment (mirroring `EnvironmentConfiguration.SetEnvironmentVariables`, reduced
+/// to what matters on Linux for non-interactive read-only use):
+///
+/// * `GIT_TERMINAL_PROMPT=0` - never ask for credentials on a terminal that does not exist.
+/// * `LC_ALL=C` - stable, English error messages that callers can match on.
+/// * `GIT_OPTIONAL_LOCKS=0` (read-only runners, the default) - the environment form of
+///   `--no-optional-locks`, which the C# passes to background `status`/`diff`/`for-each-ref`
+///   (`Commands.GetRefs(noLocks: true)`), so browsing never takes `index.lock` from a foreground
+///   commit.
+///
+/// `--no-pager` is always passed. Everything else (`HOME`, `PATH`, `GIT_DIR`, ...) is inherited.
+/// The C#'s `SSH_ASKPASS`/`DISPLAY`/`SSH_ASKPASS_REQUIRE` setup is for fetch/push and `TERM=msys`
+/// is a Windows workaround; neither is needed for read-only local commands.
+#[derive(Debug, Clone)]
+pub struct GitRunner {
+    program: OsString,
+    cwd: PathBuf,
+    read_only: bool,
+}
+
+impl GitRunner {
+    /// A runner for `git` found on `PATH`, with working directory `cwd`, in read-only mode.
+    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        GitRunner {
+            program: OsString::from("git"),
+            cwd: cwd.into(),
+            read_only: true,
+        }
+    }
+
+    /// Uses a specific git executable instead of the one on `PATH`.
+    pub fn with_program(mut self, program: impl Into<OsString>) -> Self {
+        self.program = program.into();
+        self
+    }
+
+    /// Sets read-only mode. When `false`, `GIT_OPTIONAL_LOCKS` is not set (foreground commands
+    /// that are allowed to refresh the index).
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// The same runner, running in another directory.
+    pub fn in_dir(&self, cwd: impl Into<PathBuf>) -> Self {
+        GitRunner {
+            cwd: cwd.into(),
+            ..self.clone()
+        }
+    }
+
+    /// The working directory commands run in.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    fn command<I, S>(&self, args: I) -> (Command, String)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut cmd = Command::new(&self.program);
+        cmd.current_dir(&self.cwd)
+            .arg("--no-pager")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null());
+        if self.read_only {
+            cmd.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        let mut shown = String::new();
+        for a in args {
+            let a = a.as_ref();
+            if !shown.is_empty() {
+                shown.push(' ');
+            }
+            shown.push_str(&a.to_string_lossy());
+            cmd.arg(a);
+        }
+        (cmd, shown)
+    }
+
+    fn spawn_error(&self, source: io::Error) -> GitError {
+        GitError::Spawn {
+            program: self.program.to_string_lossy().into_owned(),
+            source,
+        }
+    }
+
+    /// Runs git to completion and captures stdout and stderr. A non-zero exit is **not** an
+    /// error here, inspect [`Output::code`]; use [`run_ok`](Self::run_ok) for the checked form.
+    pub fn run<I, S>(&self, args: I) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let (mut cmd, _) = self.command(args);
+        let out = cmd.output().map_err(|e| self.spawn_error(e))?;
+        Ok(Output {
+            code: out.status.code(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
+    }
+
+    /// Like [`run`](Self::run) but turns a non-zero exit into [`GitError::Failed`].
+    pub fn run_ok<I, S>(&self, args: I) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let (mut cmd, shown) = self.command(args);
+        let out = cmd.output().map_err(|e| self.spawn_error(e))?;
+        let output = Output {
+            code: out.status.code(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        };
+        if output.success() {
+            Ok(output)
+        } else {
+            Err(GitError::Failed {
+                args: shown,
+                code: output.code,
+                stderr: output.stderr_lossy(),
+            })
+        }
+    }
+
+    /// Runs a command whose output can never change (e.g. `log -1 <full sha>`), through `cache`.
+    ///
+    /// The cache key is the argument list only (not the working directory), so use one
+    /// [`CommandCache`] per repository. Only successful runs are stored, as in
+    /// `GitModule.GitCommandCache`.
+    pub fn run_cached<I, S>(&self, cache: &CommandCache, args: I) -> Result<CachedOutput>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let args: Vec<S> = args.into_iter().collect();
+        let key = CommandCache::key(args.iter().map(|a| a.as_ref()));
+        if let Some(hit) = cache.get(&key) {
+            return Ok(hit);
+        }
+        let out = self.run_ok(args.iter().map(|a| a.as_ref()))?;
+        let cached = CachedOutput {
+            stdout: out.stdout.into(),
+            stderr: out.stderr.into(),
+        };
+        cache.insert(key, cached.clone());
+        Ok(cached)
+    }
+
+    /// Starts git and returns immediately; stdout can be read incrementally from the returned
+    /// [`GitStream`] (it implements [`Read`]) while git is still writing.
+    pub fn stream<I, S>(&self, args: I) -> Result<GitStream>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.stream_with(args, CancelToken::new())
+    }
+
+    /// [`stream`](Self::stream) with a caller-provided [`CancelToken`], so cancellation can be
+    /// requested before the process even exists.
+    pub fn stream_with<I, S>(&self, args: I, token: CancelToken) -> Result<GitStream>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let (mut cmd, shown) = self.command(args);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        if token.is_cancelled() {
+            return Err(GitError::Cancelled);
+        }
+        let mut child = cmd.spawn().map_err(|e| self.spawn_error(e))?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let stderr_thread = std::thread::Builder::new()
+            .name("git-stderr".into())
+            .spawn(move || {
+                let mut kept = Vec::new();
+                if let Some(mut s) = stderr {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        match s.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                let room = MAX_STDERR.saturating_sub(kept.len());
+                                kept.extend_from_slice(&buf[..n.min(room)]);
+                            }
+                        }
+                    }
+                }
+                kept
+            })?;
+        let child = Arc::new(Mutex::new(child));
+        token.register(&child);
+        Ok(GitStream {
+            child,
+            stdout,
+            stderr_thread: Some(stderr_thread),
+            token,
+            args: shown,
+            result: None,
+        })
+    }
+}
+
+/// Requests cancellation of a running [`GitStream`] (or a [`LogTask`](crate::LogTask)) from any
+/// thread. Cheap to clone; all clones share state.
+#[derive(Clone, Default)]
+pub struct CancelToken {
+    inner: Arc<TokenInner>,
+}
+
+#[derive(Default)]
+struct TokenInner {
+    cancelled: AtomicBool,
+    child: Mutex<Option<Arc<Mutex<Child>>>>,
+}
+
+impl std::fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CancelToken(cancelled={})", self.is_cancelled())
+    }
+}
+
+impl CancelToken {
+    /// A fresh, not yet cancelled token.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `true` once [`cancel`](Self::cancel) was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Marks the token cancelled and kills the git process attached to it, if any. A reader
+    /// blocked on the pipe wakes up with end-of-file. Idempotent.
+    pub fn cancel(&self) {
+        self.inner.cancelled.store(true, Ordering::SeqCst);
+        let child = lock(&self.inner.child).clone();
+        if let Some(child) = child {
+            // Err means the child already exited; nothing to do.
+            let _ = lock(&child).kill();
+        }
+    }
+
+    fn register(&self, child: &Arc<Mutex<Child>>) {
+        *lock(&self.inner.child) = Some(Arc::clone(child));
+        // Cancelled between the check before spawn and now.
+        if self.is_cancelled() {
+            let _ = lock(child).kill();
+        }
+    }
+}
+
+/// A running git process whose stdout is read incrementally.
+///
+/// Implements [`Read`] for stdout. After the reader hit end-of-file call
+/// [`finish`](Self::finish) to reap the process and learn whether it succeeded. Dropping the
+/// stream kills and reaps the process, so abandoning a reader never leaks a git process.
+pub struct GitStream {
+    child: Arc<Mutex<Child>>,
+    stdout: Option<ChildStdout>,
+    stderr_thread: Option<JoinHandle<Vec<u8>>>,
+    token: CancelToken,
+    args: String,
+    result: Option<Result<()>>,
+}
+
+impl GitStream {
+    /// The token that cancels this stream; clone it to cancel from another thread.
+    pub fn cancel_token(&self) -> CancelToken {
+        self.token.clone()
+    }
+
+    /// Cancels the stream (kills git). Same as `cancel_token().cancel()`.
+    pub fn cancel(&self) {
+        self.token.cancel();
+    }
+
+    /// Waits for the process, and reports [`GitError::Cancelled`] if it was cancelled,
+    /// [`GitError::Failed`] (with git's stderr) on a non-zero exit. Idempotent. Call it after
+    /// the stream returned end-of-file; if called earlier it blocks until git exits (use
+    /// [`cancel`](Self::cancel) first to abort).
+    pub fn finish(&mut self) -> Result<()> {
+        if self.result.is_none() {
+            self.result = Some(self.finish_inner());
+        }
+        match self.result.as_ref() {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => Err(clone_error(e)),
+            None => Ok(()),
+        }
+    }
+
+    fn finish_inner(&mut self) -> Result<()> {
+        self.stdout = None;
+        let status = lock(&self.child).wait()?;
+        let stderr = match self.stderr_thread.take() {
+            Some(t) => t.join().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        if self.token.is_cancelled() {
+            return Err(GitError::Cancelled);
+        }
+        if status.success() {
+            Ok(())
+        } else {
+            Err(GitError::Failed {
+                args: self.args.clone(),
+                code: status.code(),
+                stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+            })
+        }
+    }
+}
+
+fn clone_error(e: &GitError) -> GitError {
+    match e {
+        GitError::Cancelled => GitError::Cancelled,
+        GitError::Failed { args, code, stderr } => GitError::Failed {
+            args: args.clone(),
+            code: *code,
+            stderr: stderr.clone(),
+        },
+        other => GitError::Io(io::Error::other(other.to_string())),
+    }
+}
+
+impl Read for GitStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.stdout.as_mut() {
+            Some(s) => s.read(buf),
+            None => Ok(0),
+        }
+    }
+}
+
+impl Drop for GitStream {
+    fn drop(&mut self) {
+        if self.result.is_none() {
+            let mut child = lock(&self.child);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Bytes of an `OsStr` (Linux: the raw path bytes).
+pub(crate) fn os_bytes(s: &OsStr) -> &[u8] {
+    s.as_bytes()
+}
