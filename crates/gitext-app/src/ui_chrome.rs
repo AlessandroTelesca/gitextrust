@@ -1,189 +1,762 @@
-//! Menu bar, toolbar, status bar, tab strip and the start page of the main window.
+//! Menu bar, toolbar, tab strip and the start page of the main window.
 //!
 //! Menu items and toolbar buttons follow `FormBrowse.axaml` and the `Menus/*ToolStripMenuItem.axaml`
-//! files. Everything that needs later phases (commit, pull, push, ...) is shown but disabled.
+//! files. Everything that needs later phases (commit, pull, push, ...) is shown but inert.
+//!
+//! Paths in comments are relative to `src/app/GitUI.Avalonia/` of the C# port.
 
-use egui::{
-    Align, Align2, Color32, FontFamily, FontId, Layout, Panel, Rect, Response, RichText, Role,
-    Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+use egui::containers::menu::{
+    MenuButton, MenuConfig, MenuState, SubMenu, SubMenuButton, menu_style,
 };
-use gitext_ui::theme::{self, metrics, palette};
+use egui::{
+    Align, Align2, Color32, FontFamily, FontId, Layout, Margin, Panel, PanelState, Rect, Response,
+    RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui, UiBuilder, Vec2, WidgetInfo, pos2,
+    vec2,
+};
+use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
-use crate::repo::LoadState;
+use crate::repo::{LoadState, RepoView};
 use crate::{Action, GitExtApp, commit_info, grid, left_panel};
 
-/// Height of the status bar.
-pub const STATUS_BAR_HEIGHT: f32 = 22.0;
-
-fn disabled_item(ui: &mut Ui, text: &str) {
-    ui.add_enabled(false, egui::Button::new(text));
+/// Build a [`Color32`] from `0xRRGGBB`.
+const fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-fn disabled_menu(ui: &mut Ui, title: &str, items: &[&str]) {
-    ui.menu_button(title, |ui| {
-        for item in items {
-            if item.is_empty() {
-                ui.separator();
-            } else {
-                disabled_item(ui, item);
-            }
-        }
+// ---------------------------------------------------------------------------------------------
+// Metrics and colours that are local to the chrome
+// ---------------------------------------------------------------------------------------------
+
+/// Gap above the top-level menu items inside the 27 px bar: `Menu#mainMenuStrip > MenuItem` has
+/// `Margin="0,4"` (`CommandsDialogs/FormBrowse.axaml:80-84`).
+const MENU_BAR_TOP_INSET: f32 = 4.0;
+/// Horizontal padding of top-level menu items (`Padding="8,0"`, `FormBrowse.axaml:83`).
+const MENU_HEADER_PADDING_X: f32 = 8.0;
+/// Height of a dropdown row (`MenuItem` `Height=22`, `Styles/GitExtensionsVisualParity.axaml:2058`).
+const MENU_ROW_HEIGHT: f32 = 22.0;
+/// X of the icon inside a row (the 24 px image column).
+const MENU_ICON_X: f32 = 5.0;
+/// X of the caption: the image/check gutter (`NativeMenuSeparatorChrome Margin="28,0,1,0"`,
+/// `GitExtensionsVisualParity.axaml:2219` starts the separator where the caption starts).
+const MENU_TEXT_X: f32 = 28.0;
+/// Space between caption and shortcut / right margin after the shortcut:
+/// `MenuInputGestureTextMargin` = `7,0,10,0` (`GitExtensionsVisualParity.axaml:238`).
+const MENU_GESTURE_GAP: f32 = 7.0;
+const MENU_GESTURE_RIGHT: f32 = 10.0;
+/// Room for the submenu arrow: 10 px arrow plus 8 px right padding (`:2147-2151`).
+const MENU_ARROW_SPACE: f32 = 18.0;
+/// Minimum width of a dropdown.
+const MENU_MIN_WIDTH: f32 = 180.0;
+/// Height of a dropdown separator (`Separator Height=6`, `:2227`).
+const MENU_SEPARATOR_HEIGHT: f32 = 6.0;
+/// Open top-level header: vertical gradient `#FCFCFC` to `#F8F8F8` with a `#808080` border
+/// (`GitExtensionsNativeMenuOpenBackgroundBrush` / `...OpenBorderBrush`, axaml:446-450).
+const MENU_OPEN_TOP: Color32 = rgb(0xFCFCFC);
+const MENU_OPEN_BOTTOM: Color32 = rgb(0xF8F8F8);
+const MENU_OPEN_BORDER: Color32 = rgb(0x808080);
+
+/// Width of the drop-down part of a toolbar split button.
+const SPLIT_ARROW_WIDTH: f32 = 9.0;
+/// Height of the combo/text boxes of the filter strip (`ItemHeight="23"`, `FilterToolBar.axaml`).
+const FILTER_BOX_HEIGHT: f32 = 23.0;
+/// Width of the filter combo boxes (`Width="100"`, `FilterToolBar.axaml:79,114`).
+const FILTER_BOX_WIDTH: f32 = 100.0;
+
+/// Height of the tab headers: 29 px tall with a `-2` bottom margin
+/// (`GitExtensionsVisualParity.axaml:1340-1342`, `1411-1417`), so 27 px of the strip.
+const TAB_STRIP_HEIGHT: f32 = 27.0;
+/// `TabItem` template: `Padding="7,5"`, 1 px border left/top/right, `Margin="0,2,0,0"` (`:1411-1417`).
+const TAB_PADDING_X: f32 = 7.0;
+const TAB_PADDING_Y: f32 = 5.0;
+/// The selected tab is `Margin="-2,0,-2,0" Padding="9,5"`: 2 px wider each side and 2 px higher
+/// (`:1431-1436`).
+const TAB_SELECTED_OVERSHOOT: f32 = 2.0;
+
+/// The default grid share of the right column: `RowDefinitions="211,6,*"` of `RightSplitContainer`
+/// (`FormBrowse.axaml:~3123`) over the 509 px the column has in the default window
+/// (573 - menu 27 - toolbar 25 - 2 x 6 margin). The panel's outer size includes the 6 px gap below.
+const DEFAULT_SPLIT_FRACTION: f32 = (metrics::REVISION_GRID_HEIGHT + metrics::CONTENT_MARGIN)
+    / (metrics::BROWSE_WINDOW_SIZE.1
+        - metrics::MENU_BAR_HEIGHT
+        - metrics::TOOLBAR_HEIGHT
+        - 2.0 * metrics::CONTENT_MARGIN);
+/// Panes never get smaller than this when the split is derived from a fraction.
+const MIN_SPLIT_PANE: f32 = 60.0;
+const GRID_PANEL: &str = "revision_grid";
+
+/// Dashboard (`CommandsDialogs/BrowseDialog/DashboardControl/Dashboard.axaml:12-15`,
+/// `DashboardTheme.cs:17-27`).
+const DASH_LOGO_BG: Color32 = rgb(0x137AD4);
+const DASH_START_BG: Color32 = rgb(0xDBEBF8);
+const DASH_CONTRIBUTE_BG: Color32 = rgb(0xE6F1FA);
+const DASH_LINK_TEXT: Color32 = rgb(0x1E1E1E);
+/// `Color.DarkGoldenrod`, the link hover colour (`AccentedText`).
+const DASH_LINK_HOVER: Color32 = rgb(0xB8860B);
+/// `Color.DimGray`, section captions (`SecondaryHeadingText`).
+const DASH_CAPTION: Color32 = rgb(0x696969);
+/// `DashboardGroupHeadingBrush` (`UserRepositoriesList.axaml:22`).
+const DASH_HEADING: Color32 = rgb(0x003399);
+/// Fixed width of the left strip (`ColumnDefinitions="7.142857*,213,85.71428*,7.142857*"`).
+const DASH_STRIP_WIDTH: f32 = 213.0;
+const DASH_LOGO_HEIGHT: f32 = 68.0;
+/// Height of the Contribute block: 20 top padding, caption, four links of 22 + 8, 30 bottom padding.
+const DASH_CONTRIBUTE_HEIGHT: f32 = 20.0 + 24.0 + 4.0 * 30.0 + 30.0;
+const DASH_REPO_URL: &str = "https://github.com/AlessandroTelesca/gitextrust";
+const DASH_ISSUES_URL: &str = "https://github.com/AlessandroTelesca/gitextrust/issues";
+
+fn ui_font() -> FontId {
+    FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional)
+}
+
+/// Tooltip of buttons that are shown but do nothing yet.
+fn not_yet(name: &str) -> String {
+    format!("{name} (not implemented yet)")
+}
+
+/// Open `url` in the default browser. egui's own `open_url` needs a feature that is not enabled,
+/// so ask the desktop directly. Best effort: failures are ignored.
+fn open_url(url: &'static str) {
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("xdg-open").arg(url).status();
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dropdown menus
+// ---------------------------------------------------------------------------------------------
+
+/// Style of the buttons in the menu bar: no frame of their own, the header paints its own
+/// hover/open look (see [`bar_menu`]).
+fn bar_style(style: &mut Style) {
+    let w = &mut style.visuals.widgets;
+    for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        v.bg_fill = Color32::TRANSPARENT;
+        v.weak_bg_fill = Color32::TRANSPARENT;
+        v.bg_stroke = Stroke::NONE;
+        v.expansion = 0.0;
+    }
+}
+
+/// Style inside dropdowns: rows are flush (no spacing), the frame only keeps a 2 px top/bottom
+/// padding, the border is the 1 px `#808080` window stroke.
+fn popup_style(style: &mut Style) {
+    menu_style(style);
+    style.spacing.item_spacing = Vec2::ZERO;
+    style.spacing.menu_margin = Margin {
+        left: 0,
+        right: 0,
+        top: 2,
+        bottom: 2,
+    };
+}
+
+/// The shape behind a top-level header: hover = `#B3D7F2` with a `#0078D4` border, open = the
+/// light gradient with a `#808080` border (`GitExtensionsNativeMenu*Brush`).
+fn header_shape(rect: Rect, open: bool) -> Shape {
+    let p = palette();
+    if open {
+        let mut mesh = egui::Mesh::default();
+        let uv = egui::epaint::WHITE_UV;
+        for (pos, color) in [
+            (rect.left_top(), MENU_OPEN_TOP),
+            (rect.right_top(), MENU_OPEN_TOP),
+            (rect.right_bottom(), MENU_OPEN_BOTTOM),
+            (rect.left_bottom(), MENU_OPEN_BOTTOM),
+        ] {
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
+        }
+        mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+        Shape::Vec(vec![
+            Shape::mesh(mesh),
+            Shape::rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0, MENU_OPEN_BORDER),
+                StrokeKind::Inside,
+            ),
+        ])
+    } else {
+        Shape::Vec(vec![
+            Shape::rect_filled(rect, 0.0, p.menu_selected_bg),
+            Shape::rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0, p.menu_selected_border),
+                StrokeKind::Inside,
+            ),
+        ])
+    }
+}
+
+/// A top-level menu: a 19 px high header with 8 px side padding and a dropdown.
+fn bar_menu<R>(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui) -> R) {
+    let backdrop = ui.painter().add(Shape::Noop);
+    let (response, popup) = MenuButton::new(title).ui(ui, content);
+    let open = popup.is_some();
+    if open || response.hovered() {
+        ui.painter()
+            .set(backdrop, header_shape(response.rect, open));
+    }
+}
+
+/// One dropdown row: a 24 px image column (with the 16 px `icon` if any), the caption, an optional
+/// right-aligned `shortcut`, and for submenus an arrow. `hot` forces the hover look (open submenu).
+fn menu_row(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+    arrow: bool,
+    hot: bool,
+) -> Response {
+    let p = palette();
+    let font = ui_font();
+    let caption = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER);
+    let gesture = shortcut.map(|s| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), font, Color32::PLACEHOLDER)
+    });
+    let mut width = MENU_TEXT_X + caption.size().x.ceil();
+    if let Some(g) = &gesture {
+        width += MENU_GESTURE_GAP + g.size().x.ceil() + MENU_GESTURE_RIGHT;
+    } else {
+        width += MENU_GESTURE_RIGHT;
+    }
+    if arrow {
+        width += MENU_ARROW_SPACE;
+    }
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width.max(MENU_MIN_WIDTH), MENU_ROW_HEIGHT), sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, text));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if enabled && (hot || response.hovered() || response.has_focus()) {
+            // The selection is inset by `Margin="2,0,1,0"` (GitExtensionsVisualParity.axaml:2084-2086).
+            let sel = Rect::from_min_max(rect.min + vec2(2.0, 0.0), rect.max - vec2(1.0, 0.0));
+            painter.rect_filled(sel, 0.0, p.menu_selected_bg);
+            painter.rect_stroke(
+                sel,
+                0.0,
+                Stroke::new(1.0, p.menu_selected_border),
+                StrokeKind::Inside,
+            );
+        }
+        let color = if enabled {
+            p.text
+        } else {
+            p.button_disabled_text
+        };
+        if let Some(icon) = icon {
+            let icon_rect = Rect::from_min_size(
+                pos2(
+                    rect.left() + MENU_ICON_X,
+                    (rect.center().y - metrics::ICON_SIZE / 2.0).round(),
+                ),
+                Vec2::splat(metrics::ICON_SIZE),
+            );
+            painter.image(
+                icons::texture(ui.ctx(), icon).id(),
+                icon_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                if enabled {
+                    Color32::WHITE
+                } else {
+                    Color32::from_white_alpha(90)
+                },
+            );
+        }
+        let caption_pos = pos2(
+            rect.left() + MENU_TEXT_X,
+            (rect.center().y - caption.size().y / 2.0).round(),
+        );
+        painter.galley(caption_pos, caption, color);
+        if let Some(g) = gesture {
+            let mut right = rect.right() - MENU_GESTURE_RIGHT;
+            if arrow {
+                right -= MENU_ARROW_SPACE;
+            }
+            painter.galley(
+                pos2(
+                    right - g.size().x,
+                    (rect.center().y - g.size().y / 2.0).round(),
+                ),
+                g,
+                color,
+            );
+        }
+        if arrow {
+            let arrow_rect = Rect::from_center_size(
+                pos2(rect.right() - 13.0, rect.center().y),
+                vec2(10.0, 12.0),
+            );
+            painter.add(SubMenuButton::arrow_shape(arrow_rect, color));
+        }
+    }
+    response
+}
+
+/// A dropdown item: `menu_item(ui, Some(Icon::Refresh), "Refresh", Some("F5"), true)`.
+fn menu_item(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: &str,
+    shortcut: Option<&str>,
+    enabled: bool,
+) -> Response {
+    menu_row(ui, icon, text, shortcut, enabled, false, false)
+}
+
+/// A dropdown separator: a 1 px `#BDBDBD` line from the caption column to the right edge.
+fn menu_separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(1.0, MENU_SEPARATOR_HEIGHT), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let y = rect.center().y.floor() + 0.5;
+        ui.painter().line_segment(
+            [
+                pos2(rect.left() + MENU_TEXT_X, y),
+                pos2(rect.right() - 1.0, y),
+            ],
+            Stroke::new(1.0, palette().toolbar_separator),
+        );
+    }
+}
+
+/// A row that opens a submenu on hover.
+fn submenu<R>(ui: &mut Ui, icon: Option<Icon>, text: &str, content: impl FnOnce(&mut Ui) -> R) {
+    let id = ui.next_auto_id();
+    let open = MenuState::from_ui(ui, |state, _| {
+        state.open_item == Some(SubMenu::id_from_widget_id(id))
+    });
+    let response = menu_row(ui, icon, text, None, true, true, open);
+    SubMenu::new().show(ui, &response, content);
+}
+
+/// One entry of a stub menu: icon, caption. `SEP` is a separator.
+type Entry = (Option<Icon>, &'static str);
+const SEP: Entry = (None, "");
+
+/// Entries that need later phases: shown with their GE icon, inert and greyed.
+fn stub_entries(ui: &mut Ui, entries: &[Entry]) {
+    for &(icon, text) in entries {
+        if text.is_empty() {
+            menu_separator(ui);
+        } else {
+            menu_item(ui, icon, text, None, false);
+        }
+    }
 }
 
 /// The menu bar: Start, Dashboard, Repository, Commands, Plugins, Tools, Help.
 pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let has_repo = app.repo.is_some();
-    egui::MenuBar::new().ui(ui, |ui| {
-        // Top-level menu items have 8 px side padding in GE (`mainMenuStrip > MenuItem`).
-        ui.spacing_mut().button_padding = vec2(8.0, 1.0);
-        ui.menu_button("Start", |ui| {
-            disabled_item(ui, "Create new repository...");
-            if ui
-                .add(egui::Button::new("Open...").shortcut_text("Ctrl+O"))
-                .clicked()
-            {
-                actions.push(Action::OpenDialog);
-                ui.close();
-            }
-            ui.add_enabled(false, egui::Button::new("Favorite repositories"));
-            ui.menu_button("Recent repositories", |ui| {
-                if app.recent.paths().is_empty() {
-                    disabled_item(ui, "(none)");
-                }
-                for path in app.recent.paths() {
-                    if ui.button(path.display().to_string()).clicked() {
-                        actions.push(Action::OpenPath(path.clone()));
-                        ui.close();
-                    }
-                }
-                if !app.recent.paths().is_empty() {
-                    ui.separator();
-                    if ui.button("Clear list").clicked() {
-                        actions.push(Action::ClearRecent);
-                        ui.close();
-                    }
-                }
+    // The items are 19 px high and start 4 px below the top of the 27 px bar (`Margin="0,4"`).
+    let bar = ui.max_rect();
+    let items = Rect::from_min_size(
+        pos2(bar.left(), bar.top() + MENU_BAR_TOP_INSET),
+        vec2(bar.width(), metrics::MENU_ITEM_HEIGHT),
+    );
+    ui.scope_builder(UiBuilder::new().max_rect(items), |ui| {
+        let spacing = ui.spacing_mut();
+        spacing.interact_size.y = metrics::MENU_ITEM_HEIGHT;
+        spacing.button_padding = vec2(MENU_HEADER_PADDING_X, 0.0);
+        spacing.item_spacing = Vec2::ZERO;
+        egui::MenuBar::new()
+            .style(bar_style)
+            .config(MenuConfig::new().style(popup_style))
+            .ui(ui, |ui| {
+                bar_menu(ui, "Start", |ui| start_menu(ui, app, actions));
+                bar_menu(ui, "Dashboard", |ui| {
+                    stub_entries(ui, &[(Some(Icon::Refresh), "Refresh")]);
+                });
+                bar_menu(ui, "Repository", |ui| {
+                    repository_menu(ui, has_repo, actions);
+                });
+                bar_menu(ui, "Commands", commands_menu);
+                bar_menu(ui, "Plugins", |ui| {
+                    stub_entries(ui, &[(Some(Icon::Settings), "Plugins settings...")]);
+                });
+                bar_menu(ui, "Tools", |ui| {
+                    stub_entries(
+                        ui,
+                        &[
+                            (Some(Icon::Console), "Git bash"),
+                            (None, "Git GUI"),
+                            (None, "GitK"),
+                            SEP,
+                            (None, "Git command log"),
+                            SEP,
+                            (Some(Icon::Settings), "Settings..."),
+                        ],
+                    );
+                });
+                bar_menu(ui, "Help", |ui| help_menu(ui, actions));
             });
-            ui.separator();
-            disabled_item(ui, "Clone repository...");
-            ui.separator();
-            if ui
-                .add(egui::Button::new("Exit").shortcut_text("Ctrl+Q"))
-                .clicked()
-            {
-                actions.push(Action::Exit);
-                ui.close();
-            }
-        });
-        disabled_menu(ui, "Dashboard", &["Refresh"]);
-        ui.menu_button("Repository", |ui| {
-            if ui
-                .add_enabled(has_repo, egui::Button::new("Refresh").shortcut_text("F5"))
-                .clicked()
-            {
-                actions.push(Action::Refresh);
-                ui.close();
-            }
-            for item in [
-                "File Explorer",
-                "Remote repositories...",
-                "Manage submodules...",
-                "Update all submodules",
-                "Synchronize all submodules",
-                "Manage worktrees...",
-                "Edit .gitignore",
-                "Edit .git/info/exclude",
-                "Edit .gitattributes",
-                "Edit .mailmap",
-                "Sparse Working Copy",
-                "Git maintenance",
-                "Repository settings...",
-            ] {
-                disabled_item(ui, item);
-            }
-            ui.separator();
-            if ui
-                .add_enabled(has_repo, egui::Button::new("Close (go to Dashboard)"))
-                .clicked()
-            {
-                actions.push(Action::CloseRepo);
-                ui.close();
-            }
-        });
-        disabled_menu(
-            ui,
-            "Commands",
-            &[
-                "Commit...",
-                "Undo last commit...",
-                "Pull/Fetch...",
-                "Push...",
-                "Manage stashes...",
-                "Reset changes...",
-                "Clean working directory...",
-                "",
-                "Create branch...",
-                "Delete branch...",
-                "Checkout branch...",
-                "Merge branches...",
-                "Rebase...",
-                "Solve merge conflicts...",
-                "",
-                "Create tag...",
-                "Delete tag...",
-                "",
-                "Cherry pick...",
-                "Archive revision...",
-                "Checkout revision...",
-                "Bisect...",
-                "Show reflog...",
-                "",
-                "Format patch...",
-                "Apply patch...",
-                "View patch file...",
-            ],
-        );
-        disabled_menu(ui, "Plugins", &["Plugins settings..."]);
-        disabled_menu(
-            ui,
-            "Tools",
-            &[
-                "Git bash",
-                "Git GUI",
-                "GitK",
-                "",
-                "Git command log",
-                "",
-                "Settings...",
-            ],
-        );
-        ui.menu_button("Help", |ui| {
-            disabled_item(ui, "User manual");
-            disabled_item(ui, "Changelog");
-            ui.separator();
-            disabled_item(ui, "Translate");
-            ui.separator();
-            disabled_item(ui, "Donate");
-            disabled_item(ui, "Report an issue");
-            disabled_item(ui, "Check for updates");
-            if ui.button("About").clicked() {
-                actions.push(Action::About);
-                ui.close();
-            }
-        });
     });
 }
 
+fn start_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
+    // `StartToolStripMenuItem.axaml`: Create, Open, Favorite, Recent, -, Clone, -, Exit.
+    menu_item(ui, None, "Create new repository...", None, false);
+    if menu_item(ui, Some(Icon::OpenRepo), "Open...", Some("Ctrl+O"), true).clicked() {
+        actions.push(Action::OpenDialog);
+        ui.close();
+    }
+    menu_row(
+        ui,
+        Some(Icon::Star),
+        "Favorite repositories",
+        None,
+        false,
+        true,
+        false,
+    );
+    submenu(ui, Some(Icon::RecentRepos), "Recent repositories", |ui| {
+        if app.recent.paths().is_empty() {
+            menu_item(ui, None, "(none)", None, false);
+        }
+        for path in app.recent.paths() {
+            if menu_item(ui, None, &path.display().to_string(), None, true).clicked() {
+                actions.push(Action::OpenPath(path.clone()));
+                ui.close();
+            }
+        }
+        if !app.recent.paths().is_empty() {
+            menu_separator(ui);
+            if menu_item(ui, None, "Clear list", None, true).clicked() {
+                actions.push(Action::ClearRecent);
+                ui.close();
+            }
+        }
+    });
+    menu_separator(ui);
+    menu_item(ui, None, "Clone repository...", None, false);
+    menu_separator(ui);
+    if menu_item(ui, None, "Exit", Some("Ctrl+Q"), true).clicked() {
+        actions.push(Action::Exit);
+        ui.close();
+    }
+}
+
+fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
+    if menu_item(ui, Some(Icon::Refresh), "Refresh", Some("F5"), has_repo).clicked() {
+        actions.push(Action::Refresh);
+        ui.close();
+    }
+    menu_item(
+        ui,
+        Some(Icon::FileExplorer),
+        "File Explorer",
+        Some("Ctrl+Shift+O"),
+        false,
+    );
+    stub_entries(
+        ui,
+        &[
+            SEP,
+            (Some(Icon::Remotes), "Remote repositories..."),
+            SEP,
+            (Some(Icon::Submodules), "Manage submodules..."),
+            (None, "Update all submodules"),
+            (None, "Synchronize all submodules"),
+            SEP,
+            (Some(Icon::Worktree), "Manage worktrees..."),
+            SEP,
+            (None, "Edit .gitignore"),
+            (None, "Edit .git/info/exclude"),
+            (None, "Edit .gitattributes"),
+            (None, "Edit .mailmap"),
+            (None, "Sparse Working Copy"),
+            SEP,
+        ],
+    );
+    menu_row(ui, None, "Git maintenance", None, false, true, false);
+    stub_entries(ui, &[(Some(Icon::Settings), "Repository settings...")]);
+    menu_separator(ui);
+    if menu_item(ui, None, "Close (go to Dashboard)", None, has_repo).clicked() {
+        actions.push(Action::CloseRepo);
+        ui.close();
+    }
+}
+
+fn commands_menu(ui: &mut Ui) {
+    stub_entries(
+        ui,
+        &[
+            (Some(Icon::CommitClean), "Commit..."),
+            (None, "Undo last commit..."),
+            (Some(Icon::Pull), "Pull/Fetch..."),
+            (Some(Icon::Push), "Push..."),
+            SEP,
+            (Some(Icon::Stash), "Manage stashes..."),
+            (None, "Reset changes..."),
+            (None, "Clean working directory..."),
+            SEP,
+            (Some(Icon::BranchCreate), "Create branch..."),
+            (Some(Icon::BranchDelete), "Delete branch..."),
+            (Some(Icon::BranchCheckout), "Checkout branch..."),
+            (Some(Icon::Merge), "Merge branches..."),
+            (Some(Icon::Rebase), "Rebase..."),
+            (None, "Solve merge conflicts..."),
+            SEP,
+            (Some(Icon::TagCreate), "Create tag..."),
+            (Some(Icon::TagDelete), "Delete tag..."),
+            SEP,
+            (Some(Icon::CherryPick), "Cherry pick..."),
+            (None, "Archive revision..."),
+            (None, "Checkout revision..."),
+            (None, "Bisect..."),
+            (None, "Show reflog..."),
+            SEP,
+            (None, "Format patch..."),
+            (None, "Apply patch..."),
+            (None, "View patch file..."),
+        ],
+    );
+}
+
+fn help_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
+    stub_entries(
+        ui,
+        &[
+            (None, "User manual"),
+            (None, "Changelog"),
+            SEP,
+            (None, "Translate"),
+            SEP,
+            (None, "Donate"),
+            (None, "Report an issue"),
+            (None, "Check for updates"),
+        ],
+    );
+    if menu_item(ui, Some(Icon::Information), "About", None, true).clicked() {
+        actions.push(Action::About);
+        ui.close();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Toolbar
+// ---------------------------------------------------------------------------------------------
+
+/// A toolbar split button (`IconSplitButton`): icon, optional caption and a drop-down part.
+/// Icon-only ones are 32 px wide ([`metrics::TOOLBAR_SPLIT_BUTTON_WIDTH`]).
+fn split_button(ui: &mut Ui, icon: Icon, text: Option<&str>, tooltip: &str) -> Response {
+    let p = palette();
+    let enabled = ui.is_enabled();
+    let galley = text.map(|t| {
+        ui.painter()
+            .layout_no_wrap(t.to_owned(), ui_font(), Color32::PLACEHOLDER)
+    });
+    // Same geometry as `widgets::toolbar_button_text`: 3 px padding, 16 px icon, 3 px gap, 4 px
+    // trailing padding; then the drop-down part.
+    let width = match &galley {
+        Some(g) => 3.0 + metrics::ICON_SIZE + 3.0 + g.size().x.ceil() + 4.0 + SPLIT_ARROW_WIDTH,
+        None => metrics::TOOLBAR_SPLIT_BUTTON_WIDTH,
+    };
+    let (slot, response) =
+        ui.allocate_exact_size(vec2(width, metrics::TOOLBAR_HEIGHT), Sense::click());
+    let rect = Rect::from_min_size(
+        slot.min + vec2(0.0, 1.0),
+        vec2(width, metrics::TOOLBAR_BUTTON_HEIGHT),
+    );
+    let response = response.on_hover_text(tooltip);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text.unwrap_or(tooltip)));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let pressed = response.is_pointer_button_down_on();
+        let hot = enabled && (pressed || response.hovered() || response.has_focus());
+        if hot {
+            painter.rect_filled(
+                rect,
+                0.0,
+                if pressed {
+                    p.toolbar_pressed_bg
+                } else {
+                    p.toolbar_hover_bg
+                },
+            );
+            painter.rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(1.0, p.toolbar_hover_border),
+                StrokeKind::Inside,
+            );
+            let x = (rect.right() - SPLIT_ARROW_WIDTH).floor() + 0.5;
+            painter.line_segment(
+                [pos2(x, rect.top() + 1.0), pos2(x, rect.bottom() - 1.0)],
+                Stroke::new(1.0, p.toolbar_hover_border),
+            );
+        }
+        let color = if enabled {
+            p.text
+        } else {
+            p.button_disabled_text
+        };
+        let icon_rect = Rect::from_min_size(
+            pos2(
+                (rect.left() + if galley.is_some() { 3.0 } else { 3.5 }).round(),
+                (rect.center().y - metrics::ICON_SIZE / 2.0).round(),
+            ),
+            Vec2::splat(metrics::ICON_SIZE),
+        );
+        painter.image(
+            icons::texture(ui.ctx(), icon).id(),
+            icon_rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            if enabled {
+                Color32::WHITE
+            } else {
+                Color32::from_white_alpha(90)
+            },
+        );
+        if let Some(galley) = galley {
+            painter.galley(
+                pos2(
+                    icon_rect.right() + 3.0,
+                    (rect.center().y - galley.size().y / 2.0).round(),
+                ),
+                galley,
+                color,
+            );
+        }
+        let c = pos2(
+            rect.right() - SPLIT_ARROW_WIDTH / 2.0 - 0.5,
+            rect.center().y,
+        );
+        painter.add(Shape::convex_polygon(
+            vec![
+                pos2(c.x - 2.5, c.y - 1.5),
+                pos2(c.x + 2.5, c.y - 1.5),
+                pos2(c.x, c.y + 1.5),
+            ],
+            color,
+            Stroke::NONE,
+        ));
+    }
+    response
+}
+
+/// A combo-box look-alike of the filter strip (white, 1 px grey border, chevron at the right).
+fn filter_box(ui: &mut Ui, tooltip: &str) -> Response {
+    let p = palette();
+    let enabled = ui.is_enabled();
+    let (slot, response) = ui.allocate_exact_size(
+        vec2(FILTER_BOX_WIDTH, metrics::TOOLBAR_HEIGHT),
+        Sense::hover(),
+    );
+    let rect = Rect::from_min_size(
+        slot.min + vec2(0.0, 1.0),
+        vec2(FILTER_BOX_WIDTH, FILTER_BOX_HEIGHT),
+    );
+    let response = response.on_hover_text(tooltip);
+    response.widget_info(|| WidgetInfo::labeled(Role::TextInput, enabled, tooltip));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, p.window_bg);
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(
+                1.0,
+                if enabled {
+                    p.control_border
+                } else {
+                    p.button_disabled_border
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        let c = pos2(rect.right() - 10.0, rect.center().y);
+        painter.add(Shape::line(
+            vec![
+                pos2(c.x - 3.0, c.y - 1.5),
+                pos2(c.x, c.y + 1.5),
+                pos2(c.x + 3.0, c.y - 1.5),
+            ],
+            Stroke::new(
+                1.0,
+                if enabled {
+                    p.text_muted
+                } else {
+                    p.button_disabled_text
+                },
+            ),
+        ));
+    }
+    response
+}
+
+/// A caption of the filter strip ("Branches:", "Filter:").
+fn filter_label(ui: &mut Ui, text: &str) {
+    ui.add_space(3.0);
+    ui.label(text);
+    ui.add_space(3.0);
+}
+
+/// Placeholder for GE's second toolbar, `UserControls/FilterToolBar.axaml` (inert in phase A):
+/// advanced filter, reflog, branch filter, text filter. Groups that do not fit are replaced by
+/// the `»` overflow button, like the C# `NativeToolStrip` does.
+fn filter_strip(ui: &mut Ui) {
+    const GROUP_BRANCH: f32 = 32.0 + 23.0 + 32.0 + 60.0 + FILTER_BOX_WIDTH + 32.0;
+    const GROUP_TEXT: f32 = 6.0 + 40.0 + FILTER_BOX_WIDTH + 32.0 + 23.0;
+    let right = ui.max_rect().right();
+    let mut clipped = false;
+    if ui.available_width() >= GROUP_BRANCH {
+        split_button(ui, Icon::Filter, None, &not_yet("Advanced filter"));
+        widgets::toolbar_button(ui, Icon::File, &not_yet("Show reflog"));
+        split_button(ui, Icon::BranchLocal, None, &not_yet("Show branches"));
+        filter_label(ui, "Branches:");
+        filter_box(ui, &not_yet("Branch filter"));
+        split_button(ui, Icon::Filter, None, &not_yet("Branch type"));
+    } else {
+        clipped = true;
+    }
+    if !clipped && ui.available_width() >= GROUP_TEXT {
+        widgets::toolbar_separator(ui);
+        filter_label(ui, "Filter:");
+        filter_box(ui, &not_yet("Revision filter"));
+        split_button(ui, Icon::Filter, None, &not_yet("Filter type"));
+        widgets::toolbar_button(ui, Icon::Merge, &not_yet("Show only first parent"));
+    } else {
+        clipped = true;
+    }
+    if clipped {
+        ui.painter().text(
+            pos2(right - 10.0, ui.max_rect().center().y),
+            Align2::CENTER_CENTER,
+            "»",
+            ui_font(),
+            if ui.is_enabled() {
+                palette().text
+            } else {
+                palette().button_disabled_text
+            },
+        );
+    }
+}
+
 /// The toolbar, in the order of `FormBrowse.axaml` (Refresh, layout toggles, submodules,
-/// worktrees, working directory, branch, pull, push, commit, stash, explorer, shell, settings).
+/// worktrees, working directory, branch, pull, push, commit, stash, explorer, shell, settings),
+/// followed by the placeholder of the filter toolbar.
 pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let has_repo = app.repo.is_some();
-    let work_dir = app
-        .repo
-        .as_ref()
-        .map(|r| r.info.work_tree.display().to_string());
+    let work_dir = app.repo.as_ref().map(|r| {
+        let tree = &r.info.work_tree;
+        let short = tree.file_name().map_or_else(
+            || tree.display().to_string(),
+            |n| n.to_string_lossy().into(),
+        );
+        (short, tree.display().to_string())
+    });
     let branch = app.repo.as_ref().and_then(|r| r.branch_name());
     widgets::toolbar(ui, |ui| {
         ui.add_enabled_ui(has_repo, |ui| {
@@ -203,68 +776,76 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         {
             actions.push(Action::ToggleLeftPanel);
         }
-        ui.add_enabled_ui(false, |ui| {
-            widgets::toolbar_button(ui, Icon::Diff, "Toggle split view layout");
-            widgets::toolbar_button(ui, Icon::CommitSummary, "Commit info position");
+        // Everything below is drawn like GE draws it with a repository open (enabled), but does
+        // nothing yet: clicks are ignored and the tooltip says so.
+        ui.add_enabled_ui(has_repo, |ui| {
+            widgets::toolbar_button(ui, Icon::Diff, &not_yet("Toggle split view layout"));
+            split_button(
+                ui,
+                Icon::CommitSummary,
+                None,
+                &not_yet("Commit info position"),
+            );
         });
         widgets::toolbar_separator(ui);
-        ui.add_enabled_ui(false, |ui| {
-            widgets::toolbar_button(ui, Icon::Submodules, "Submodules");
-            widgets::toolbar_button(ui, Icon::Worktree, "Worktrees");
-        });
-        if let Some(dir) = work_dir.as_deref() {
-            ui.add_enabled_ui(false, |ui| {
-                widgets::toolbar_button_text(ui, Icon::FolderOpen, dir, "Working directory");
-            });
-        }
-        if let Some(branch) = branch.as_deref() {
-            ui.add_enabled_ui(false, |ui| {
-                widgets::toolbar_button_text(ui, Icon::Branch, branch, "Current branch");
-            });
-        }
-        widgets::toolbar_separator(ui);
-        ui.add_enabled_ui(false, |ui| {
-            widgets::toolbar_button(ui, Icon::Pull, "Pull");
-            widgets::toolbar_button(ui, Icon::Push, "Push");
-            widgets::toolbar_button_text(ui, Icon::CommitClean, "Commit", "Commit changes");
-            widgets::toolbar_button(ui, Icon::Stash, "Manage stashes");
+        ui.add_enabled_ui(has_repo, |ui| {
+            split_button(ui, Icon::Submodules, None, &not_yet("Submodules"));
+            split_button(ui, Icon::Worktree, None, &not_yet("Worktrees"));
+            if let Some((short, full)) = work_dir.as_ref() {
+                split_button(ui, Icon::FolderOpen, Some(short), full);
+            }
+            if let Some(branch) = branch.as_deref() {
+                split_button(ui, Icon::Branch, Some(branch), &not_yet("Current branch"));
+            }
         });
         widgets::toolbar_separator(ui);
-        ui.add_enabled_ui(false, |ui| {
-            widgets::toolbar_button(ui, Icon::FileExplorer, "Browse in file explorer");
-            widgets::toolbar_button(ui, Icon::Console, "Git bash");
-            widgets::toolbar_button(ui, Icon::Settings, "Settings");
+        ui.add_enabled_ui(has_repo, |ui| {
+            split_button(ui, Icon::Pull, None, &not_yet("Pull"));
+            widgets::toolbar_button(ui, Icon::Push, &not_yet("Push"));
+            widgets::toolbar_button_text(ui, Icon::CommitClean, "Commit", &not_yet("Commit"));
+            split_button(ui, Icon::Stash, None, &not_yet("Manage stashes"));
         });
+        widgets::toolbar_separator(ui);
+        ui.add_enabled_ui(has_repo, |ui| {
+            widgets::toolbar_button(ui, Icon::FileExplorer, &not_yet("Browse in file explorer"));
+            split_button(ui, Icon::Console, None, &not_yet("Git bash"));
+        });
+        widgets::toolbar_button(ui, Icon::Settings, &not_yet("Settings"));
+        ui.add_space(6.0);
+        ui.add_enabled_ui(has_repo, filter_strip);
     });
 }
 
-/// A one-line status bar: loading progress on the left, the working tree on the right.
-pub(crate) fn status_bar(ui: &mut Ui, app: &GitExtApp) {
-    ui.horizontal_centered(|ui| {
-        ui.add_space(6.0);
-        let text = match app.repo.as_ref().map(|r| (&r.state, r.commit_count())) {
-            None => "Ready".to_owned(),
-            Some((LoadState::Loading, n)) => format!("Loading… {n} commits"),
-            Some((LoadState::Finished { count, .. }, _)) => {
-                if *count == 1 {
-                    "1 commit".to_owned()
-                } else {
-                    format!("{count} commits")
-                }
-            }
-            Some((LoadState::Failed(e), n)) => format!("Loading failed after {n} commits: {e}"),
-        };
-        ui.label(text);
-        if let Some(r) = &app.repo {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(r.info.work_tree.display().to_string())
-                        .color(palette().text_muted),
-                );
-            });
+// ---------------------------------------------------------------------------------------------
+// Main area
+// ---------------------------------------------------------------------------------------------
+
+/// Temp-memory key of the grid's share of the right column.
+fn split_fraction_key() -> egui::Id {
+    egui::Id::unique("gitext_right_split_fraction")
+}
+
+/// "Loading... N commits" (or the failure) in the grid's bottom-right corner while the history is
+/// not complete. GE has no status bar (`lblStatus IsVisible="False"`, `FormBrowse.axaml:480`).
+fn load_note(ui: &mut Ui, view: &RepoView) {
+    let text = match &view.state {
+        LoadState::Loading => format!("Loading… {} commits", view.commit_count()),
+        LoadState::Failed(e) => {
+            format!("Loading failed after {} commits: {e}", view.commit_count())
         }
-    });
+        LoadState::Finished { .. } => return,
+    };
+    let rect = ui.max_rect().shrink2(vec2(24.0, 4.0));
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Max)),
+        |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).color(palette().text_muted)).selectable(false),
+            );
+        },
+    );
 }
 
 /// The main area: start page, or repository tree + grid + tabs.
@@ -273,12 +854,12 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         start_page(ui, app, actions);
         return;
     }
-    let show_left = app.show_left_panel;
-    if show_left {
+    if app.show_left_panel {
+        // The visible pane is 260 wide: the panel's outer size also holds the 6 px right margin.
         widgets::splitter_panel(
             ui,
             Panel::left("repo_objects")
-                .default_size(metrics::LEFT_PANEL_WIDTH)
+                .default_size(metrics::LEFT_PANEL_WIDTH + metrics::CONTENT_MARGIN)
                 .frame(widgets::section_frame().outer_margin(egui::Margin {
                     right: metrics::CONTENT_MARGIN as i8,
                     ..Default::default()
@@ -295,12 +876,37 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            let default_h = (ui.available_height() * 0.5).max(metrics::REVISION_GRID_HEIGHT);
+            // The grid/tabs split is proportional, like GE's `RightSplitContainer` (no fixed
+            // panel): the share is stored as a fraction of the column height, re-applied every
+            // frame, and only replaced when the user lets go of the splitter.
+            let ctx = ui.ctx().clone();
+            let total_h = ui.available_height();
+            let panel_id = ui.scope_id().with(GRID_PANEL);
+            let resize_id = panel_id.with("__resize");
+            let dragging = ctx
+                .read_response(resize_id)
+                .is_some_and(|r| r.dragged() || r.drag_stopped());
+            let fraction = ctx
+                .data(|d| d.get_temp::<f32>(split_fraction_key()))
+                .unwrap_or(DEFAULT_SPLIT_FRACTION);
+            let max_h = (total_h - MIN_SPLIT_PANE).max(MIN_SPLIT_PANE);
+            if !dragging && total_h > 0.0 {
+                let h = (fraction * total_h).clamp(MIN_SPLIT_PANE, max_h);
+                let width = ui.available_width();
+                ctx.data_mut(|d| {
+                    d.insert_persisted(
+                        panel_id,
+                        PanelState {
+                            outer_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(width, h)),
+                        },
+                    );
+                });
+            }
             widgets::splitter_panel(
                 ui,
-                Panel::top("revision_grid")
-                    .default_size(default_h)
-                    .size_range(60.0..=f32::INFINITY)
+                Panel::top(GRID_PANEL)
+                    .default_size(fraction * total_h)
+                    .size_range(MIN_SPLIT_PANE..=f32::INFINITY)
                     .frame(widgets::section_frame().outer_margin(egui::Margin {
                         bottom: metrics::CONTENT_MARGIN as i8,
                         ..Default::default()
@@ -308,50 +914,92 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
                 |ui| {
                     if let Some(r) = &mut app.repo {
                         grid::show(ui, r, &mut app.grid);
+                        load_note(ui, r);
                     }
                 },
             );
+            // egui stores the released size on the frame the drag stops: remember it as the new
+            // share.
+            if total_h > 0.0
+                && ctx
+                    .read_response(resize_id)
+                    .is_some_and(|r| r.drag_stopped())
+                && let Some(state) = PanelState::load(&ctx, panel_id)
+            {
+                let f = (state.size().y / total_h).clamp(0.0, 1.0);
+                ctx.data_mut(|d| d.insert_temp(split_fraction_key(), f));
+            }
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| tabs(ui, app, actions));
         });
 }
 
-/// One tab header (icon and text), 23 high.
+/// One tab header (icon and text). Its response rect is the tab's slot in the strip.
 fn tab_header(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Response {
     let p = palette();
-    let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
     let enabled = ui.is_enabled();
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, p.text);
-    let width = 8.0 + 16.0 + 4.0 + galley.size().x.ceil() + 8.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 23.0), Sense::click());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), ui_font(), Color32::PLACEHOLDER);
+    let width = 1.0
+        + TAB_PADDING_X
+        + metrics::ICON_SIZE
+        + 4.0
+        + galley.size().x.ceil()
+        + TAB_PADDING_X
+        + 1.0;
+    let (slot, resp) = ui.allocate_exact_size(vec2(width, TAB_STRIP_HEIGHT), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, selected, text));
     let painter = ui.painter();
+    // Unselected tabs start 2 px lower (`Margin="0,2,0,0"`); the selected one is 2 px wider each
+    // side and starts at the top of the strip.
     let body = if selected {
-        rect
+        Rect::from_min_max(
+            slot.min - vec2(TAB_SELECTED_OVERSHOOT, 0.0),
+            slot.max + vec2(TAB_SELECTED_OVERSHOOT, 0.0),
+        )
     } else {
-        Rect::from_min_max(rect.min + vec2(0.0, 2.0), rect.max)
+        Rect::from_min_max(slot.min + vec2(0.0, 2.0), slot.max)
     };
-    let fill = if selected {
-        p.panel_bg
-    } else {
-        theme::lerp(p.window_bg, Color32::BLACK, 0.04)
-    };
-    painter.rect_filled(body, 0.0, fill);
-    painter.rect_stroke(body, 0.0, Stroke::new(1.0, p.border), StrokeKind::Inside);
-    if selected {
-        // The selected tab joins the page frame below.
-        painter.line_segment(
-            [
-                body.left_bottom() + vec2(1.0, 0.0),
-                body.right_bottom() - vec2(1.0, 0.0),
-            ],
-            Stroke::new(1.0, p.panel_bg),
-        );
-    }
+    painter.rect_filled(
+        body,
+        0.0,
+        if selected {
+            p.tab_selected_bg
+        } else {
+            p.tab_unselected_bg
+        },
+    );
+    // Border on the left, top and right only (`BorderThickness="1,1,1,0"`).
+    let stroke = Stroke::new(1.0, p.tab_border);
+    painter.line_segment(
+        [
+            pos2(body.left() + 0.5, body.top()),
+            pos2(body.left() + 0.5, body.bottom()),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            pos2(body.right() - 0.5, body.top()),
+            pos2(body.right() - 0.5, body.bottom()),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            pos2(body.left(), body.top() + 0.5),
+            pos2(body.right(), body.top() + 0.5),
+        ],
+        stroke,
+    );
     let icon_rect = Rect::from_min_size(
-        pos2(body.left() + 8.0, body.center().y - 8.0),
-        vec2(16.0, 16.0),
+        pos2(
+            slot.left() + 1.0 + TAB_PADDING_X,
+            body.top() + 1.0 + TAB_PADDING_Y,
+        ),
+        Vec2::splat(metrics::ICON_SIZE),
     );
     painter.image(
         icons::texture(ui.ctx(), icon).id(),
@@ -366,7 +1014,7 @@ fn tab_header(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Response {
     painter.galley(
         pos2(
             icon_rect.right() + 4.0,
-            body.center().y - galley.size().y / 2.0,
+            icon_rect.center().y - galley.size().y / 2.0,
         ),
         galley,
         if enabled {
@@ -380,15 +1028,16 @@ fn tab_header(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Response {
 
 /// Tab strip (Commit, Diff, File tree) and the page of the selected tab.
 fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
+    let mut selected_slot = Rect::NOTHING;
     Panel::top("tab_strip")
-        .exact_size(24.0)
+        .exact_size(TAB_STRIP_HEIGHT)
         .frame(egui::Frame::NONE)
         .show_separator_line(false)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                ui.add_space(2.0);
-                tab_header(ui, Icon::CommitSummary, "Commit", true);
+                ui.add_space(TAB_SELECTED_OVERSHOOT);
+                selected_slot = tab_header(ui, Icon::CommitSummary, "Commit", true).rect;
                 ui.add_enabled_ui(false, |ui| {
                     tab_header(ui, Icon::Diff, "Diff", false);
                     tab_header(ui, Icon::FileTree, "File tree", false);
@@ -404,45 +1053,200 @@ fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
                 actions.push(Action::GoTo(id));
             }
         });
+    // The selected tab joins the page: cover the page border under it.
+    let join = Rect::from_min_max(
+        pos2(selected_slot.left() + 1.0, selected_slot.bottom()),
+        pos2(selected_slot.right() - 1.0, selected_slot.bottom() + 1.0),
+    );
+    ui.painter()
+        .rect_filled(join, 0.0, palette().tab_selected_bg);
 }
 
-/// The start page shown while no repository is open.
+// ---------------------------------------------------------------------------------------------
+// Start page (Dashboard)
+// ---------------------------------------------------------------------------------------------
+
+/// A link of the dashboard's left strip: 16 px icon, caption indented 24 px, 3 px padding, 8 px
+/// gap below (`Button.dashboard-link`, `Dashboard.axaml:44-58`). Hover turns the caption
+/// goldenrod; disabled links are grey.
+fn dashboard_link(ui: &mut Ui, icon: Option<Icon>, text: &str, enabled: bool) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), ui_font(), Color32::PLACEHOLDER);
+    let size = vec2(24.0 + galley.size().x.ceil() + 3.0, 22.0);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| WidgetInfo::labeled(Role::Link, enabled, text));
+    if ui.is_rect_visible(rect) {
+        let color = if !enabled {
+            palette().text_muted
+        } else if response.hovered() || response.has_focus() {
+            DASH_LINK_HOVER
+        } else {
+            DASH_LINK_TEXT
+        };
+        let painter = ui.painter();
+        if let Some(icon) = icon {
+            painter.image(
+                icons::texture(ui.ctx(), icon).id(),
+                Rect::from_min_size(
+                    pos2(rect.left() + 3.0, rect.center().y - 8.0),
+                    Vec2::splat(metrics::ICON_SIZE),
+                ),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                if enabled {
+                    Color32::WHITE
+                } else {
+                    Color32::from_white_alpha(90)
+                },
+            );
+        }
+        painter.galley(
+            pos2(rect.left() + 24.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+    }
+    ui.add_space(8.0);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// One row of "Recent repositories": the path, with the dashboard hover blue behind it.
+fn recent_row(ui: &mut Ui, text: &str) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), ui_font(), Color32::PLACEHOLDER);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Link, true, text));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        // `DashboardRepositoryHoverBrush` (`UserRepositoriesList.axaml:12`).
+        if response.hovered() || response.has_focus() {
+            painter.rect_filled(rect, 0.0, DASH_START_BG);
+        }
+        painter.image(
+            icons::texture(ui.ctx(), Icon::RecentRepos).id(),
+            Rect::from_min_size(
+                pos2(rect.left() + 8.0, rect.center().y - 8.0),
+                Vec2::splat(metrics::ICON_SIZE),
+            ),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        painter.galley(
+            pos2(rect.left() + 32.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            DASH_LINK_TEXT,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The start page shown while no repository is open, laid out like GE's Dashboard: a 213 px
+/// branded strip (logo, Start links, Contribute links) and the recent repositories next to it.
 fn start_page(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
-    egui::Frame::NONE
-        .fill(palette().panel_bg)
-        .stroke(Stroke::new(1.0, palette().border))
-        .inner_margin(egui::Margin::same(16))
-        .show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ui.label(RichText::new("Git Extensions").size(20.0));
-            ui.add_space(12.0);
-            let open = ui
-                .horizontal(|ui| {
-                    ui.add(icons::image(ui.ctx(), Icon::OpenRepo));
-                    ui.link("Open repository...")
-                })
-                .inner;
-            if open.clicked() {
+    let area = ui.available_rect_before_wrap();
+    ui.allocate_rect(area, Sense::hover());
+    // `ColumnDefinitions="7.142857*,213,85.71428*,7.142857*"`.
+    let spare = (area.width() - DASH_STRIP_WIDTH).max(0.0);
+    let strip = Rect::from_min_size(
+        pos2(area.left() + spare * 0.071_428_57, area.top()),
+        vec2(DASH_STRIP_WIDTH, area.height()),
+    );
+    let list = Rect::from_min_max(
+        pos2(strip.right(), area.top()),
+        pos2(strip.right() + spare * 0.857_142_8, area.bottom()),
+    );
+
+    let logo = Rect::from_min_size(strip.min, vec2(strip.width(), DASH_LOGO_HEIGHT));
+    let contribute_top = (strip.bottom() - DASH_CONTRIBUTE_HEIGHT).max(logo.bottom());
+    let start = Rect::from_min_max(logo.left_bottom(), pos2(strip.right(), contribute_top));
+    let contribute = Rect::from_min_max(pos2(strip.left(), contribute_top), strip.max);
+    let painter = ui.painter();
+    painter.rect_filled(logo, 0.0, DASH_LOGO_BG);
+    painter.rect_filled(start, 0.0, DASH_START_BG);
+    painter.rect_filled(contribute, 0.0, DASH_CONTRIBUTE_BG);
+    painter.text(
+        pos2(logo.left() + 20.0, logo.center().y - 4.0),
+        Align2::LEFT_CENTER,
+        "gitextrust",
+        FontId::new(22.0, FontFamily::Proportional),
+        Color32::WHITE,
+    );
+
+    // Start: create / open / clone (only Open works yet).
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(start.shrink(20.0))
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            dashboard_link(ui, None, "Create new repository...", false);
+            if dashboard_link(ui, Some(Icon::OpenRepo), "Open repository...", true).clicked() {
                 actions.push(Action::OpenDialog);
             }
-            ui.add_space(16.0);
-            ui.label(RichText::new("Recent repositories").strong());
-            ui.add_space(4.0);
+            dashboard_link(ui, Some(Icon::Remote), "Clone repository...", false);
+        },
+    );
+    // Contribute: links to the project.
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                contribute.min + vec2(20.0, 20.0),
+                contribute.max - vec2(20.0, 30.0),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            ui.label(RichText::new("Contribute").color(DASH_CAPTION));
+            ui.add_space(8.0);
+            if dashboard_link(ui, Some(Icon::Branch), "Develop", true).clicked() {
+                open_url(DASH_REPO_URL);
+            }
+            dashboard_link(ui, None, "Donate", false);
+            dashboard_link(ui, None, "Translate", false);
+            if dashboard_link(ui, Some(Icon::Warning), "Issues", true).clicked() {
+                open_url(DASH_ISSUES_URL);
+            }
+        },
+    );
+
+    // Recent repositories.
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                list.min + vec2(20.0, 16.0),
+                list.max - vec2(20.0, 0.0),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
+            ui.label(
+                RichText::new("Recent repositories")
+                    .size(22.0)
+                    .color(DASH_HEADING),
+            );
+            ui.add_space(14.0);
             if app.recent.paths().is_empty() {
                 ui.label(RichText::new("No recent repositories").color(palette().text_muted));
             }
-            for path in app.recent.paths() {
-                let text = path.display().to_string();
-                let r = ui
-                    .horizontal(|ui| {
-                        ui.add(icons::image(ui.ctx(), Icon::RecentRepos));
-                        ui.link(&text)
-                    })
-                    .inner;
-                if r.clicked() {
-                    actions.push(Action::OpenPath(path.clone()));
-                }
-            }
-            let _ = Align2::LEFT_TOP;
-        });
+            widgets::scroll_area(
+                ui,
+                egui::ScrollArea::vertical().auto_shrink([false, false]),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for path in app.recent.paths() {
+                        if recent_row(ui, &path.display().to_string()).clicked() {
+                            actions.push(Action::OpenPath(path.clone()));
+                        }
+                    }
+                },
+            );
+        },
+    );
 }

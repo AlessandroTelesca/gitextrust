@@ -200,7 +200,7 @@ fn selecting_a_row_shows_the_commit_in_the_commit_tab() {
     h.get_by_label_contains(&head.to_hex());
 
     // Click the row of "Add readme": the Commit tab shows its message and hash.
-    row(&h, "Add readme").click();
+    row(&h, "Add readme").click_accesskit();
     wait_until(&mut h, "the full message", |a| {
         a.repo()
             .and_then(|r| r.detail.full(&r.selected.unwrap()))
@@ -347,7 +347,7 @@ fn recent_repositories_persist_through_the_config_dir() {
 #[test]
 fn refresh_reloads_and_keeps_the_selection() {
     let (mut h, dir) = open_fixture("refresh");
-    row(&h, "Add license").click();
+    row(&h, "Add license").click_accesskit();
     h.step();
     let selected = h.state().repo().unwrap().selected.unwrap();
     // F5 reloads the log.
@@ -417,15 +417,15 @@ fn left_panel_tree_follows_the_grid_selection_only_for_ref_tips() {
     h.run();
     // Loading selects HEAD, which is the tip of main.
     assert!(tree_item_selected(&h, "refs/heads/main"));
-    row(&h, "Feature work two").click();
+    row(&h, "Feature work two").click_accesskit();
     h.run();
     assert!(tree_item_selected(&h, "refs/heads/feature"));
     assert!(!tree_item_selected(&h, "refs/heads/main"));
-    row(&h, "Add readme").click();
+    row(&h, "Add readme").click_accesskit();
     h.run();
     assert!(tree_item_selected(&h, "refs/tags/v0.1"));
     // A commit that is no ref tip leaves the tree selection where it was.
-    row(&h, "Initial commit").click();
+    row(&h, "Initial commit").click_accesskit();
     h.run();
     assert!(tree_item_selected(&h, "refs/tags/v0.1"));
     let _ = std::fs::remove_dir_all(dir);
@@ -528,4 +528,53 @@ fn big_repo_scrolls_to_both_ends() {
         "{count} commits, {:?} per frame (debug build, with accessibility tree)",
         start.elapsed() / 50
     );
+}
+
+/// The grid/tabs split is proportional (GE's `RightSplitContainer` has no fixed panel): the top of
+/// the tab strip keeps its share of the right column when the window grows.
+#[test]
+fn grid_tabs_split_scales_with_the_window() {
+    let (mut h, dir) = open_fixture("split");
+    h.run();
+    let tab_top =
+        |h: &Harness<'_, GitExtApp>| h.get_by_role_and_label(Role::Tab, "Commit").rect().top();
+    // Right column: below menu (27) + toolbar (25) + 6 margin; 509 px high at 923x573.
+    let top_default = 58.0;
+    let share_default = (tab_top(&h) - top_default) / 509.0;
+    assert!(
+        (share_default - 217.0 / 509.0).abs() < 0.01,
+        "default share {share_default}"
+    );
+    h.set_size(Vec2::new(1920.0, 1080.0));
+    h.run();
+    h.run();
+    let column = 1080.0 - 27.0 - 25.0 - 12.0;
+    let share_big = (tab_top(&h) - top_default) / column;
+    assert!(
+        (share_big - share_default).abs() < 0.01,
+        "share after growing: {share_big} vs {share_default}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The dropdowns are custom rows with icons and shortcuts: open one and a submenu.
+#[test]
+fn start_menu_opens_with_its_items_and_submenu() {
+    let cfg = temp_dir("menu-cfg");
+    let mut h = harness(GitExtApp::with_options(options(Some(&cfg), None)));
+    h.run();
+    h.get_by_label("Start").click();
+    h.run();
+    h.run();
+    h.get_by_role_and_label(Role::MenuItem, "Open...");
+    h.get_by_role_and_label(Role::MenuItem, "Exit");
+    h.get_by_role_and_label(Role::MenuItem, "Recent repositories")
+        .hover();
+    h.run();
+    h.run();
+    h.get_by_role_and_label(Role::MenuItem, "(none)");
+    h.get_by_role_and_label(Role::MenuItem, "Open...").click();
+    h.run();
+    assert!(h.state().message_text().is_none());
+    let _ = std::fs::remove_dir_all(cfg);
 }

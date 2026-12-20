@@ -8,7 +8,7 @@
 //!
 //! | Module | Content |
 //! | --- | --- |
-//! | `ui_chrome` | menu bar, toolbar, status bar, tab strip, start page |
+//! | `ui_chrome` | menu bar, toolbar, tab strip, start page |
 //! | [`grid`] | the virtualised revision grid (columns, painting, keyboard, accessibility nodes) |
 //! | [`graph_paint`] | stroking `gitext-graph` rows with egui, graph column width |
 //! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
@@ -24,9 +24,9 @@
 //! * **No repository**: [`GitExtApp::repo`] is `None`; the start page is shown.
 //! * **Loading**: a [`repo::RepoView`] exists and its [`repo::LoadState`] is `Loading`; rows appear
 //!   as batches arrive.
-//! * **Loaded**: `LoadState::Finished`; the status bar shows the commit count.
+//! * **Loaded**: `LoadState::Finished`.
 //! * **Error**: either a modal message (the repository could not be opened; the previous state is
-//!   kept) or `LoadState::Failed` (reading the history failed; shown in the grid and status bar).
+//!   kept) or `LoadState::Failed` (reading the history failed; shown in the grid).
 
 pub mod bench;
 pub mod commit_info;
@@ -350,11 +350,6 @@ impl GitExtApp {
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(ui, |ui| ui_chrome::toolbar(ui, self, &mut actions));
-        Panel::bottom("status_bar")
-            .exact_size(ui_chrome::STATUS_BAR_HEIGHT)
-            .frame(bar_frame)
-            .show_separator_line(false)
-            .show(ui, |ui| ui_chrome::status_bar(ui, self));
         egui::CentralPanel::default()
             .frame(widgets::content_frame())
             .show(ui, |ui| ui_chrome::content(ui, self, &mut actions));
