@@ -1,0 +1,373 @@
+//! Headless tests of the browse window with `egui_kittest`: a real git fixture repository is
+//! opened in the real app struct and the accessibility tree is queried.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use egui::{Key, Modifiers, Role, Vec2};
+use egui_kittest::kittest::Queryable;
+use egui_kittest::{Harness, HarnessBuilder};
+use gitext_app::config::ConfigDir;
+use gitext_app::repo::LoadState;
+use gitext_app::{AppOptions, GitExtApp};
+
+const WINDOW: Vec2 = Vec2::new(923.0, 573.0);
+
+/// Run git in `dir` with a hermetic environment and fixed identity.
+fn git(dir: &Path, date: &str, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Ada Lovelace")
+        .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+        .env("GIT_COMMITTER_NAME", "Ada Lovelace")
+        .env("GIT_COMMITTER_EMAIL", "ada@example.com")
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .expect("git must be installed");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gitextrust-app-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Subjects of the fixture, newest first as the grid shows them.
+const SUBJECTS: [&str; 8] = [
+    "After the merge",
+    "Merge branch 'feature'",
+    "Main continues",
+    "Feature work two",
+    "Feature work one",
+    "Add license",
+    "Add readme",
+    "Initial commit",
+];
+
+/// A repository with linear history, a merged feature branch, two tags and a remote ref.
+fn make_fixture(name: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    let d = |n: u32| format!("2020-01-{n:02} 12:00:00 +0000");
+    let commit = |n: u32, msg: &str| {
+        let file = format!("file{n}.txt");
+        std::fs::write(dir.join(&file), format!("{msg}\n")).unwrap();
+        git(&dir, &d(n), &["add", &file]);
+        git(&dir, &d(n), &["commit", "-q", "-m", msg]);
+    };
+    git(&dir, &d(1), &["init", "-q", "-b", "main"]);
+    commit(1, "Initial commit");
+    commit(
+        2,
+        "Add readme\n\nThis explains the project.\n\nSecond paragraph of the body.",
+    );
+    git(&dir, &d(2), &["tag", "v0.1"]);
+    commit(3, "Add license");
+    git(&dir, &d(3), &["tag", "-a", "v1.0", "-m", "Release 1.0"]);
+    git(&dir, &d(4), &["checkout", "-q", "-b", "feature"]);
+    commit(4, "Feature work one");
+    commit(5, "Feature work two");
+    git(&dir, &d(6), &["checkout", "-q", "main"]);
+    commit(6, "Main continues");
+    let main_id = git(&dir, &d(6), &["rev-parse", "HEAD"]);
+    git(
+        &dir,
+        &d(7),
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge branch 'feature'",
+            "feature",
+        ],
+    );
+    commit(8, "After the merge");
+    git(
+        &dir,
+        &d(8),
+        &["update-ref", "refs/remotes/origin/main", &main_id],
+    );
+    dir
+}
+
+/// The grid row of a commit (the accessible node of role list item whose label is the subject).
+fn row<'a>(h: &'a Harness<'_, GitExtApp>, subject: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::ListItem, subject)
+}
+
+/// The ref label `name` in the grid (role label); the left panel and toolbar use other roles.
+fn ref_label<'a>(h: &'a Harness<'_, GitExtApp>, name: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::Label, name)
+}
+
+fn builder() -> HarnessBuilder<GitExtApp> {
+    Harness::builder().with_size(WINDOW)
+}
+
+fn harness(app: GitExtApp) -> Harness<'static, GitExtApp> {
+    builder().build_ui_state(|ui, app: &mut GitExtApp| app.ui(ui), app)
+}
+
+fn options(config: Option<&Path>, path: Option<&Path>) -> AppOptions {
+    AppOptions {
+        config_dir: config.map(ConfigDir::new),
+        initial_path: path.map(Path::to_path_buf),
+        quiet_initial: false,
+    }
+}
+
+/// Step frames until `done` holds for the app, or panic after a timeout.
+fn wait_until(h: &mut Harness<'_, GitExtApp>, what: &str, done: impl Fn(&GitExtApp) -> bool) {
+    let start = Instant::now();
+    loop {
+        h.step();
+        if done(h.state()) {
+            h.step();
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn loaded(app: &GitExtApp) -> bool {
+    app.repo()
+        .is_some_and(|r| matches!(r.state, LoadState::Finished { .. }))
+}
+
+fn open_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
+    let dir = make_fixture(name);
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    let mut h = harness(app);
+    wait_until(&mut h, "the history to load", loaded);
+    (h, dir)
+}
+
+#[test]
+fn browse_window_lists_fixture_commits_and_refs() {
+    let (mut h, dir) = open_fixture("acceptance");
+    h.run();
+
+    // Every commit subject of the fixture is a row of the grid.
+    for subject in SUBJECTS {
+        row(&h, subject);
+    }
+    // Every ref of the fixture is a ref label in the grid: the checked out branch, the other
+    // branch, both tags and the remote-tracking branch.
+    for label in ["main", "feature", "v0.1", "v1.0", "origin/main"] {
+        ref_label(&h, label);
+    }
+    assert_eq!(h.state().repo().unwrap().commit_count(), SUBJECTS.len());
+    assert_eq!(
+        h.state().title(),
+        "gitextrust-app-acceptance-".to_owned()
+            + &std::process::id().to_string()
+            + " (main) - gitextrust"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn selecting_a_row_shows_the_commit_in_the_commit_tab() {
+    let (mut h, dir) = open_fixture("select");
+    h.run();
+    // The checked out commit is selected on load.
+    let head = h.state().repo().unwrap().selected.expect("HEAD selected");
+    assert_eq!(
+        h.state()
+            .repo()
+            .unwrap()
+            .selected_revision()
+            .unwrap()
+            .subject,
+        "After the merge"
+    );
+    h.get_by_label_contains(&head.to_hex());
+
+    // Click the row of "Add readme": the Commit tab shows its message and hash.
+    row(&h, "Add readme").click();
+    wait_until(&mut h, "the full message", |a| {
+        a.repo()
+            .and_then(|r| r.detail.full(&r.selected.unwrap()))
+            .is_some()
+    });
+    let id = h.state().repo().unwrap().selected.unwrap();
+    assert_eq!(
+        h.state()
+            .repo()
+            .unwrap()
+            .selected_revision()
+            .unwrap()
+            .subject,
+        "Add readme"
+    );
+    h.get_by_label_contains("Second paragraph of the body.");
+    h.get_by_label(&id.to_hex());
+    h.get_by_label("Ada Lovelace <ada@example.com>");
+
+    // Keyboard: Up moves to "Add license"? No: the grid lists newest first, so Down goes older.
+    h.key_press(Key::ArrowDown);
+    h.step();
+    h.step();
+    assert_eq!(
+        h.state()
+            .repo()
+            .unwrap()
+            .selected_revision()
+            .unwrap()
+            .subject,
+        "Initial commit"
+    );
+    h.key_press(Key::Home);
+    h.step();
+    h.step();
+    assert_eq!(
+        h.state()
+            .repo()
+            .unwrap()
+            .selected_revision()
+            .unwrap()
+            .subject,
+        SUBJECTS[0]
+    );
+    h.key_press(Key::End);
+    h.step();
+    h.step();
+    assert_eq!(
+        h.state()
+            .repo()
+            .unwrap()
+            .selected_revision()
+            .unwrap()
+            .subject,
+        *SUBJECTS.last().unwrap()
+    );
+    h.key_press(Key::ArrowUp);
+    h.step();
+    h.step();
+    assert_eq!(
+        h.state()
+            .repo()
+            .unwrap()
+            .selected_revision()
+            .unwrap()
+            .subject,
+        "Add readme"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn start_page_is_shown_without_a_repository() {
+    let cfg = temp_dir("start-cfg");
+    let mut app = GitExtApp::with_options(options(Some(&cfg), None));
+    assert!(app.repo().is_none());
+    let mut h = {
+        app.request_open(PathBuf::from("/nonexistent-gitextrust-path"));
+        harness(GitExtApp::with_options(options(Some(&cfg), None)))
+    };
+    h.run();
+    h.get_by_label("Open repository...");
+    h.get_by_label("Recent repositories");
+    h.get_by_label("No recent repositories");
+    assert!(h.state().repo().is_none());
+    assert_eq!(h.state().title(), "gitextrust");
+    let _ = std::fs::remove_dir_all(cfg);
+}
+
+#[test]
+fn opening_a_non_repository_shows_an_error_and_does_not_panic() {
+    let dir = temp_dir("notrepo");
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    let mut h = harness(app);
+    h.run();
+    assert!(h.state().repo().is_none());
+    let text = h.state().message_text().expect("an error message");
+    assert!(text.contains("is not a git repository"), "{text}");
+    h.get_by_label("Cannot open repository");
+    h.get_by_label("OK").click();
+    h.run();
+    assert!(h.state().message_text().is_none());
+
+    // A path that does not exist is reported the same way.
+    h.state_mut().request_open(dir.join("missing"));
+    h.run();
+    assert!(
+        h.state()
+            .message_text()
+            .unwrap()
+            .contains("is not a folder")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn recent_repositories_persist_through_the_config_dir() {
+    let repo = make_fixture("recent-repo");
+    let cfg = temp_dir("recent-cfg");
+    {
+        let mut h = harness(GitExtApp::with_options(options(Some(&cfg), Some(&repo))));
+        wait_until(&mut h, "the history to load", loaded);
+        let work_tree = h.state().repo().unwrap().info.work_tree.clone();
+        assert_eq!(h.state().recent().paths(), std::slice::from_ref(&work_tree));
+        let text = std::fs::read_to_string(cfg.join("recent.txt")).unwrap();
+        assert_eq!(text.trim(), work_tree.to_string_lossy());
+    }
+    // A new app (new process, in effect) shows the entry on its start page.
+    let mut h = harness(GitExtApp::with_options(options(Some(&cfg), None)));
+    h.run();
+    let label = h.state().recent().paths()[0].display().to_string();
+    h.get_by_label(&label);
+    // Clicking it opens the repository.
+    h.get_by_label(&label).click();
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    row(&h, "Initial commit");
+    let _ = std::fs::remove_dir_all(repo);
+    let _ = std::fs::remove_dir_all(cfg);
+}
+
+#[test]
+fn refresh_reloads_and_keeps_the_selection() {
+    let (mut h, dir) = open_fixture("refresh");
+    row(&h, "Add license").click();
+    h.step();
+    let selected = h.state().repo().unwrap().selected.unwrap();
+    // F5 reloads the log.
+    h.key_press(Key::F5);
+    h.step();
+    assert!(h.state().is_loading() || loaded(h.state()));
+    wait_until(&mut h, "the reload", loaded);
+    assert_eq!(h.state().repo().unwrap().selected, Some(selected));
+    assert_eq!(h.state().repo().unwrap().commit_count(), SUBJECTS.len());
+    h.run();
+    row(&h, "Add license");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ctrl_o_opens_the_open_dialog_and_cancel_closes_it() {
+    let mut h = harness(GitExtApp::with_options(options(None, None)));
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::O);
+    h.run();
+    h.get_by_label("Open repository");
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.query_by_label("Cancel").is_none());
+}

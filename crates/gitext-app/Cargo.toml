@@ -14,6 +14,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "gitextrust"
 path = "src/main.rs"
+# The binary is a thin wrapper; do not build a second 270 MB debug test binary for it.
+test = false
 
 [lints]
 workspace = true
@@ -24,6 +26,7 @@ gitext-graph.workspace = true
 gitext-ui.workspace = true
 egui.workspace = true
 eframe.workspace = true
+libc = "0.2"
 
 [dev-dependencies]
 egui_kittest.workspace = true

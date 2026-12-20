@@ -786,6 +786,7 @@ dependencies = [
  "gitext-git",
  "gitext-graph",
  "gitext-ui",
+ "libc",
 ]
 
 [[package]]

@@ -1,0 +1,445 @@
+//! A loaded repository: the streamed history, the revision graph, refs and the selection.
+//!
+//! This is the app side of `gitext-git`'s [`LogTask`]: events are drained once per frame
+//! ([`RepoView::pump`]), revisions are added to the graph in log order, and rows are built lazily
+//! for the visible range only ([`RepoView::prepare_rows`]).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use gitext_git::{
+    CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, RefKind,
+    RefsSnapshot, RepoInfo, Revision, read_revision,
+};
+use gitext_graph::{GraphConfig, RevisionGraph};
+use gitext_ui::theme::LANE_COLORS;
+
+/// Rows built beyond the last visible one. The graph needs up to 60 look-ahead rows while the log
+/// is still loading (`cached_count` lags `cache_to` by that much), so keep a margin above it.
+pub const ROW_MARGIN: usize = 100;
+/// Most rows built in one frame when jumping far down (keeps a frame short).
+pub const ROWS_PER_FRAME: usize = 3000;
+
+/// How far the log reading got.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadState {
+    /// git is still delivering commits.
+    Loading,
+    /// All commits arrived.
+    Finished {
+        /// Number of commits.
+        count: usize,
+        /// Malformed records that were skipped.
+        parse_errors: usize,
+    },
+    /// Reading failed (message for the status bar).
+    Failed(String),
+}
+
+/// A node of the ref tree in the left panel.
+#[derive(Clone, Debug, Default)]
+pub struct RefNode {
+    /// Last path segment shown for the node.
+    pub name: String,
+    /// Child folders and leaves (folders first, then by name).
+    pub children: Vec<RefNode>,
+    /// For leaves: the ref.
+    pub leaf: Option<Arc<GitRef>>,
+}
+
+impl RefNode {
+    fn insert(&mut self, path: &[&str], r: &Arc<GitRef>) {
+        let Some((first, rest)) = path.split_first() else {
+            return;
+        };
+        let idx = match self
+            .children
+            .iter()
+            .position(|c| c.name == *first && (rest.is_empty() == c.leaf.is_some()))
+        {
+            Some(i) => i,
+            None => {
+                self.children.push(RefNode {
+                    name: (*first).to_owned(),
+                    ..Default::default()
+                });
+                self.children.len() - 1
+            }
+        };
+        if rest.is_empty() {
+            self.children[idx].leaf = Some(Arc::clone(r));
+        } else {
+            self.children[idx].insert(rest, r);
+        }
+    }
+
+    fn sort(&mut self) {
+        self.children
+            .sort_by(|a, b| (a.leaf.is_some(), &a.name).cmp(&(b.leaf.is_some(), &b.name)));
+        for c in &mut self.children {
+            c.sort();
+        }
+    }
+
+    /// Number of leaves below (or 1 for a leaf).
+    pub fn leaf_count(&self) -> usize {
+        if self.leaf.is_some() {
+            1
+        } else {
+            self.children.iter().map(RefNode::leaf_count).sum()
+        }
+    }
+}
+
+/// Branches, remotes and tags of a repository as trees, for the left panel.
+#[derive(Clone, Debug, Default)]
+pub struct RefTree {
+    /// Local branches.
+    pub branches: RefNode,
+    /// Remote-tracking branches, grouped by remote (first level = remote name).
+    pub remotes: RefNode,
+    /// Tags.
+    pub tags: RefNode,
+}
+
+impl RefTree {
+    /// Build the trees from a snapshot. Remote `HEAD` symrefs, stashes and other refs are left out.
+    pub fn build(refs: &RefsSnapshot) -> Self {
+        let mut tree = RefTree::default();
+        for r in &refs.refs {
+            let target = match r.kind {
+                RefKind::LocalBranch => &mut tree.branches,
+                RefKind::RemoteBranch if !r.is_remote_head() => &mut tree.remotes,
+                RefKind::Tag => &mut tree.tags,
+                _ => continue,
+            };
+            let parts: Vec<&str> = r.short_name().split('/').collect();
+            target.insert(&parts, r);
+        }
+        tree.branches.sort();
+        tree.remotes.sort();
+        tree.tags.sort();
+        tree
+    }
+}
+
+/// Result of loading one commit with its full message.
+type DetailResult = (ObjectId, Result<Option<Revision>, String>);
+
+/// Loads the full commit (`git log -1`) of the selected revision off the UI thread.
+pub struct DetailLoader {
+    cache: Arc<CommandCache>,
+    tx: Sender<DetailResult>,
+    rx: Receiver<DetailResult>,
+    /// The most recently completed load.
+    pub loaded: Option<DetailResult>,
+}
+
+impl DetailLoader {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            cache: Arc::new(CommandCache::default()),
+            tx,
+            rx,
+            loaded: None,
+        }
+    }
+
+    fn request(&self, runner: &GitRunner, id: ObjectId, wake: impl Fn() + Send + 'static) {
+        let runner = runner.clone();
+        let cache = Arc::clone(&self.cache);
+        let tx = self.tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("git-detail".into())
+            .spawn(move || {
+                let result = read_revision(&runner, &cache, &id, true).map_err(|e| e.to_string());
+                let _ = tx.send((id, result));
+                wake();
+            });
+        drop(spawned);
+    }
+
+    fn poll(&mut self) {
+        while let Ok(item) = self.rx.try_recv() {
+            self.loaded = Some(item);
+        }
+    }
+
+    /// The full revision for `id`, if it has been loaded.
+    pub fn full(&self, id: &ObjectId) -> Option<&Revision> {
+        match &self.loaded {
+            Some((loaded_id, Ok(Some(rev)))) if loaded_id == id => Some(rev),
+            _ => None,
+        }
+    }
+}
+
+/// One open repository and everything shown for it.
+pub struct RepoView {
+    /// Where the repository is.
+    pub info: RepoInfo,
+    runner: GitRunner,
+    task: Option<LogTask>,
+    rx: Receiver<LogEvent>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// Refs of the last load.
+    pub refs: Option<Arc<RefsSnapshot>>,
+    /// Ref trees for the left panel.
+    pub ref_tree: RefTree,
+    /// Revisions in arrival (log) order.
+    pub revisions: Vec<Revision>,
+    index: HashMap<ObjectId, usize>,
+    /// The lane layout.
+    pub graph: RevisionGraph<ObjectId>,
+    /// Loading progress.
+    pub state: LoadState,
+    /// The selected commit.
+    pub selected: Option<ObjectId>,
+    selected_row: Option<usize>,
+    selected_row_stale: bool,
+    /// Full-message loader for the Commit tab.
+    pub detail: DetailLoader,
+    /// Rows `0..built` were passed to `cache_to`.
+    built: usize,
+    started: Instant,
+    /// Time from start until the first batch arrived.
+    pub first_batch_after: Option<Duration>,
+}
+
+fn new_graph() -> RevisionGraph<ObjectId> {
+    RevisionGraph::new(GraphConfig {
+        lane_color_count: LANE_COLORS.len() as u32,
+        ..Default::default()
+    })
+}
+
+impl RepoView {
+    /// Start loading `info`. `wake` is called from background threads when there is something to draw.
+    pub fn open(info: RepoInfo, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let runner = info.runner();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let (_, rx) = mpsc::channel();
+        let mut view = RepoView {
+            info,
+            runner,
+            task: None,
+            rx,
+            wake,
+            refs: None,
+            ref_tree: RefTree::default(),
+            revisions: Vec::new(),
+            index: HashMap::new(),
+            graph: new_graph(),
+            state: LoadState::Loading,
+            selected: None,
+            selected_row: None,
+            selected_row_stale: false,
+            detail: DetailLoader::new(),
+            built: 0,
+            started: Instant::now(),
+            first_batch_after: None,
+        };
+        view.start_log();
+        view
+    }
+
+    fn start_log(&mut self) {
+        // Cancel the old reader, then use a fresh channel so stale events can never arrive.
+        if let Some(task) = self.task.take() {
+            task.cancel();
+        }
+        let (tx, rx) = mpsc::channel();
+        self.rx = rx;
+        let wake = Arc::clone(&self.wake);
+        self.task = Some(LogTask::spawn(
+            self.runner.clone(),
+            LogOptions::default(),
+            tx,
+            move || wake(),
+        ));
+        self.state = LoadState::Loading;
+        self.started = Instant::now();
+        self.first_batch_after = None;
+    }
+
+    /// Reload the log and refs; the selection is kept if the commit still exists.
+    pub fn reload(&mut self) {
+        self.graph.clear();
+        self.revisions.clear();
+        self.index.clear();
+        self.refs = None;
+        self.ref_tree = RefTree::default();
+        self.built = 0;
+        self.selected_row = None;
+        self.selected_row_stale = self.selected.is_some();
+        self.start_log();
+    }
+
+    /// Display name of the repository (its directory name).
+    pub fn name(&self) -> String {
+        self.info
+            .work_tree
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.info.work_tree.display().to_string())
+    }
+
+    /// The checked out branch, or `HEAD` text for a detached head, once the refs are known.
+    pub fn branch_name(&self) -> Option<String> {
+        let head = &self.refs.as_ref()?.head;
+        match (&head.branch, head.id) {
+            (Some(_), _) => head.branch_short_name().map(str::to_owned),
+            (None, Some(_)) => Some("(no branch)".to_owned()),
+            (None, None) => None,
+        }
+    }
+
+    /// Drain the log channel. Returns `true` if anything changed.
+    pub fn pump(&mut self) -> bool {
+        self.detail.poll();
+        let mut changed = false;
+        while let Ok(event) = self.rx.try_recv() {
+            changed = true;
+            match event {
+                LogEvent::Refs(refs) => {
+                    // The head must be known before the first revision is added.
+                    self.graph.set_head_id(refs.head.id);
+                    self.ref_tree = RefTree::build(&refs);
+                    self.refs = Some(refs);
+                }
+                LogEvent::Batch(batch) => {
+                    if self.first_batch_after.is_none() {
+                        self.first_batch_after = Some(self.started.elapsed());
+                    }
+                    self.revisions.reserve(batch.len());
+                    for rev in batch {
+                        if self.graph.add(rev.id, &rev.parents, !rev.refs.is_empty()) {
+                            self.selected_row_stale = true;
+                        }
+                        self.index.insert(rev.id, self.revisions.len());
+                        self.revisions.push(rev);
+                    }
+                }
+                LogEvent::Finished {
+                    count,
+                    parse_errors,
+                } => {
+                    self.graph.loading_completed();
+                    self.selected_row_stale = true;
+                    self.state = LoadState::Finished {
+                        count,
+                        parse_errors,
+                    };
+                }
+                LogEvent::Failed(err) => {
+                    self.graph.loading_completed();
+                    self.state = LoadState::Failed(err.to_string());
+                }
+            }
+        }
+        changed
+    }
+
+    /// `true` until the log is finished or failed.
+    pub fn is_loading(&self) -> bool {
+        self.state == LoadState::Loading
+    }
+
+    /// Number of commits received so far.
+    pub fn commit_count(&self) -> usize {
+        self.revisions.len()
+    }
+
+    /// Build graph rows up to `last_visible` plus a margin, at most [`ROWS_PER_FRAME`] new rows.
+    /// Returns the number of rows that may be shown (`cached_count`). `true` in the second field
+    /// means more rows still have to be built (ask for another frame).
+    pub fn prepare_rows(&mut self, last_visible: usize) -> (usize, bool) {
+        let total = self.graph.count();
+        if total == 0 {
+            return (0, false);
+        }
+        let target = (last_visible + ROW_MARGIN).min(total - 1);
+        let step_to = target.min(self.built.saturating_add(ROWS_PER_FRAME));
+        // Always re-ask for the target's neighbourhood: new revisions may have invalidated rows.
+        self.graph.cache_to(step_to, step_to);
+        self.built = step_to;
+        (self.graph.cached_count(), step_to < target)
+    }
+
+    /// The index into [`Self::revisions`] of the commit shown in `row`.
+    pub fn revision_at_row(&mut self, row: usize) -> Option<usize> {
+        let id = *self.graph.id_for_row(row)?;
+        self.index.get(&id).copied()
+    }
+
+    /// The index of a commit in [`Self::revisions`].
+    pub fn index_of(&self, id: &ObjectId) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    /// Select a commit by id (does not scroll). `row` is its grid row if the caller knows it.
+    pub fn select(&mut self, id: ObjectId, row: Option<usize>, wake: impl Fn() + Send + 'static) {
+        if self.selected == Some(id) && self.selected_row == row.or(self.selected_row) {
+            return;
+        }
+        self.selected = Some(id);
+        self.selected_row = row;
+        self.selected_row_stale = row.is_none();
+        self.detail.request(&self.runner, id, wake);
+    }
+
+    /// The grid row of the selection (looked up lazily; `None` if the commit is not in the list).
+    pub fn selected_row(&mut self) -> Option<usize> {
+        let id = self.selected?;
+        if self.selected_row_stale || self.selected_row.is_none() {
+            self.selected_row = if self.index.contains_key(&id) {
+                self.graph.try_get_row_index(&id)
+            } else {
+                None
+            };
+            self.selected_row_stale = false;
+        }
+        self.selected_row
+    }
+
+    /// The selected revision from the loaded list.
+    pub fn selected_revision(&self) -> Option<&Revision> {
+        self.selected
+            .and_then(|id| self.index.get(&id))
+            .map(|&i| &self.revisions[i])
+    }
+
+    /// Child commit ids of `id` among the loaded revisions.
+    pub fn children_of(&self, id: &ObjectId) -> Vec<ObjectId> {
+        let Some(rev) = self.graph.rev_idx(id) else {
+            return Vec::new();
+        };
+        self.graph
+            .children_of(rev)
+            .iter()
+            .map(|&c| *self.graph.id(c))
+            .collect()
+    }
+
+    /// Request the full message of the selection again (used when a repo is first shown).
+    pub fn wake(&self) -> Arc<dyn Fn() + Send + Sync> {
+        Arc::clone(&self.wake)
+    }
+
+    /// Path of the working tree.
+    pub fn work_tree(&self) -> PathBuf {
+        self.info.work_tree.clone()
+    }
+}
+
+impl Drop for RepoView {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.cancel();
+        }
+    }
+}

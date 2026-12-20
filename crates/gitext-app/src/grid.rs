@@ -1,0 +1,529 @@
+//! The revision grid: a virtualised, custom-painted list with the graph, message (ref labels and
+//! subject), author, date and commit id columns.
+//!
+//! Column set, order and default widths follow `RevisionGridControl.axaml.cs:368-376` and the
+//! column providers (`Columns/*ColumnProvider.cs`): graph, message (star width), author 130,
+//! date 130 (relative, author date), commit id 60. The avatar and notes columns are not shown
+//! (avatars need network access; notes are off by default).
+
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{
+    Align2, Color32, CursorIcon, EventFilter, FontFamily, FontId, Key, Modifiers, Painter, Rect,
+    Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2,
+};
+use gitext_git::{GitRef, ObjectId, RefKind as GitRefKind};
+use gitext_graph::{PaintOptions, PaintRow, RevisionGraphDrawStyle};
+use gitext_ui::theme::{RefKind, metrics, palette};
+use gitext_ui::widgets;
+
+use crate::fmt;
+use crate::graph_paint::{COLUMN_LEFT_MARGIN, cell_metrics, graph_column_width, paint_graph_row};
+use crate::repo::RepoView;
+
+/// Default width of the author column (`AuthorNameColumnProvider`).
+pub const AUTHOR_WIDTH: f32 = 130.0;
+/// Default width of the date column (`DateColumnProvider`, relative dates).
+pub const DATE_WIDTH: f32 = 130.0;
+/// Default width of the commit id column (`CommitIdColumnProvider`).
+pub const ID_WIDTH: f32 = 60.0;
+/// Smallest width of a resizable column (`minimumWidth: 25`).
+pub const MIN_COLUMN_WIDTH: f32 = 25.0;
+/// Smallest width of the message column.
+const MIN_MESSAGE_WIDTH: f32 = 60.0;
+
+/// UI state of the grid that is not part of the repository.
+#[derive(Clone, Debug)]
+pub struct GridState {
+    /// Author column width.
+    pub author_w: f32,
+    /// Date column width.
+    pub date_w: f32,
+    /// Commit id column width.
+    pub id_w: f32,
+    scroll_offset: f32,
+    viewport_h: f32,
+    /// Row to bring into view on the next frame.
+    reveal: Option<usize>,
+    /// Ask for keyboard focus on the next frame.
+    pub want_focus: bool,
+    /// Right edge and top of the last painted row, for the column dividers.
+    last_row_right: f32,
+    /// Whether the grid had keyboard focus in the last frame.
+    pub focused: bool,
+}
+
+impl Default for GridState {
+    fn default() -> Self {
+        Self {
+            author_w: AUTHOR_WIDTH,
+            date_w: DATE_WIDTH,
+            id_w: ID_WIDTH,
+            scroll_offset: 0.0,
+            viewport_h: 0.0,
+            reveal: None,
+            want_focus: true,
+            last_row_right: 0.0,
+            focused: false,
+        }
+    }
+}
+
+impl GridState {
+    /// Scroll so that `row` is visible on the next frame.
+    pub fn reveal_row(&mut self, row: usize) {
+        self.reveal = Some(row);
+    }
+}
+
+/// Map a git ref to the label kind of the UI crate.
+pub fn label_kind(r: &GitRef) -> RefKind {
+    match r.kind {
+        GitRefKind::LocalBranch if r.is_checked_out => RefKind::Head,
+        GitRefKind::LocalBranch => RefKind::LocalBranch,
+        GitRefKind::RemoteBranch => RefKind::RemoteBranch,
+        GitRefKind::Tag => RefKind::Tag,
+        GitRefKind::Stash => RefKind::Stash,
+        GitRefKind::Other => RefKind::Other,
+    }
+}
+
+/// How many hex characters of the commit id fit into `width` pixels of mono text.
+pub fn id_chars_for_width(width: f32, char_width: f32) -> usize {
+    let avail = (width - COLUMN_LEFT_MARGIN).max(0.0);
+    ((avail / char_width.max(1.0)).floor() as usize).clamp(1, ObjectId::HEX_LEN)
+}
+
+/// Where the columns of a row of width `[left, right]` are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Columns {
+    /// Graph column.
+    pub graph: (f32, f32),
+    /// Message column.
+    pub message: (f32, f32),
+    /// Author column.
+    pub author: (f32, f32),
+    /// Date column.
+    pub date: (f32, f32),
+    /// Commit id column.
+    pub id: (f32, f32),
+}
+
+impl Columns {
+    /// Lay out the columns between `left` and `right`; the message column takes the rest.
+    pub fn layout(left: f32, right: f32, graph_w: f32, st: &GridState) -> Columns {
+        let id = (right - st.id_w, right);
+        let date = (id.0 - st.date_w, id.0);
+        let author = (date.0 - st.author_w, date.0);
+        let msg_left = left + graph_w;
+        let msg_right = author.0.max(msg_left + MIN_MESSAGE_WIDTH);
+        Columns {
+            graph: (left, msg_left),
+            message: (msg_left, msg_right),
+            author,
+            date,
+            id,
+        }
+    }
+}
+
+fn paint_text(
+    painter: &Painter,
+    left: f32,
+    center_y: f32,
+    right: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> f32 {
+    let width = (right - left).max(0.0);
+    if width < 4.0 || text.is_empty() {
+        return 0.0;
+    }
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping {
+        max_width: width,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = painter.layout_job(job);
+    let w = galley.size().x;
+    painter.galley(
+        pos2(left, (center_y - galley.size().y / 2.0).round()),
+        galley,
+        color,
+    );
+    w
+}
+
+struct VisibleRow {
+    row: usize,
+    rev: Option<usize>,
+    relative: bool,
+    paint: Option<PaintRow>,
+}
+
+enum Nav {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+/// Draw the grid into `ui`. Returns `true` if the selection changed by user action.
+pub fn show(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
+    let mut selection_changed = false;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        selection_changed = show_inner(ui, view, st);
+    });
+    selection_changed
+}
+
+fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
+    let p = palette();
+    let ctx = ui.ctx().clone();
+    let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
+    let mono = FontId::new(metrics::MONO_FONT_SIZE, FontFamily::Monospace);
+    let (text_h, mono_char_w) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&mono, '8')));
+    let row_h = metrics::grid_row_height(text_h);
+    let cell = cell_metrics(row_h);
+    let area = ui.available_rect_before_wrap();
+
+    // Focus: the grid owns the arrow keys while it has keyboard focus.
+    let grid_id = ui.make_persistent_id("revision_grid_focus");
+    ui.interact(area, grid_id, Sense::focusable_noninteractive());
+    if std::mem::take(&mut st.want_focus) {
+        ui.memory_mut(|m| m.request_focus(grid_id));
+    }
+    let has_focus = ui.memory(|m| m.has_focus(grid_id));
+    st.focused = has_focus;
+
+    let mut selection_changed = false;
+    let wake = {
+        let ctx = ctx.clone();
+        move || ctx.request_repaint()
+    };
+
+    if has_focus {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                grid_id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    tab: false,
+                    escape: false,
+                },
+            );
+        });
+        let nav = ui.input_mut(|i| {
+            let mut nav = None;
+            for (key, n) in [
+                (Key::ArrowUp, Nav::Up),
+                (Key::ArrowDown, Nav::Down),
+                (Key::PageUp, Nav::PageUp),
+                (Key::PageDown, Nav::PageDown),
+                (Key::Home, Nav::Home),
+                (Key::End, Nav::End),
+            ] {
+                if i.consume_key(Modifiers::NONE, key) {
+                    nav = Some(n);
+                }
+            }
+            nav
+        });
+        let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+        if copy && let Some(id) = view.selected {
+            ctx.copy_text(id.to_hex());
+        }
+        if let Some(nav) = nav {
+            let total = view.graph.count();
+            if total > 0 {
+                let page = ((st.viewport_h / row_h).floor() as usize)
+                    .saturating_sub(1)
+                    .max(1);
+                let cur = view.selected_row();
+                let target = match (nav, cur) {
+                    (Nav::Home, _) => 0,
+                    (Nav::End, _) => total - 1,
+                    (_, None) => 0,
+                    (Nav::Up, Some(c)) => c.saturating_sub(1),
+                    (Nav::Down, Some(c)) => (c + 1).min(total - 1),
+                    (Nav::PageUp, Some(c)) => c.saturating_sub(page),
+                    (Nav::PageDown, Some(c)) => (c + page).min(total - 1),
+                };
+                if let Some(&id) = view.graph.id_for_row(target) {
+                    view.select(id, Some(target), wake.clone());
+                    st.reveal = Some(target);
+                    selection_changed = true;
+                }
+            }
+        }
+    }
+
+    let total = view.graph.count();
+    let mut scroll = ScrollArea::vertical()
+        .id_salt("revision_grid_scroll")
+        .auto_shrink([false, false]);
+    if let Some(row) = st.reveal.take()
+        && st.viewport_h > 0.0
+    {
+        let top = row as f32 * row_h;
+        let bottom = top + row_h;
+        let mut off = st.scroll_offset;
+        if top < off {
+            off = top;
+        } else if bottom > off + st.viewport_h {
+            off = bottom - st.viewport_h;
+        }
+        scroll = scroll.vertical_scroll_offset(off.max(0.0));
+    }
+
+    let now = fmt::now_unix();
+    let output = scroll.show_rows(ui, row_h, total, |ui, range| {
+        if range.is_empty() {
+            return;
+        }
+        let (cached, more) = view.prepare_rows(range.end - 1);
+        if more {
+            ui.ctx().request_repaint();
+        }
+        // First pass: layout data of every visible row, to size the graph column.
+        let mut rows: Vec<VisibleRow> = Vec::with_capacity(range.len());
+        let mut max_lanes = 1;
+        for row in range.clone() {
+            if row >= cached {
+                rows.push(VisibleRow {
+                    row,
+                    rev: None,
+                    relative: true,
+                    paint: None,
+                });
+                continue;
+            }
+            let rev = view.revision_at_row(row);
+            let relative = view.graph.is_row_relative(row);
+            let paint = view.graph.paint_row(
+                row,
+                &PaintOptions {
+                    metrics: cell,
+                    draw_style: RevisionGraphDrawStyle::DrawNonRelativesGray,
+                    hover_highlighted: None,
+                },
+            );
+            if let Some(pr) = &paint {
+                max_lanes = max_lanes.max(pr.lane_count);
+            }
+            rows.push(VisibleRow {
+                row,
+                rev,
+                relative,
+                paint,
+            });
+        }
+        let graph_w = graph_column_width(max_lanes, cell.lane_width);
+        let id_chars = id_chars_for_width(st.id_w, mono_char_w);
+
+        for vr in &rows {
+            let (rect, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            let cols = Columns::layout(rect.left(), rect.right(), graph_w, st);
+            st.last_row_right = rect.right();
+            let rev = vr.rev.map(|i| &view.revisions[i]);
+            let selected = rev.is_some_and(|r| Some(r.id) == view.selected);
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            let bg = if selected {
+                if has_focus {
+                    p.grid_row_selected
+                } else {
+                    p.grid_row_selected_inactive
+                }
+            } else if vr.row % 2 == 0 {
+                p.grid_row_alt
+            } else {
+                p.panel_bg
+            };
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 0.0, bg);
+            let Some(rev) = rev else { continue };
+
+            let text_color = if selected && has_focus {
+                p.grid_row_selected_text
+            } else if !vr.relative {
+                p.grid_text_non_relative
+            } else {
+                p.text
+            };
+            let cy = rect.center().y;
+
+            if let Some(pr) = &vr.paint {
+                let graph_cell = Rect::from_min_max(
+                    pos2(cols.graph.0, rect.top()),
+                    pos2(cols.graph.1, rect.bottom()),
+                );
+                paint_graph_row(&painter, graph_cell, pr, cell, p.text);
+            }
+
+            // Message: ref labels first, then the subject.
+            let mut x = cols.message.0 + COLUMN_LEFT_MARGIN.min(2.0);
+            let msg_right = cols.message.1 - 2.0;
+            let opts = widgets::RefLabelOptions {
+                row_selected: selected && has_focus,
+                ..Default::default()
+            };
+            let mut ref_nodes: Vec<(Rect, &str)> = Vec::new();
+            for r in &rev.refs {
+                if r.is_remote_head() || x >= msg_right {
+                    continue;
+                }
+                let name = r.short_name();
+                let label_cell =
+                    Rect::from_min_max(pos2(x, rect.top()), pos2(msg_right, rect.bottom()));
+                let used =
+                    widgets::paint_ref_label(&painter, label_cell, name, label_kind(r), &opts);
+                let node = Rect::from_min_max(
+                    pos2(x, rect.top()),
+                    pos2(
+                        (x + used - metrics::REF_LABEL_MARGIN_RIGHT).min(msg_right),
+                        rect.bottom(),
+                    ),
+                );
+                ref_nodes.push((node, name));
+                x += used;
+            }
+            paint_text(
+                &painter,
+                x,
+                cy,
+                msg_right,
+                &rev.subject,
+                font.clone(),
+                text_color,
+            );
+
+            paint_text(
+                &painter,
+                cols.author.0 + COLUMN_LEFT_MARGIN,
+                cy,
+                cols.author.1 - 2.0,
+                &rev.author,
+                font.clone(),
+                text_color,
+            );
+            paint_text(
+                &painter,
+                cols.date.0 + COLUMN_LEFT_MARGIN,
+                cy,
+                cols.date.1 - COLUMN_LEFT_MARGIN,
+                &fmt::relative_date(now, rev.author_time),
+                font.clone(),
+                text_color,
+            );
+            let hex = rev.id.to_hex();
+            paint_text(
+                &painter,
+                cols.id.0 + COLUMN_LEFT_MARGIN,
+                cy,
+                cols.id.1,
+                &hex[..id_chars],
+                mono.clone(),
+                text_color,
+            );
+
+            // Accessibility nodes (and clicks) for the visible row and its ref labels.
+            resp.widget_info(|| {
+                WidgetInfo::selected(Role::ListItem, true, selected, rev.subject.clone())
+            });
+            let mut clicked = resp.clicked();
+            for (i, (node, name)) in ref_nodes.iter().enumerate() {
+                let r = ui.interact(*node, resp.id.with(("ref", i)), Sense::click());
+                r.widget_info(|| WidgetInfo::labeled(Role::Label, true, *name));
+                clicked |= r.clicked();
+            }
+            if clicked {
+                view.select(rev.id, Some(vr.row), wake.clone());
+                ui.memory_mut(|m| m.request_focus(grid_id));
+                selection_changed = true;
+            }
+        }
+        // Rows below the end while the last rows are still being built are drawn empty.
+    });
+    st.scroll_offset = output.state.clamped_offset().y;
+    st.viewport_h = output.inner_rect.height();
+
+    // Placeholder text while there is nothing to show.
+    if total == 0 {
+        let text = match &view.state {
+            crate::repo::LoadState::Loading => "Loading…".to_owned(),
+            crate::repo::LoadState::Finished { .. } => "No commits".to_owned(),
+            crate::repo::LoadState::Failed(e) => format!("Could not load the history: {e}"),
+        };
+        ui.painter().text(
+            area.center_top() + vec2(0.0, 20.0),
+            Align2::CENTER_TOP,
+            text,
+            font.clone(),
+            p.text_muted,
+        );
+    }
+
+    // Column dividers: drag the left edge of author, date or id.
+    let right = st.last_row_right;
+    if right > 0.0 {
+        let strip_top = output.inner_rect.top();
+        let strip_bottom = output.inner_rect.bottom();
+        let edges = [
+            ("author", right - st.id_w - st.date_w - st.author_w),
+            ("date", right - st.id_w - st.date_w),
+            ("id", right - st.id_w),
+        ];
+        for (name, x) in edges {
+            let r = Rect::from_min_max(pos2(x - 3.0, strip_top), pos2(x + 3.0, strip_bottom));
+            let resp = ui.interact(r, grid_id.with(("divider", name)), Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
+            if resp.dragged() {
+                let dx = resp.drag_delta().x;
+                let w = match name {
+                    "author" => &mut st.author_w,
+                    "date" => &mut st.date_w,
+                    _ => &mut st.id_w,
+                };
+                *w = (*w - dx).max(MIN_COLUMN_WIDTH);
+            }
+        }
+    }
+    selection_changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_are_right_anchored_and_message_takes_the_rest() {
+        let st = GridState::default();
+        let c = Columns::layout(10.0, 910.0, 22.0, &st);
+        assert_eq!(c.id, (850.0, 910.0));
+        assert_eq!(c.date, (720.0, 850.0));
+        assert_eq!(c.author, (590.0, 720.0));
+        assert_eq!(c.graph, (10.0, 32.0));
+        assert_eq!(c.message, (32.0, 590.0));
+        // A very narrow grid keeps a minimum message width.
+        let narrow = Columns::layout(0.0, 200.0, 22.0, &st);
+        assert!(narrow.message.1 - narrow.message.0 >= MIN_MESSAGE_WIDTH);
+    }
+
+    #[test]
+    fn id_column_shows_as_many_chars_as_fit() {
+        assert_eq!(id_chars_for_width(60.0, 7.0), 7);
+        assert_eq!(id_chars_for_width(10.0, 7.0), 1);
+        assert_eq!(id_chars_for_width(10_000.0, 7.0), 40);
+    }
+}

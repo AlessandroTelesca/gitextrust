@@ -1,26 +1,377 @@
-//! The gitextrust application: the testable `GitExtApp` and the window setup used by `main`.
+//! The gitextrust application: the testable [`GitExtApp`] and the window setup used by `main`.
+//!
+//! Layout follows Git Extensions' `FormBrowse.axaml`: menu bar (27), toolbar (25), then a 6 px
+//! padded area with the repository tree on the left (260) and, on the right, the revision grid
+//! above the Commit/Diff/File tree tabs. See `docs` in the repository for the module overview.
+//!
+//! # State machine
+//!
+//! * **No repository**: [`GitExtApp::repo`] is `None`; the start page is shown.
+//! * **Loading**: a [`repo::RepoView`] exists and its [`repo::LoadState`] is `Loading`; rows appear
+//!   as batches arrive.
+//! * **Loaded**: `LoadState::Finished`; the status bar shows the commit count.
+//! * **Error**: either a modal message (the repository could not be opened; the previous state is
+//!   kept) or `LoadState::Failed` (reading the history failed; shown in the grid and status bar).
 
-/// Text of the placeholder label shown until real views exist.
-pub const PLACEHOLDER_LABEL: &str = "gitextrust: nothing here yet";
+pub mod bench;
+pub mod commit_info;
+pub mod config;
+pub mod dialogs;
+pub mod fmt;
+pub mod graph_paint;
+pub mod grid;
+pub mod left_panel;
+pub mod repo;
+mod ui_chrome;
 
-/// Window title.
+use std::path::{Path, PathBuf};
+
+use egui::{Context, Key, Modifiers, Panel};
+use gitext_git::{GitError, discover};
+use gitext_ui::theme::metrics;
+use gitext_ui::{Icon, fonts, theme, widgets};
+
+use config::{ConfigDir, RecentRepos, WindowGeometry};
+use dialogs::{OpenDialog, OpenOutcome};
+use grid::GridState;
+use repo::{LoadState, RepoView};
+
+/// Window title when no repository is open.
 pub const APP_TITLE: &str = "gitextrust";
+
+/// What to do on start-up and where to keep settings.
+#[derive(Clone, Debug, Default)]
+pub struct AppOptions {
+    /// Settings directory; `None` keeps everything in memory (tests).
+    pub config_dir: Option<ConfigDir>,
+    /// Repository (or a folder inside one) to open on the first frame.
+    pub initial_path: Option<PathBuf>,
+    /// Do not show an error if `initial_path` is not a repository (used for the current directory).
+    pub quiet_initial: bool,
+}
+
+/// A modal dialog.
+enum Dialog {
+    Open(Box<OpenDialog>),
+    About,
+    Message {
+        title: String,
+        text: String,
+        icon: Icon,
+    },
+}
+
+/// What the user asked for through menus, toolbar and keys; applied after drawing.
+#[derive(Debug)]
+pub(crate) enum Action {
+    OpenDialog,
+    OpenPath(PathBuf),
+    CloseRepo,
+    Refresh,
+    ClearRecent,
+    Exit,
+    About,
+    ToggleLeftPanel,
+    GoTo(gitext_git::ObjectId),
+}
 
 /// Top-level application state.
 ///
 /// All drawing goes through [`GitExtApp::ui`], which takes a plain `egui::Ui`, so tests can drive
 /// it with `egui_kittest::Harness` without a window, display or GPU.
-#[derive(Debug, Default)]
-pub struct GitExtApp {}
+pub struct GitExtApp {
+    options: AppOptions,
+    recent: RecentRepos,
+    repo: Option<RepoView>,
+    grid: GridState,
+    dialog: Option<Dialog>,
+    show_left_panel: bool,
+    styled: bool,
+    pending_open: Option<(PathBuf, bool)>,
+    title: String,
+    geometry: Option<WindowGeometry>,
+}
+
+impl Default for GitExtApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A user-facing sentence for a failure to open `path`.
+pub fn describe_open_error(path: &Path, err: &GitError) -> String {
+    match err {
+        GitError::NotARepository { .. } => {
+            format!("{} is not a git repository.", path.display())
+        }
+        GitError::BareRepository { .. } => format!(
+            "{} is a bare repository. Bare repositories are not supported yet.",
+            path.display()
+        ),
+        GitError::Spawn { source, .. } => format!(
+            "git could not be started: {source}\n\nInstall git (version 2.31 or newer) and make sure it is on the PATH."
+        ),
+        GitError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            format!("{} is not a folder.", path.display())
+        }
+        GitError::Failed { stderr, .. } if stderr.contains("path-format") => {
+            "The installed git is too old. gitextrust needs git 2.31 or newer.".to_owned()
+        }
+        other => format!("Cannot open {}: {other}", path.display()),
+    }
+}
 
 impl GitExtApp {
+    /// An app with default options (settings from the environment, no repository).
     pub fn new() -> Self {
-        Self::default()
+        Self::with_options(AppOptions {
+            config_dir: ConfigDir::from_env(),
+            ..Default::default()
+        })
+    }
+
+    /// An app with explicit options.
+    pub fn with_options(options: AppOptions) -> Self {
+        let recent = RecentRepos::load(options.config_dir.clone());
+        let pending_open = options
+            .initial_path
+            .clone()
+            .map(|p| (p, !options.quiet_initial));
+        Self {
+            options,
+            recent,
+            repo: None,
+            grid: GridState::default(),
+            dialog: None,
+            show_left_panel: true,
+            styled: false,
+            pending_open,
+            title: APP_TITLE.to_owned(),
+            geometry: None,
+        }
+    }
+
+    /// Install fonts and theme (once). `run` does this at start-up; `ui` does it on the first
+    /// frame otherwise (tests).
+    pub fn install_style(&mut self, ctx: &Context) {
+        if !self.styled {
+            fonts::install(ctx);
+            theme::apply(ctx);
+            self.styled = true;
+        }
+    }
+
+    /// The open repository, if any.
+    pub fn repo(&self) -> Option<&RepoView> {
+        self.repo.as_ref()
+    }
+
+    /// The recent repositories list.
+    pub fn recent(&self) -> &RecentRepos {
+        &self.recent
+    }
+
+    /// The current window title.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// Text of the message box that is currently shown, if any.
+    pub fn message_text(&self) -> Option<&str> {
+        match &self.dialog {
+            Some(Dialog::Message { text, .. }) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Ask the app to open `path` (or the repository containing it) on the next frame.
+    pub fn request_open(&mut self, path: impl Into<PathBuf>) {
+        self.pending_open = Some((path.into(), true));
+    }
+
+    /// Open `path` now. Shows a message box on failure when `report` is set.
+    fn open_repo(&mut self, ctx: &Context, path: &Path, report: bool) {
+        match discover(path) {
+            Ok(info) => {
+                self.recent.push(&info.work_tree);
+                let wake_ctx = ctx.clone();
+                self.repo = Some(RepoView::open(info, move || wake_ctx.request_repaint()));
+                self.grid = GridState::default();
+                ctx.request_repaint();
+            }
+            Err(e) => {
+                if report {
+                    self.dialog = Some(Dialog::Message {
+                        title: "Cannot open repository".to_owned(),
+                        text: describe_open_error(path, &e),
+                        icon: Icon::Warning,
+                    });
+                }
+            }
+        }
+    }
+
+    fn compute_title(&self) -> String {
+        match &self.repo {
+            None => APP_TITLE.to_owned(),
+            Some(r) => match r.branch_name() {
+                Some(b) => format!("{} ({b}) - {APP_TITLE}", r.name()),
+                None => format!("{} - {APP_TITLE}", r.name()),
+            },
+        }
+    }
+
+    fn apply(&mut self, ctx: &Context, actions: Vec<Action>) {
+        for action in actions {
+            match action {
+                Action::OpenDialog => {
+                    let start = self
+                        .repo
+                        .as_ref()
+                        .and_then(|r| r.info.work_tree.parent().map(Path::to_path_buf))
+                        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+                        .unwrap_or_else(|| PathBuf::from("/"));
+                    self.dialog = Some(Dialog::Open(Box::new(OpenDialog::new(&start))));
+                }
+                Action::OpenPath(p) => self.open_repo(ctx, &p, true),
+                Action::CloseRepo => self.repo = None,
+                Action::Refresh => {
+                    if let Some(r) = &mut self.repo {
+                        r.reload();
+                        ctx.request_repaint();
+                    }
+                }
+                Action::ClearRecent => self.recent.clear(),
+                Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Action::About => self.dialog = Some(Dialog::About),
+                Action::ToggleLeftPanel => self.show_left_panel = !self.show_left_panel,
+                Action::GoTo(id) => {
+                    if let Some(r) = &mut self.repo {
+                        let wake_ctx = ctx.clone();
+                        let row = r.index_of(&id).and_then(|_| r.graph.try_get_row_index(&id));
+                        r.select(id, row, move || wake_ctx.request_repaint());
+                        if let Some(row) = row {
+                            self.grid.reveal_row(row);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn shortcuts(&self, ctx: &Context, actions: &mut Vec<Action>) {
+        if self.dialog.is_some() {
+            return;
+        }
+        ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND, Key::O) {
+                actions.push(Action::OpenDialog);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::Q) {
+                actions.push(Action::Exit);
+            }
+            if i.consume_key(Modifiers::NONE, Key::F5) && self.repo.is_some() {
+                actions.push(Action::Refresh);
+            }
+        });
+    }
+
+    /// Select the checked-out commit once it is known, like GE does on load.
+    fn select_head_initially(&mut self, ctx: &Context) {
+        let Some(r) = &mut self.repo else { return };
+        if r.selected.is_some() {
+            return;
+        }
+        let Some(head) = r.refs.as_ref().and_then(|s| s.head.id) else {
+            return;
+        };
+        if r.index_of(&head).is_some() {
+            let wake_ctx = ctx.clone();
+            r.select(head, None, move || wake_ctx.request_repaint());
+        }
     }
 
     /// Draw the whole application into `ui`.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(PLACEHOLDER_LABEL);
+        let ctx = ui.ctx().clone();
+        self.install_style(&ctx);
+        if let Some((path, report)) = self.pending_open.take() {
+            self.open_repo(&ctx, &path, report);
+        }
+        if let Some(r) = &mut self.repo {
+            r.pump();
+        }
+        self.select_head_initially(&ctx);
+        let title = self.compute_title();
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        ctx.input(|i| {
+            let vp = i.viewport();
+            if let Some(inner) = vp.inner_rect {
+                self.geometry = Some(WindowGeometry {
+                    size: [inner.width(), inner.height()],
+                    pos: vp.outer_rect.map(|o| [o.min.x, o.min.y]),
+                });
+            }
+        });
+
+        let mut actions = Vec::new();
+        self.shortcuts(&ctx, &mut actions);
+
+        Panel::top("menu_bar")
+            .exact_size(metrics::MENU_BAR_HEIGHT)
+            .show(ui, |ui| ui_chrome::menu_bar(ui, self, &mut actions));
+        Panel::top("toolbar")
+            .exact_size(metrics::TOOLBAR_HEIGHT)
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(ui, |ui| ui_chrome::toolbar(ui, self, &mut actions));
+        Panel::bottom("status_bar")
+            .exact_size(ui_chrome::STATUS_BAR_HEIGHT)
+            .show(ui, |ui| ui_chrome::status_bar(ui, self));
+        egui::CentralPanel::default()
+            .frame(widgets::content_frame())
+            .show(ui, |ui| ui_chrome::content(ui, self, &mut actions));
+
+        self.show_dialog(&ctx, &mut actions);
+        self.apply(&ctx, actions);
+    }
+
+    fn show_dialog(&mut self, ctx: &Context, actions: &mut Vec<Action>) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        let close = match dialog {
+            Dialog::Open(d) => match d.show(ctx) {
+                OpenOutcome::Pending => false,
+                OpenOutcome::Cancelled => true,
+                OpenOutcome::Chosen(info) => {
+                    actions.push(Action::OpenPath(info.work_tree));
+                    true
+                }
+            },
+            Dialog::About => dialogs::about(ctx),
+            Dialog::Message { title, text, icon } => dialogs::message(ctx, title, text, *icon),
+        };
+        if close {
+            self.dialog = None;
+        }
+    }
+
+    /// Persist the window geometry (called when the app exits).
+    pub fn save_geometry(&self) {
+        if let (Some(dir), Some(g)) = (&self.options.config_dir, &self.geometry) {
+            g.save(dir);
+        }
+    }
+
+    /// Whether the history is still loading.
+    pub fn is_loading(&self) -> bool {
+        self.repo
+            .as_ref()
+            .is_some_and(|r| r.state == LoadState::Loading)
     }
 }
 
@@ -28,20 +379,37 @@ impl eframe::App for GitExtApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         GitExtApp::ui(self, ui);
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_geometry();
+    }
 }
 
 /// Open the native window and run until it is closed.
-pub fn run() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(APP_TITLE)
-            .with_app_id(APP_TITLE)
-            .with_inner_size([1100.0, 720.0]),
+pub fn run(options: AppOptions) -> eframe::Result {
+    let (w, h) = metrics::BROWSE_WINDOW_SIZE;
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(APP_TITLE)
+        .with_app_id(APP_TITLE)
+        .with_inner_size([w, h])
+        .with_min_inner_size([480.0, 320.0]);
+    if let Some(g) = options.config_dir.as_ref().and_then(WindowGeometry::load) {
+        viewport = viewport.with_inner_size(g.size);
+        if let Some(pos) = g.pos {
+            viewport = viewport.with_position(pos);
+        }
+    }
+    let native = eframe::NativeOptions {
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         APP_TITLE,
-        options,
-        Box::new(|_cc| Ok(Box::new(GitExtApp::new()))),
+        native,
+        Box::new(move |cc| {
+            let mut app = GitExtApp::with_options(options);
+            app.install_style(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
     )
 }

@@ -1,0 +1,194 @@
+//! Persistent user settings: the recent repositories list and the window geometry.
+//!
+//! Files live in `$XDG_CONFIG_HOME/gitextrust/` (default `~/.config/gitextrust/`). The directory
+//! is injectable ([`ConfigDir::new`]) so tests never touch the real home.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// How many recent repositories are remembered.
+pub const MAX_RECENT: usize = 20;
+
+/// A directory that holds the settings files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigDir(PathBuf);
+
+impl ConfigDir {
+    /// Use `dir` as the settings directory (created on first save).
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self(dir.into())
+    }
+
+    /// `$XDG_CONFIG_HOME/gitextrust`, or `~/.config/gitextrust`. `None` if neither variable is set.
+    pub fn from_env() -> Option<Self> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(Self(base.join("gitextrust")))
+    }
+
+    /// The directory path.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) -> std::io::Result<()> {
+        fs::create_dir_all(&self.0)?;
+        fs::write(self.file(name), text)
+    }
+}
+
+/// The most recently used repositories, newest first (`recent.txt`, one path per line).
+#[derive(Clone, Debug, Default)]
+pub struct RecentRepos {
+    dir: Option<ConfigDir>,
+    paths: Vec<PathBuf>,
+}
+
+impl RecentRepos {
+    const FILE: &'static str = "recent.txt";
+
+    /// Load the list from `dir` (missing file means empty). With `None` the list is memory only.
+    pub fn load(dir: Option<ConfigDir>) -> Self {
+        let paths = dir
+            .as_ref()
+            .and_then(|d| fs::read_to_string(d.file(Self::FILE)).ok())
+            .map(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(PathBuf::from)
+                    .take(MAX_RECENT)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { dir, paths }
+    }
+
+    /// The paths, newest first.
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    /// Move (or add) `path` to the front and save.
+    pub fn push(&mut self, path: &Path) {
+        self.paths.retain(|p| p != path);
+        self.paths.insert(0, path.to_owned());
+        self.paths.truncate(MAX_RECENT);
+        self.save();
+    }
+
+    /// Forget every entry and save.
+    pub fn clear(&mut self) {
+        self.paths.clear();
+        self.save();
+    }
+
+    fn save(&self) {
+        if let Some(dir) = &self.dir {
+            let mut text = String::new();
+            for p in &self.paths {
+                // A path with a line break cannot be stored one per line.
+                let s = p.to_string_lossy();
+                if !s.contains('\n') {
+                    text.push_str(&s);
+                    text.push('\n');
+                }
+            }
+            // Failing to save the history must never disturb the user.
+            let _ = dir.write(Self::FILE, &text);
+        }
+    }
+}
+
+/// Window size and position, remembered between runs (`window.txt`: `w h [x y]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowGeometry {
+    /// Inner size in points.
+    pub size: [f32; 2],
+    /// Outer position in points, if known.
+    pub pos: Option<[f32; 2]>,
+}
+
+impl WindowGeometry {
+    const FILE: &'static str = "window.txt";
+
+    /// Read the saved geometry; `None` if absent or invalid.
+    pub fn load(dir: &ConfigDir) -> Option<Self> {
+        let text = fs::read_to_string(dir.file(Self::FILE)).ok()?;
+        let nums: Vec<f32> = text
+            .split_whitespace()
+            .filter_map(|t| t.parse().ok())
+            .collect();
+        if nums.len() < 2 || nums.iter().any(|n| !n.is_finite()) {
+            return None;
+        }
+        let size = [nums[0].clamp(300.0, 8000.0), nums[1].clamp(200.0, 8000.0)];
+        let pos = (nums.len() >= 4).then(|| [nums[2], nums[3]]);
+        Some(Self { size, pos })
+    }
+
+    /// Save the geometry (errors are ignored).
+    pub fn save(&self, dir: &ConfigDir) {
+        let mut text = format!("{} {}", self.size[0].round(), self.size[1].round());
+        if let Some([x, y]) = self.pos {
+            text.push_str(&format!(" {} {}", x.round(), y.round()));
+        }
+        text.push('\n');
+        let _ = dir.write(Self::FILE, &text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("gitextrust-cfg-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn recent_list_is_mru_unique_capped_and_persisted() {
+        let dir = temp("recent");
+        let cfg = ConfigDir::new(&dir);
+        let mut recent = RecentRepos::load(Some(cfg.clone()));
+        assert!(recent.paths().is_empty());
+        for i in 0..25 {
+            recent.push(Path::new(&format!("/repo/{i}")));
+        }
+        recent.push(Path::new("/repo/20"));
+        assert_eq!(recent.paths().len(), MAX_RECENT);
+        assert_eq!(recent.paths()[0], Path::new("/repo/20"));
+        assert_eq!(recent.paths()[1], Path::new("/repo/24"));
+        let reloaded = RecentRepos::load(Some(cfg.clone()));
+        assert_eq!(reloaded.paths(), recent.paths());
+        let text = fs::read_to_string(dir.join("recent.txt")).unwrap();
+        assert!(text.starts_with("/repo/20\n/repo/24\n"));
+        let mut reloaded = reloaded;
+        reloaded.clear();
+        assert!(RecentRepos::load(Some(cfg)).paths().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn window_geometry_round_trips() {
+        let dir = temp("window");
+        let cfg = ConfigDir::new(&dir);
+        assert_eq!(WindowGeometry::load(&cfg), None);
+        let g = WindowGeometry {
+            size: [1000.0, 700.0],
+            pos: Some([10.0, 20.0]),
+        };
+        g.save(&cfg);
+        assert_eq!(WindowGeometry::load(&cfg), Some(g));
+        let _ = fs::remove_dir_all(dir);
+    }
+}
