@@ -200,7 +200,7 @@ fn selecting_a_row_shows_the_commit_in_the_commit_tab() {
     h.get_by_label_contains(&head.to_hex());
 
     // Click the row of "Add readme": the Commit tab shows its message and hash.
-    row(&h, "Add readme").click_accesskit();
+    row(&h, "Add readme").click();
     wait_until(&mut h, "the full message", |a| {
         a.repo()
             .and_then(|r| r.detail.full(&r.selected.unwrap()))
@@ -347,7 +347,7 @@ fn recent_repositories_persist_through_the_config_dir() {
 #[test]
 fn refresh_reloads_and_keeps_the_selection() {
     let (mut h, dir) = open_fixture("refresh");
-    row(&h, "Add license").click_accesskit();
+    row(&h, "Add license").click();
     h.step();
     let selected = h.state().repo().unwrap().selected.unwrap();
     // F5 reloads the log.
@@ -417,15 +417,15 @@ fn left_panel_tree_follows_the_grid_selection_only_for_ref_tips() {
     h.run();
     // Loading selects HEAD, which is the tip of main.
     assert!(tree_item_selected(&h, "refs/heads/main"));
-    row(&h, "Feature work two").click_accesskit();
+    row(&h, "Feature work two").click();
     h.run();
     assert!(tree_item_selected(&h, "refs/heads/feature"));
     assert!(!tree_item_selected(&h, "refs/heads/main"));
-    row(&h, "Add readme").click_accesskit();
+    row(&h, "Add readme").click();
     h.run();
     assert!(tree_item_selected(&h, "refs/tags/v0.1"));
     // A commit that is no ref tip leaves the tree selection where it was.
-    row(&h, "Initial commit").click_accesskit();
+    row(&h, "Initial commit").click();
     h.run();
     assert!(tree_item_selected(&h, "refs/tags/v0.1"));
     let _ = std::fs::remove_dir_all(dir);

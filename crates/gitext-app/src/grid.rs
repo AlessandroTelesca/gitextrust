@@ -50,6 +50,8 @@ pub struct GridState {
     pub want_focus: bool,
     /// Right edge and top of the last painted row, for the column dividers.
     last_row_right: f32,
+    /// The column divider being dragged (`author`, `date` or `id`), if a press began in its band.
+    divider_drag: Option<&'static str>,
     /// Whether the grid had keyboard focus in the last frame.
     pub focused: bool,
 }
@@ -65,6 +67,7 @@ impl Default for GridState {
             reveal: None,
             want_focus: true,
             last_row_right: 0.0,
+            divider_drag: None,
             focused: false,
         }
     }
@@ -572,31 +575,51 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
         );
     }
 
-    // Column dividers: drag the left edge of author, date or id.
+    // Column dividers: drag the left edge of author, date or id. These are not widgets, so they
+    // never swallow a click on a row: a drag only starts when the press lands within a few pixels
+    // of the boundary, and a plain click anywhere on a row selects it.
     let right = st.last_row_right;
     if right > 0.0 {
-        let strip_top = output.inner_rect.top();
-        let strip_bottom = output.inner_rect.bottom();
+        let strip = output.inner_rect;
         let edges = [
             ("author", right - st.id_w - st.date_w - st.author_w),
             ("date", right - st.id_w - st.date_w),
             ("id", right - st.id_w),
         ];
-        for (name, x) in edges {
-            let r = Rect::from_min_max(pos2(x - 3.0, strip_top), pos2(x + 3.0, strip_bottom));
-            let resp = ui.interact(r, grid_id.with(("divider", name)), Sense::drag());
-            if resp.hovered() || resp.dragged() {
-                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-            }
-            if resp.dragged() {
-                let dx = resp.drag_delta().x;
-                let w = match name {
-                    "author" => &mut st.author_w,
-                    "date" => &mut st.date_w,
-                    _ => &mut st.id_w,
-                };
-                *w = (*w - dx).max(MIN_COLUMN_WIDTH);
-            }
+        let (pos, pressed, down, delta) = ui.input(|i| {
+            (
+                i.pointer.interact_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.delta().x,
+            )
+        });
+        let band = |name: &str| {
+            let x = edges.iter().find(|(n, _)| *n == name).map_or(0.0, |e| e.1);
+            Rect::from_min_max(pos2(x - 3.0, strip.top()), pos2(x + 3.0, strip.bottom()))
+        };
+        if !down {
+            st.divider_drag = None;
+        } else if pressed
+            && let Some(p) = pos
+            && ui.rect_contains_pointer(strip)
+        {
+            st.divider_drag = edges.iter().map(|e| e.0).find(|n| band(n).contains(p));
+        }
+        let hot = st.divider_drag.or_else(|| {
+            let p = pos.filter(|_| ui.rect_contains_pointer(strip))?;
+            edges.iter().map(|e| e.0).find(|n| band(n).contains(p))
+        });
+        if hot.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if let Some(name) = st.divider_drag {
+            let w = match name {
+                "author" => &mut st.author_w,
+                "date" => &mut st.date_w,
+                _ => &mut st.id_w,
+            };
+            *w = (*w - delta).max(MIN_COLUMN_WIDTH);
         }
     }
     selection_changed

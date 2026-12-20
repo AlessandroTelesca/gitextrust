@@ -428,28 +428,28 @@ impl OpenDialog {
             .fill(palette().panel_bg)
             .stroke(Stroke::new(1.0, palette().control_border))
             .show(ui, |ui| {
-                ScrollArea::vertical()
+                let area = ScrollArea::vertical()
                     .id_salt("open_dialog_list")
                     .max_height(240.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        if let Some(parent) = dir.parent()
-                            && folder_row(ui, "..", Icon::FolderOpen, false).clicked()
-                        {
-                            go_to = Some(slash(parent));
+                    .auto_shrink([false, false]);
+                gitext_ui::widgets::scroll_area(ui, area, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if let Some(parent) = dir.parent()
+                        && folder_row(ui, "..", Icon::FolderOpen, false).clicked()
+                    {
+                        go_to = Some(slash(parent));
+                    }
+                    for e in &entries {
+                        let icon = if e.is_repo {
+                            Icon::OpenRepo
+                        } else {
+                            Icon::FolderClosed
+                        };
+                        if folder_row(ui, &e.name, icon, e.is_repo).clicked() {
+                            go_to = Some(slash(&dir.join(&e.name)));
                         }
-                        for e in &entries {
-                            let icon = if e.is_repo {
-                                Icon::OpenRepo
-                            } else {
-                                Icon::FolderClosed
-                            };
-                            if folder_row(ui, &e.name, icon, e.is_repo).clicked() {
-                                go_to = Some(slash(&dir.join(&e.name)));
-                            }
-                        }
-                    });
+                    }
+                });
             });
         if let Some(t) = go_to {
             self.text = t;

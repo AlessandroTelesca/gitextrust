@@ -161,71 +161,71 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
     let children = view.children_of(&rev.id);
     let value_x = caption_width(ui);
 
-    egui::ScrollArea::vertical()
+    let area = egui::ScrollArea::vertical()
         .id_salt("commit_info_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            Frame::NONE.inner_margin(HEADER_MARGIN).show(ui, |ui| {
-                header_row(ui, value_x, "Author:", |ui| {
-                    text_value(ui, person(&rev.author, &rev.author_email));
-                });
-                header_row(
-                    ui,
-                    value_x,
-                    if same_date { "Date:" } else { "Author date:" },
-                    |ui| text_value(ui, fmt::relative_and_full(now, rev.author_time)),
-                );
-                if !same_author {
-                    header_row(ui, value_x, "Committer:", |ui| {
-                        text_value(ui, person(&rev.committer, &rev.committer_email));
-                    });
-                }
-                if !same_date {
-                    header_row(ui, value_x, "Commit date:", |ui| {
-                        text_value(ui, fmt::relative_and_full(now, rev.commit_time));
-                    });
-                }
-                header_row(ui, value_x, "Commit hash:", |ui| {
-                    text_value(ui, rev.id.to_hex());
-                });
-                if !children.is_empty() {
-                    let caption = if children.len() == 1 {
-                        "Child:"
-                    } else {
-                        "Children:"
-                    };
-                    header_row(ui, value_x, caption, |ui| {
-                        id_links(ui, &children, &mut goto);
-                    });
-                }
-                if !rev.parents.is_empty() {
-                    let caption = if rev.parents.len() == 1 {
-                        "Parent:"
-                    } else {
-                        "Parents:"
-                    };
-                    header_row(ui, value_x, caption, |ui| {
-                        id_links(ui, &rev.parents, &mut goto);
-                    });
-                }
+        .auto_shrink([false, false]);
+    gitext_ui::widgets::scroll_area(ui, area, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        Frame::NONE.inner_margin(HEADER_MARGIN).show(ui, |ui| {
+            header_row(ui, value_x, "Author:", |ui| {
+                text_value(ui, person(&rev.author, &rev.author_email));
             });
-            let inner_width = (ui.available_width() - 2.0 * f32::from(MESSAGE_PADDING)).max(0.0);
-            Frame::NONE
-                .fill(MESSAGE_BG)
-                .inner_margin(Margin::same(MESSAGE_PADDING))
-                .show(ui, |ui| {
-                    ui.set_width(inner_width);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(message)
-                                .size(metrics::UI_FONT_SIZE)
-                                .color(palette().text),
-                        )
-                        .wrap(),
-                    );
+            header_row(
+                ui,
+                value_x,
+                if same_date { "Date:" } else { "Author date:" },
+                |ui| text_value(ui, fmt::relative_and_full(now, rev.author_time)),
+            );
+            if !same_author {
+                header_row(ui, value_x, "Committer:", |ui| {
+                    text_value(ui, person(&rev.committer, &rev.committer_email));
                 });
+            }
+            if !same_date {
+                header_row(ui, value_x, "Commit date:", |ui| {
+                    text_value(ui, fmt::relative_and_full(now, rev.commit_time));
+                });
+            }
+            header_row(ui, value_x, "Commit hash:", |ui| {
+                text_value(ui, rev.id.to_hex());
+            });
+            if !children.is_empty() {
+                let caption = if children.len() == 1 {
+                    "Child:"
+                } else {
+                    "Children:"
+                };
+                header_row(ui, value_x, caption, |ui| {
+                    id_links(ui, &children, &mut goto);
+                });
+            }
+            if !rev.parents.is_empty() {
+                let caption = if rev.parents.len() == 1 {
+                    "Parent:"
+                } else {
+                    "Parents:"
+                };
+                header_row(ui, value_x, caption, |ui| {
+                    id_links(ui, &rev.parents, &mut goto);
+                });
+            }
         });
+        let inner_width = (ui.available_width() - 2.0 * f32::from(MESSAGE_PADDING)).max(0.0);
+        Frame::NONE
+            .fill(MESSAGE_BG)
+            .inner_margin(Margin::same(MESSAGE_PADDING))
+            .show(ui, |ui| {
+                ui.set_width(inner_width);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(message)
+                            .size(metrics::UI_FONT_SIZE)
+                            .color(palette().text),
+                    )
+                    .wrap(),
+                );
+            });
+    });
     goto
 }
 
