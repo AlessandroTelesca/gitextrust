@@ -1,117 +1,895 @@
-//! The left panel: a read-only tree of the repository's branches, remotes and tags
-//! (GE's `RepoObjectsTree`, reduced to what phase A can show).
+//! The left panel: GE's `RepoObjectsTree` (`LeftPanel/RepoObjectsTree.axaml`), reduced to what
+//! phase A can show. A 25 px tool strip, a 26 px search row and the tree of branches, remotes and
+//! tags, every row painted by one routine (indent, chevron, icon, label, label-only selection).
+//!
+//! Colours and sizes are quoted from `Styles/GitExtensionsVisualParity.axaml`
+//! (`TreeView.gitextensions-native-tree` / `gitextensions-explorer-tree`) and the axaml above.
 
-use egui::{Align2, FontFamily, FontId, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+
+use egui::{
+    Color32, EventFilter, FontFamily, FontId, Frame, Id, Key, Margin, Modifiers, Pos2, Rect, Role,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2,
+    vec2,
+};
 use gitext_git::{GitRef, ObjectId};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, fonts, icons};
 
 use crate::repo::{RefNode, RepoView};
 
-const ROW_HEIGHT: f32 = 20.0;
+/// `RowDefinitions="25,26,*"`: the tool strip row.
+const STRIP_HEIGHT: f32 = 25.0;
+/// The search row (textbox 23 high, search button 26x26).
+const SEARCH_ROW_HEIGHT: f32 = 26.0;
+const SEARCH_BOX_HEIGHT: f32 = 23.0;
+const SEARCH_BUTTON_SIZE: f32 = 26.0;
+/// `gitextensions-tree-toolbar` buttons: "16px images in 23x22 item allocations".
+const STRIP_BUTTON: Vec2 = vec2(23.0, 22.0);
 
-struct Ctx<'a> {
-    selected: Option<ObjectId>,
-    clicked: &'a mut Option<ObjectId>,
+/// Row height. `TreeViewItem.gitextensions-native-tree` has `MinHeight 18`; the selection border
+/// (1 px) around the 16 px icon is exactly 18.
+const ROW_HEIGHT: f32 = 18.0;
+/// `GitExtensionsTreeViewItemIndent` (WinForms `TreeView.Indent` at 96 DPI).
+const INDENT: f32 = 19.0;
+/// `PART_ExpandCollapseChevronContainer`: `Width="12"`, margin `GitExtensionsTreeViewChevronMargin` = `4,0`.
+const CHEVRON_WIDTH: f32 = 12.0;
+const CHEVRON_MARGIN: f32 = 4.0;
+/// `RepoObjectsTree.CreateHeader`: icon and text `Spacing = 3`.
+const ICON_TEXT_GAP: f32 = 3.0;
+/// `PART_NativeSelectionBorder` (explorer tree): `Padding="1,0"`, `BorderThickness="1"`.
+const SELECTION_INSET: f32 = 2.0;
+const ICON_SIZE: f32 = metrics::ICON_SIZE;
+
+/// Fluent chevron colour (approximation of the Fluent tree chevron foreground).
+const CHEVRON_COLOR: Color32 = Color32::from_rgb(0x6B, 0x6B, 0x6B);
+/// `GitExtensionsNativeTreeSelectionBackgroundBrush` / `...BorderBrush` (light), tree focused.
+const SELECTION_BG: Color32 = Color32::from_rgb(0xCC, 0xE8, 0xFF);
+const SELECTION_BORDER: Color32 = Color32::from_rgb(0x00, 0x78, 0xD4);
+/// `GitExtensionsNativeTreeInactiveSelectionBackgroundBrush` / `...BorderBrush`, tree not focused.
+const INACTIVE_SELECTION_BG: Color32 = Color32::from_rgb(0xD9, 0xD9, 0xD9);
+const INACTIVE_SELECTION_BORDER: Color32 = Color32::from_rgb(0x94, 0x94, 0x94);
+/// `treeMain` has `gitextensions-hide-tree-selection`: without keyboard focus the selection border
+/// and fill are transparent (the inactive colours above are only used when this is `false`).
+const HIDE_INACTIVE_SELECTION: bool = true;
+/// `GitExtensionsNativeTreeSearchBackgroundBrush`: background of search matches.
+const SEARCH_MATCH_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xE1);
+/// `SearchBoxBorderDefaultColor` (`Color.LightGray`), `...HoveredColor` (`SystemColors.Highlight`),
+/// `...FocusedColor` (`SystemColors.HotTrack`).
+const SEARCH_BORDER: Color32 = Color32::from_rgb(0xD3, 0xD3, 0xD3);
+const SEARCH_BORDER_HOVER: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
+const SEARCH_BORDER_FOCUS: Color32 = Color32::from_rgb(0x00, 0x66, 0xCC);
+
+/// The three sections phase A has.
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Branches,
+    Remotes,
+    Tags,
 }
 
-fn leaf(ui: &mut Ui, node: &RefNode, r: &GitRef, icon: Icon, c: &mut Ctx) {
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-    let full = r.full_name.clone();
-    resp.widget_info(|| WidgetInfo::labeled(Role::TreeItem, true, full.clone()));
-    let p = palette();
-    let selected = c.selected == Some(r.target);
-    if selected {
-        ui.painter()
-            .rect_filled(rect, 0.0, p.grid_row_selected_inactive);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 0.0, p.toolbar_hover_bg);
+impl Section {
+    const ALL: [Section; 3] = [Section::Branches, Section::Remotes, Section::Tags];
+
+    /// Row key of the section header (also the prefix of the keys below it).
+    fn key(self) -> &'static str {
+        match self {
+            Section::Branches => "b",
+            Section::Remotes => "r",
+            Section::Tags => "t",
+        }
     }
-    let icon_rect = Rect::from_min_size(
-        pos2(rect.left() + 2.0, rect.center().y - 8.0),
-        vec2(16.0, 16.0),
-    );
-    icons::image(ui.ctx(), icon).paint_at(ui, icon_rect);
-    let family = if r.is_checked_out {
-        fonts::bold_family()
-    } else {
-        FontFamily::Proportional
-    };
-    ui.painter().text(
-        pos2(icon_rect.right() + 4.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        &node.name,
-        FontId::new(metrics::UI_FONT_SIZE, family),
-        p.text,
-    );
-    if resp.on_hover_text(&r.full_name).clicked() {
-        *c.clicked = Some(r.target);
+
+    fn title(self) -> &'static str {
+        match self {
+            Section::Branches => "Branches",
+            Section::Remotes => "Remotes",
+            Section::Tags => "Tags",
+        }
+    }
+
+    /// `Images.BranchLocalRoot` / `BranchRemoteRoot` / `TagHorizontal` (nearest existing icons).
+    fn icon(self) -> Icon {
+        match self {
+            Section::Branches => Icon::BranchLocal,
+            Section::Remotes => Icon::Remote,
+            Section::Tags => Icon::Tag,
+        }
+    }
+
+    /// `Images.BranchLocal` / `BranchRemote` / `TagHorizontal`.
+    fn leaf_icon(self) -> Icon {
+        match self {
+            Section::Branches => Icon::BranchLocal,
+            Section::Remotes => Icon::BranchRemote,
+            Section::Tags => Icon::Tag,
+        }
+    }
+
+    fn node(self, view: &RepoView) -> &RefNode {
+        match self {
+            Section::Branches => &view.ref_tree.branches,
+            Section::Remotes => &view.ref_tree.remotes,
+            Section::Tags => &view.ref_tree.tags,
+        }
+    }
+
+    /// Index of the section's toggle in the tool strip.
+    fn toggle(self) -> usize {
+        match self {
+            Section::Branches => 0,
+            Section::Remotes => 1,
+            Section::Tags => 3,
+        }
     }
 }
 
-fn nodes(ui: &mut Ui, list: &[RefNode], icon: Icon, c: &mut Ctx) {
-    for node in list {
-        match &node.leaf {
-            Some(r) => leaf(ui, node, r, icon, c),
+/// The toggles of the tool strip, in GE's order after "Collapse all". The flag says whether the
+/// section exists in phase A (the others are inert).
+const TOGGLES: [(&str, Icon, bool); 6] = [
+    ("Branches", Icon::BranchLocal, true),
+    ("Remotes", Icon::Remote, true),
+    ("Worktrees", Icon::Worktree, false),
+    ("Tags", Icon::Tag, true),
+    ("Submodules", Icon::Submodules, false),
+    ("Stashes", Icon::Stash, false),
+];
+
+/// UI state of the tree, kept in egui's temporary memory between frames.
+#[derive(Clone, Default)]
+struct TreeState {
+    /// Work tree of the repository the state belongs to; reset when it changes.
+    repo: PathBuf,
+    /// Toggle buttons that are switched off (indexed like [`TOGGLES`]).
+    hidden: [bool; 6],
+    /// Row keys of collapsed folders and sections (everything is expanded by default).
+    collapsed: HashSet<String>,
+    /// Row key of the selected node. Kept when the grid selects a commit that is no ref tip.
+    selected: Option<String>,
+    /// Commit of the selected node, if it is a leaf.
+    selected_target: Option<ObjectId>,
+    /// Grid selection the tree was last synced to.
+    synced: Option<ObjectId>,
+    /// Row to bring into view on the next paint.
+    scroll_to: Option<String>,
+    /// Give the tree keyboard focus on the next frame.
+    focus_tree: bool,
+    search: String,
+    /// The text changed since the matches were computed.
+    search_changed: bool,
+    /// Matches of the last search, in breadth-first order; rotated on every "next".
+    matches: Vec<String>,
+    /// The keys of `matches`, painted with the search background.
+    marked: HashSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Section,
+    Folder,
+    Leaf,
+}
+
+/// One visible row of the flattened tree.
+struct Row<'a> {
+    key: String,
+    depth: usize,
+    kind: Kind,
+    name: &'a str,
+    icon: Icon,
+    expanded: bool,
+    has_children: bool,
+    leaf: Option<&'a GitRef>,
+}
+
+fn push_children<'a>(
+    st: &TreeState,
+    parent: &'a RefNode,
+    prefix: &str,
+    depth: usize,
+    section: Section,
+    out: &mut Vec<Row<'a>>,
+) {
+    for child in &parent.children {
+        let key = format!("{prefix}/{}", child.name);
+        match &child.leaf {
+            Some(r) => out.push(Row {
+                key,
+                depth,
+                kind: Kind::Leaf,
+                name: &child.name,
+                icon: section.leaf_icon(),
+                expanded: false,
+                has_children: false,
+                leaf: Some(r),
+            }),
             None => {
-                let id = ui.make_persistent_id(("ref_folder", &node.name, node.leaf_count()));
-                egui::collapsing_header::CollapsingState::load_with_default_open(
-                    ui.ctx(),
-                    id,
-                    true,
-                )
-                .show_header(ui, |ui| {
-                    ui.add(icons::image(ui.ctx(), Icon::FolderClosed));
-                    ui.label(&node.name);
-                })
-                .body(|ui| nodes(ui, &node.children, icon, c));
+                let expanded = !st.collapsed.contains(&key);
+                // GE: `Images.BranchFolder` for path nodes, `Images.Remote` for a remote.
+                let icon = if section == Section::Remotes && depth == 1 {
+                    Icon::Remote
+                } else {
+                    Icon::FolderClosed
+                };
+                out.push(Row {
+                    key: key.clone(),
+                    depth,
+                    kind: Kind::Folder,
+                    name: &child.name,
+                    icon,
+                    expanded,
+                    has_children: !child.children.is_empty(),
+                    leaf: None,
+                });
+                if expanded {
+                    push_children(st, child, &key, depth + 1, section, out);
+                }
             }
         }
     }
 }
 
-fn section(ui: &mut Ui, title: &str, icon: Icon, root: &RefNode, leaf_icon: Icon, c: &mut Ctx) {
-    let id = ui.make_persistent_id(("ref_section", title));
-    egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
-        .show_header(ui, |ui| {
-            ui.add(icons::image(ui.ctx(), icon));
-            ui.label(format!("{title} ({})", root.leaf_count()));
-        })
-        .body(|ui| nodes(ui, &root.children, leaf_icon, c));
+/// The rows that are visible (sections that are switched on, expanded nodes only).
+fn flatten<'a>(st: &TreeState, view: &'a RepoView) -> Vec<Row<'a>> {
+    let mut out = Vec::new();
+    for section in Section::ALL {
+        if st.hidden[section.toggle()] {
+            continue;
+        }
+        let node = section.node(view);
+        let key = section.key();
+        let expanded = !st.collapsed.contains(key);
+        out.push(Row {
+            key: key.to_owned(),
+            depth: 0,
+            kind: Kind::Section,
+            name: section.title(),
+            icon: section.icon(),
+            expanded,
+            has_children: !node.children.is_empty(),
+            leaf: None,
+        });
+        if expanded {
+            push_children(st, node, key, 1, section, &mut out);
+        }
+    }
+    out
 }
 
-/// Draw the tree. Returns the commit of a branch or tag the user clicked.
-pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
-    let mut clicked = None;
-    egui::ScrollArea::both()
+/// Every folder and section key (for "Collapse all").
+fn all_folder_keys(view: &RepoView) -> Vec<String> {
+    fn walk(node: &RefNode, prefix: &str, out: &mut Vec<String>) {
+        for child in &node.children {
+            if child.leaf.is_none() {
+                let key = format!("{prefix}/{}", child.name);
+                out.push(key.clone());
+                walk(child, &key, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for section in Section::ALL {
+        out.push(section.key().to_owned());
+        walk(section.node(view), section.key(), &mut out);
+    }
+    out
+}
+
+/// Row key of the leaf pointing at `id`, preferring the checked-out branch, then the first in
+/// tree order. Only sections that are switched on count.
+fn key_of_tip(st: &TreeState, view: &RepoView, id: ObjectId) -> Option<String> {
+    fn walk(node: &RefNode, prefix: &str, id: ObjectId, checked_out: bool) -> Option<String> {
+        for child in &node.children {
+            let key = format!("{prefix}/{}", child.name);
+            match &child.leaf {
+                Some(r) => {
+                    if r.target == id && (!checked_out || r.is_checked_out) {
+                        return Some(key);
+                    }
+                }
+                None => {
+                    if let Some(k) = walk(child, &key, id, checked_out) {
+                        return Some(k);
+                    }
+                }
+            }
+        }
+        None
+    }
+    for checked_out in [true, false] {
+        for section in Section::ALL {
+            if st.hidden[section.toggle()] {
+                continue;
+            }
+            if let Some(k) = walk(section.node(view), section.key(), id, checked_out) {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+/// Remove the collapsed flag of every ancestor of `key` ("b/feature/x" -> "b", "b/feature").
+fn expand_ancestors(st: &mut TreeState, key: &str) {
+    for (i, _) in key.match_indices('/') {
+        st.collapsed.remove(&key[..i]);
+    }
+}
+
+/// The commit of the leaf with row key `key`, if the key names a leaf.
+fn leaf_target(view: &RepoView, key: &str) -> Option<ObjectId> {
+    let mut parts = key.split('/');
+    let first = parts.next()?;
+    let section = Section::ALL.into_iter().find(|s| s.key() == first)?;
+    let mut node = section.node(view);
+    for part in parts {
+        node = node.children.iter().find(|c| c.name == part)?;
+    }
+    node.leaf.as_ref().map(|r| r.target)
+}
+
+/// Breadth-first search for `needle` (case-insensitive) in the text GE searches: the header text
+/// of folders and sections, the full path (`short_name`) of leaves.
+fn search_matches(st: &TreeState, view: &RepoView, needle: &str) -> Vec<String> {
+    let needle = needle.to_lowercase();
+    let mut queue: VecDeque<(String, &RefNode)> = VecDeque::new();
+    let mut out = Vec::new();
+    for section in Section::ALL {
+        if st.hidden[section.toggle()] {
+            continue;
+        }
+        if section.title().to_lowercase().contains(&needle) {
+            out.push(section.key().to_owned());
+        }
+        queue.push_back((section.key().to_owned(), section.node(view)));
+    }
+    while let Some((prefix, node)) = queue.pop_front() {
+        for child in &node.children {
+            let key = format!("{prefix}/{}", child.name);
+            let text = child
+                .leaf
+                .as_ref()
+                .map_or(child.name.as_str(), |r| r.short_name());
+            if text.to_lowercase().contains(&needle) {
+                out.push(key.clone());
+            }
+            queue.push_back((key, child));
+        }
+    }
+    out
+}
+
+/// GE's `CollapseAll.png` (two stacked frames, the front one with a minus). `gitext-ui` has no
+/// such icon, so it is painted.
+fn paint_collapse_all(ui: &Ui, rect: Rect) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x42));
+    let back = Rect::from_min_size(pos2(c.x - 3.5, c.y - 5.5).round(), vec2(8.0, 8.0));
+    let front = Rect::from_min_size(pos2(c.x - 5.5, c.y - 3.5).round(), vec2(8.0, 8.0));
+    let painter = ui.painter();
+    // The part of the back frame that the front one does not cover.
+    let top_left = back.left_top() + vec2(0.5, 0.5);
+    let top_right = back.right_top() + vec2(-0.5, 0.5);
+    let bottom_right = back.right_bottom() + vec2(-0.5, -0.5);
+    painter.line_segment([top_left, top_right], stroke);
+    painter.line_segment([top_right, bottom_right], stroke);
+    painter.rect_filled(front, 0.0, palette().control_bg);
+    painter.rect_stroke(front, 0.0, stroke, StrokeKind::Inside);
+    let y = front.center().y.floor() + 0.5;
+    painter.line_segment(
+        [pos2(front.left() + 2.0, y), pos2(front.right() - 2.0, y)],
+        stroke,
+    );
+}
+
+/// One 23x22 strip button at slot `index`. Not focusable: clicking it must not take the keyboard
+/// focus from the tree (WinForms `ToolStrip` buttons don't).
+fn strip_button(
+    ui: &mut Ui,
+    strip: Rect,
+    index: usize,
+    tooltip: &str,
+    checked: bool,
+    paint_icon: impl FnOnce(&Ui, Rect),
+) -> egui::Response {
+    let p = palette();
+    let rect = Rect::from_min_size(
+        pos2(
+            strip.left() + index as f32 * STRIP_BUTTON.x,
+            strip.top() + 1.0,
+        ),
+        STRIP_BUTTON,
+    );
+    let id = ui.scope_id().with(("repo_tree_strip", index));
+    let resp = ui.interact(rect, id, Sense::CLICK).on_hover_text(tooltip);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, tooltip));
+    let (bg, border) = if resp.is_pointer_button_down_on() {
+        (Some(p.toolbar_pressed_bg), Some(p.toolbar_hover_border))
+    } else if checked {
+        (Some(p.toolbar_checked_bg), Some(p.toolbar_hover_border))
+    } else if resp.hovered() {
+        (Some(p.toolbar_hover_bg), Some(p.toolbar_hover_border))
+    } else {
+        (None, None)
+    };
+    if let Some(bg) = bg {
+        ui.painter().rect_filled(rect, 0.0, bg);
+    }
+    if let Some(border) = border {
+        ui.painter()
+            .rect_stroke(rect, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+    let icon_rect = Rect::from_min_size(
+        pos2(
+            (rect.center().x - ICON_SIZE / 2.0).round(),
+            (rect.center().y - ICON_SIZE / 2.0).round(),
+        ),
+        vec2(ICON_SIZE, ICON_SIZE),
+    );
+    paint_icon(ui, icon_rect);
+    resp
+}
+
+/// Row 0: collapse all and the section toggles (`leftPanelToolStrip`, `#F0F0F0`).
+fn tool_strip(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id) {
+    let (strip, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), STRIP_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(strip, 0.0, palette().control_bg);
+    let tree_had_focus = ui.memory(|m| m.has_focus(tree_id));
+
+    let collapse = strip_button(ui, strip, 0, "Collapse all", false, paint_collapse_all);
+    let mut clicked = collapse.clicked();
+    if clicked {
+        st.collapsed.extend(all_folder_keys(view));
+    }
+    for (i, (label, icon, active)) in TOGGLES.iter().enumerate() {
+        let tooltip = if *active {
+            (*label).to_owned()
+        } else {
+            format!("{label} (not available yet)")
+        };
+        let resp = strip_button(ui, strip, i + 1, &tooltip, !st.hidden[i], |ui, r| {
+            icons::image(ui.ctx(), *icon).paint_at(ui, r);
+        });
+        if resp.clicked() {
+            clicked = true;
+            if *active {
+                st.hidden[i] = !st.hidden[i];
+            }
+        }
+    }
+    if clicked && tree_had_focus {
+        st.focus_tree = true;
+    }
+}
+
+/// GE's `DoSearch`: compute the matches if there are none, then select the next one. Returns the
+/// commit to go to when the match is a leaf.
+fn do_search(st: &mut TreeState, view: &RepoView) -> Option<ObjectId> {
+    if st.search_changed {
+        st.search_changed = false;
+        st.matches.clear();
+        st.marked.clear();
+    }
+    if st.search.trim().is_empty() {
+        return None;
+    }
+    if st.matches.is_empty() {
+        st.matches = search_matches(st, view, &st.search);
+        st.marked = st.matches.iter().cloned().collect();
+    }
+    if st.matches.is_empty() {
+        return None;
+    }
+    let next = st.matches.remove(0);
+    st.matches.push(next.clone());
+    expand_ancestors(st, &next);
+    let target = leaf_target(view, &next);
+    st.selected = Some(next.clone());
+    st.selected_target = target;
+    st.scroll_to = Some(next);
+    st.focus_tree = true;
+    target
+}
+
+/// Row 1: the search box and its button.
+fn search_row(ui: &mut Ui, st: &mut TreeState, view: &RepoView, go: &mut Option<ObjectId>) {
+    let p = palette();
+    let (row, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), SEARCH_ROW_HEIGHT),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(row, 0.0, p.control_bg);
+    let box_rect = Rect::from_min_size(
+        pos2(row.left(), row.top() + 1.0),
+        vec2(row.width() - SEARCH_BUTTON_SIZE, SEARCH_BOX_HEIGHT),
+    );
+    let button_rect = Rect::from_min_size(
+        pos2(row.right() - SEARCH_BUTTON_SIZE, row.top()),
+        vec2(SEARCH_BUTTON_SIZE, SEARCH_BUTTON_SIZE),
+    );
+
+    let edit_id = ui.scope_id().with("repo_tree_search");
+    ui.painter().rect_filled(box_rect, 0.0, p.window_bg);
+    let edit = TextEdit::singleline(&mut st.search)
+        .id(edit_id)
+        .frame(Frame::NONE)
+        .margin(Margin::symmetric(3, 0))
+        .min_size(box_rect.size());
+    // A child ui: `Ui::put` would move the cursor back up to the bottom of the box.
+    let mut box_ui = ui.new_child(UiBuilder::new().max_rect(box_rect));
+    let resp = box_ui
+        .add(edit)
+        .accessible_name("Search branches, remotes and tags");
+    if resp.changed() {
+        st.search_changed = true;
+    }
+    let border = if resp.has_focus() {
+        SEARCH_BORDER_FOCUS
+    } else if resp.hovered() {
+        SEARCH_BORDER_HOVER
+    } else {
+        SEARCH_BORDER
+    };
+    ui.painter()
+        .rect_stroke(box_rect, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+
+    let button = ui
+        .interact(button_rect, edit_id.with("button"), Sense::CLICK)
+        .on_hover_text("Search");
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Search"));
+    if button.hovered() || button.is_pointer_button_down_on() {
+        let bg = if button.is_pointer_button_down_on() {
+            p.toolbar_pressed_bg
+        } else {
+            p.toolbar_hover_bg
+        };
+        ui.painter().rect_filled(button_rect, 0.0, bg);
+        ui.painter().rect_stroke(
+            button_rect,
+            0.0,
+            Stroke::new(1.0, p.toolbar_hover_border),
+            StrokeKind::Inside,
+        );
+    }
+    // `Images.Preview` (nearest: the magnifier).
+    let icon_rect = Rect::from_center_size(button_rect.center(), vec2(ICON_SIZE, ICON_SIZE));
+    icons::image(ui.ctx(), Icon::Search).paint_at(ui, icon_rect);
+
+    if entered || button.clicked() {
+        *go = do_search(st, view).or(*go);
+    }
+}
+
+/// Paint a thin Fluent-style chevron centred at `c`: `>` when collapsed, `v` when expanded.
+fn paint_chevron(ui: &Ui, c: Pos2, expanded: bool) {
+    let c = pos2(c.x.floor() + 0.5, c.y.floor() + 0.5);
+    let points = if expanded {
+        vec![
+            pos2(c.x - 3.5, c.y - 1.5),
+            pos2(c.x, c.y + 2.0),
+            pos2(c.x + 3.5, c.y - 1.5),
+        ]
+    } else {
+        vec![
+            pos2(c.x - 1.5, c.y - 3.5),
+            pos2(c.x + 2.0, c.y),
+            pos2(c.x - 1.5, c.y + 3.5),
+        ]
+    };
+    ui.painter()
+        .add(Shape::line(points, Stroke::new(1.0, CHEVRON_COLOR)));
+}
+
+/// Keyboard navigation of the focused tree.
+enum Nav {
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+}
+
+fn read_nav(ui: &Ui) -> Option<Nav> {
+    ui.input_mut(|i| {
+        [
+            (Key::ArrowUp, Nav::Up),
+            (Key::ArrowDown, Nav::Down),
+            (Key::ArrowLeft, Nav::Left),
+            (Key::ArrowRight, Nav::Right),
+            (Key::Home, Nav::Home),
+            (Key::End, Nav::End),
+        ]
+        .into_iter()
+        .find(|(key, _)| i.consume_key(Modifiers::NONE, *key))
+        .map(|(_, nav)| nav)
+    })
+}
+
+/// Select row `idx`; a leaf also goes to its commit.
+fn select_row(st: &mut TreeState, rows: &[Row], idx: usize, go: &mut Option<ObjectId>) {
+    let row = &rows[idx];
+    st.selected = Some(row.key.clone());
+    st.selected_target = row.leaf.map(|r| r.target);
+    st.scroll_to = Some(row.key.clone());
+    if let Some(r) = row.leaf {
+        *go = Some(r.target);
+    }
+}
+
+fn navigate(st: &mut TreeState, rows: &[Row], nav: Nav, go: &mut Option<ObjectId>) {
+    if rows.is_empty() {
+        return;
+    }
+    let cur = st
+        .selected
+        .as_ref()
+        .and_then(|k| rows.iter().position(|r| &r.key == k));
+    let last = rows.len() - 1;
+    let target = match (nav, cur) {
+        (Nav::Home, _) => Some(0),
+        (Nav::End, _) => Some(last),
+        (Nav::Down, None) => Some(0),
+        (Nav::Up, None) => Some(last),
+        (Nav::Down, Some(i)) => Some((i + 1).min(last)),
+        (Nav::Up, Some(i)) => Some(i.saturating_sub(1)),
+        (_, None) => Some(0),
+        (Nav::Left, Some(i)) => {
+            let row = &rows[i];
+            if row.kind != Kind::Leaf && row.expanded && row.has_children {
+                st.collapsed.insert(row.key.clone());
+                None
+            } else if row.depth > 0 {
+                rows[..i].iter().rposition(|r| r.depth + 1 == row.depth)
+            } else {
+                None
+            }
+        }
+        (Nav::Right, Some(i)) => {
+            let row = &rows[i];
+            if row.kind == Kind::Leaf || !row.has_children {
+                None
+            } else if !row.expanded {
+                st.collapsed.remove(&row.key);
+                None
+            } else {
+                Some(i + 1)
+            }
+        }
+    };
+    if let Some(t) = target {
+        select_row(st, rows, t, go);
+    }
+}
+
+/// X offset (from the row's left edge) where the icon and label content of a row starts: the
+/// indent, then the 12 px chevron slot with its `4,0` margin.
+fn row_content_x(depth: usize) -> f32 {
+    depth as f32 * INDENT + CHEVRON_MARGIN + CHEVRON_WIDTH + CHEVRON_MARGIN
+}
+
+fn label_font(bold: bool) -> FontId {
+    FontId::new(
+        metrics::UI_FONT_SIZE,
+        if bold {
+            fonts::bold_family()
+        } else {
+            FontFamily::Proportional
+        },
+    )
+}
+
+/// Content width of the tree: measures only the row that is probably the widest, so a frame does
+/// not lay out every row.
+fn content_width(ui: &Ui, rows: &[Row]) -> f32 {
+    let guess = |r: &Row| r.depth as f32 * INDENT + r.name.chars().count() as f32 * 7.0;
+    let Some(widest) = rows.iter().max_by(|a, b| guess(a).total_cmp(&guess(b))) else {
+        return 0.0;
+    };
+    let bold = widest.leaf.is_some_and(|r| r.is_checked_out);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(widest.name.to_owned(), label_font(bold), palette().text);
+    row_content_x(widest.depth)
+        + SELECTION_INSET
+        + ICON_SIZE
+        + ICON_TEXT_GAP
+        + galley.size().x.ceil()
+        + SELECTION_INSET
+        + 4.0
+}
+
+/// Row 2: the scrolling tree. Only the rows in the viewport are laid out and painted.
+fn tree(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id, go: &mut Option<ObjectId>) {
+    let p = palette();
+    // The tree is one keyboard focus target; clicks on rows move the focus here.
+    let area = ui.available_rect_before_wrap();
+    ui.interact(area, tree_id, Sense::focusable_noninteractive());
+    if std::mem::take(&mut st.focus_tree) {
+        ui.memory_mut(|m| m.request_focus(tree_id));
+    }
+    let mut focused = ui.memory(|m| m.has_focus(tree_id));
+
+    // Sync from the grid. A commit that is no ref tip leaves the tree selection alone (like GE).
+    if st.synced != view.selected {
+        st.synced = view.selected;
+        if let Some(id) = view.selected
+            && st.selected_target != Some(id)
+            && let Some(key) = key_of_tip(st, view, id)
+        {
+            expand_ancestors(st, &key);
+            st.selected_target = Some(id);
+            st.scroll_to = Some(key.clone());
+            st.selected = Some(key);
+        }
+    }
+
+    let mut rows = flatten(st, view);
+    if focused {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                tree_id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    tab: false,
+                    escape: false,
+                },
+            );
+        });
+        if let Some(nav) = read_nav(ui) {
+            navigate(st, &rows, nav, go);
+            rows = flatten(st, view);
+        }
+    }
+    let content_w = content_width(ui, &rows);
+
+    ScrollArea::both()
         .id_salt("left_panel_scroll")
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut c = Ctx {
-                selected: view.selected,
-                clicked: &mut clicked,
-            };
-            let t = &view.ref_tree;
-            section(
-                ui,
-                "Branches",
-                Icon::BranchLocal,
-                &t.branches,
-                Icon::BranchLocal,
-                &mut c,
-            );
-            section(
-                ui,
-                "Remotes",
-                Icon::Remote,
-                &t.remotes,
-                Icon::BranchRemote,
-                &mut c,
-            );
-            section(ui, "Tags", Icon::Tag, &t.tags, Icon::Tag, &mut c);
+        .show_viewport(ui, |ui, viewport| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let width = content_w.max(viewport.width());
+            let (content, _) =
+                ui.allocate_exact_size(vec2(width, rows.len() as f32 * ROW_HEIGHT), Sense::hover());
+            if let Some(key) = st.scroll_to.take()
+                && let Some(i) = rows.iter().position(|r| r.key == key)
+            {
+                let y = content.top() + i as f32 * ROW_HEIGHT;
+                ui.scroll_to_rect(
+                    Rect::from_min_size(pos2(content.left(), y), vec2(width, ROW_HEIGHT)),
+                    None,
+                );
+            }
+            let first = (viewport.top() / ROW_HEIGHT).floor().max(0.0) as usize;
+            let last = ((viewport.bottom() / ROW_HEIGHT).ceil().max(0.0) as usize).min(rows.len());
+            for (i, row) in rows.iter().enumerate().take(last).skip(first) {
+                let top = (content.top() + i as f32 * ROW_HEIGHT).round();
+                let rect = Rect::from_min_size(pos2(content.left(), top), vec2(width, ROW_HEIGHT));
+                let x0 = rect.left() + row_content_x(row.depth);
+                let chevron_rect = Rect::from_min_size(
+                    pos2(
+                        x0 - CHEVRON_MARGIN - CHEVRON_WIDTH - CHEVRON_MARGIN,
+                        rect.top(),
+                    ),
+                    vec2(CHEVRON_MARGIN + CHEVRON_WIDTH + CHEVRON_MARGIN, ROW_HEIGHT),
+                );
+
+                let bold = row.leaf.is_some_and(|r| r.is_checked_out);
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(row.name.to_owned(), label_font(bold), p.text);
+                let label_w = SELECTION_INSET
+                    + ICON_SIZE
+                    + ICON_TEXT_GAP
+                    + galley.size().x.ceil()
+                    + SELECTION_INSET;
+                let label_rect =
+                    Rect::from_min_size(pos2(x0, rect.top()), vec2(label_w, ROW_HEIGHT));
+
+                // Interaction: the row, and on top of it the chevron of nodes with children.
+                let resp = ui.interact(rect, tree_id.with(("row", &row.key)), Sense::CLICK);
+                let label = row
+                    .leaf
+                    .map_or_else(|| row.name.to_owned(), |r| r.full_name.clone());
+                let selected = st.selected.as_deref() == Some(row.key.as_str());
+                resp.widget_info(|| {
+                    WidgetInfo::selected(Role::TreeItem, true, selected, label.clone())
+                });
+                let resp = match row.leaf {
+                    Some(r) => resp.on_hover_text(&r.full_name),
+                    None => resp,
+                };
+                let expandable = row.kind != Kind::Leaf && row.has_children;
+                let chevron_clicked = expandable
+                    && ui
+                        .interact(
+                            chevron_rect,
+                            tree_id.with(("chevron", &row.key)),
+                            Sense::CLICK,
+                        )
+                        .clicked();
+                let toggled = chevron_clicked || (expandable && resp.double_clicked());
+                if toggled {
+                    if row.expanded {
+                        st.collapsed.insert(row.key.clone());
+                    } else {
+                        st.collapsed.remove(&row.key);
+                    }
+                } else if resp.clicked() {
+                    st.selected = Some(row.key.clone());
+                    st.selected_target = row.leaf.map(|r| r.target);
+                    if let Some(r) = row.leaf {
+                        *go = Some(r.target);
+                    }
+                }
+                if chevron_clicked || resp.clicked() || resp.double_clicked() {
+                    ui.memory_mut(|m| m.request_focus(tree_id));
+                    focused = true;
+                    ui.ctx().request_repaint();
+                }
+
+                // Painting.
+                if expandable {
+                    paint_chevron(ui, chevron_rect.center(), row.expanded);
+                }
+                let selected = st.selected.as_deref() == Some(row.key.as_str());
+                let (fill, border) = if selected && focused {
+                    (Some(SELECTION_BG), Some(SELECTION_BORDER))
+                } else if st.marked.contains(&row.key) {
+                    (Some(SEARCH_MATCH_BG), None)
+                } else if selected && !HIDE_INACTIVE_SELECTION {
+                    (Some(INACTIVE_SELECTION_BG), Some(INACTIVE_SELECTION_BORDER))
+                } else {
+                    (None, None)
+                };
+                if let Some(fill) = fill {
+                    ui.painter().rect_filled(label_rect, 0.0, fill);
+                }
+                if let Some(border) = border {
+                    ui.painter().rect_stroke(
+                        label_rect,
+                        0.0,
+                        Stroke::new(1.0, border),
+                        StrokeKind::Inside,
+                    );
+                }
+                let icon_rect = Rect::from_min_size(
+                    pos2(
+                        label_rect.left() + SELECTION_INSET,
+                        (rect.center().y - ICON_SIZE / 2.0).round(),
+                    ),
+                    vec2(ICON_SIZE, ICON_SIZE),
+                );
+                icons::image(ui.ctx(), row.icon).paint_at(ui, icon_rect);
+                let text_pos = pos2(
+                    icon_rect.right() + ICON_TEXT_GAP,
+                    (rect.center().y - galley.size().y / 2.0).round(),
+                );
+                ui.painter().galley(text_pos, galley, p.text);
+            }
         });
-    clicked
+}
+
+/// Draw the left panel. Returns the commit of a branch or tag the user selected.
+pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
+    let state_id = ui.make_persistent_id("repo_objects_tree_state");
+    let tree_id = ui.make_persistent_id("repo_objects_tree_focus");
+    let mut st: TreeState = ui.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+    if st.repo != view.info.work_tree {
+        st = TreeState {
+            repo: view.info.work_tree.clone(),
+            ..TreeState::default()
+        };
+    }
+    let mut go = None;
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    tool_strip(ui, &mut st, view, tree_id);
+    search_row(ui, &mut st, view, &mut go);
+    tree(ui, &mut st, view, tree_id, &mut go);
+    ui.data_mut(|d| d.insert_temp(state_id, st));
+    go
 }

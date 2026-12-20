@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers, Role, Vec2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
 use gitext_app::config::ConfigDir;
 use gitext_app::repo::LoadState;
@@ -391,6 +391,77 @@ fn left_panel_lists_refs_and_selects_the_commit_of_a_clicked_branch() {
         .click();
     h.step();
     h.step();
+    assert_eq!(
+        h.state()
+            .repo()
+            .unwrap()
+            .selected_revision()
+            .unwrap()
+            .subject,
+        "Feature work two"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Whether the left-panel leaf `full` is the selected tree item.
+fn tree_item_selected(h: &Harness<'_, GitExtApp>, full: &str) -> bool {
+    h.get_by_role_and_label(Role::TreeItem, full)
+        .accesskit_node()
+        .toggled()
+        == Some(egui::accesskit::Toggled::True)
+}
+
+#[test]
+fn left_panel_tree_follows_the_grid_selection_only_for_ref_tips() {
+    let (mut h, dir) = open_fixture("tree-sync");
+    h.run();
+    // Loading selects HEAD, which is the tip of main.
+    assert!(tree_item_selected(&h, "refs/heads/main"));
+    row(&h, "Feature work two").click();
+    h.run();
+    assert!(tree_item_selected(&h, "refs/heads/feature"));
+    assert!(!tree_item_selected(&h, "refs/heads/main"));
+    row(&h, "Add readme").click();
+    h.run();
+    assert!(tree_item_selected(&h, "refs/tags/v0.1"));
+    // A commit that is no ref tip leaves the tree selection where it was.
+    row(&h, "Initial commit").click();
+    h.run();
+    assert!(tree_item_selected(&h, "refs/tags/v0.1"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn left_panel_strip_collapses_and_toggles_sections_and_search_selects_a_match() {
+    let (mut h, dir) = open_fixture("tree-strip");
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Collapse all")
+        .click();
+    h.run();
+    assert!(
+        h.query_by_role_and_label(Role::TreeItem, "refs/heads/main")
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::TreeItem, "Tags");
+    // Expand the Tags section again by its chevron (double click on the row toggles it too).
+    h.get_by_role_and_label(Role::TreeItem, "Tags").click();
+    h.get_by_role_and_label(Role::TreeItem, "Tags").click();
+    h.run();
+    // The tags toggle hides the section.
+    h.get_by_role_and_label(Role::Button, "Tags").click();
+    h.run();
+    assert!(h.query_by_role_and_label(Role::TreeItem, "Tags").is_none());
+    h.get_by_role_and_label(Role::Button, "Tags").click();
+    h.run();
+    h.get_by_role_and_label(Role::TreeItem, "Tags");
+    // Searching expands the path of the match, selects it and goes to its commit.
+    let search = h.get_by_role_and_label(Role::TextInput, "Search branches, remotes and tags");
+    search.click();
+    search.type_text("feat");
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Search").click();
+    h.run();
+    assert!(tree_item_selected(&h, "refs/heads/feature"));
     assert_eq!(
         h.state()
             .repo()

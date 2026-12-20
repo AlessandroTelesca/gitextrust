@@ -48,6 +48,8 @@ pub struct RefNode {
     pub children: Vec<RefNode>,
     /// For leaves: the ref.
     pub leaf: Option<Arc<GitRef>>,
+    /// Number of leaves in this subtree (1 for a leaf), computed once by `RefTree::build`.
+    leaves: usize,
 }
 
 impl RefNode {
@@ -76,21 +78,23 @@ impl RefNode {
         }
     }
 
-    fn sort(&mut self) {
+    /// Sort children (folders first, then by name) and cache the leaf counts, recursively.
+    fn finish(&mut self) {
         self.children
             .sort_by(|a, b| (a.leaf.is_some(), &a.name).cmp(&(b.leaf.is_some(), &b.name)));
         for c in &mut self.children {
-            c.sort();
+            c.finish();
         }
-    }
-
-    /// Number of leaves below (or 1 for a leaf).
-    pub fn leaf_count(&self) -> usize {
-        if self.leaf.is_some() {
+        self.leaves = if self.leaf.is_some() {
             1
         } else {
-            self.children.iter().map(RefNode::leaf_count).sum()
-        }
+            self.children.iter().map(|c| c.leaves).sum()
+        };
+    }
+
+    /// Number of leaves below (or 1 for a leaf); cached when the tree is built.
+    pub fn leaf_count(&self) -> usize {
+        self.leaves
     }
 }
 
@@ -119,9 +123,9 @@ impl RefTree {
             let parts: Vec<&str> = r.short_name().split('/').collect();
             target.insert(&parts, r);
         }
-        tree.branches.sort();
-        tree.remotes.sort();
-        tree.tags.sort();
+        tree.branches.finish();
+        tree.remotes.finish();
+        tree.tags.finish();
         tree
     }
 }
