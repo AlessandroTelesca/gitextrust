@@ -117,6 +117,41 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_a_node_and_lines_produces_shapes() {
+        use gitext_graph::{GraphConfig, PaintOptions, RevisionGraph, RevisionGraphDrawStyle};
+        let mut graph = RevisionGraph::<u32>::new(GraphConfig::default());
+        graph.set_head_id(Some(3));
+        graph.add(3, &[2], true);
+        graph.add(2, &[1], false);
+        graph.add(1, &[], false);
+        graph.loading_completed();
+        graph.cache_to(2, 2);
+        let metrics = cell_metrics(23.0);
+        let opts = PaintOptions {
+            metrics,
+            draw_style: RevisionGraphDrawStyle::DrawNonRelativesGray,
+            hover_highlighted: None,
+        };
+        let middle = graph.paint_row(1, &opts).expect("row 1");
+        let top = graph.paint_row(0, &opts).expect("row 0");
+        assert!(middle.node.is_some() && !middle.segments.is_empty());
+        assert!(top.node.is_some_and(|n| n.is_square && n.has_outline));
+
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 23.0));
+        let count = |row: &PaintRow| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint_graph_row(ui.painter(), rect, row, metrics, Color32::BLACK);
+            });
+            out.textures_delta.clear();
+            out.shapes.len()
+        };
+        // A line through the row, the node and (for the head) its outline.
+        assert!(count(&middle) >= 2, "lines and a node");
+        assert!(count(&top) >= 2);
+    }
+
+    #[test]
     fn graph_column_width_follows_lane_count() {
         // One lane minimum, 40 lanes maximum, 6 px left margin.
         assert_eq!(graph_column_width(0, 16), 6.0 + 16.0);

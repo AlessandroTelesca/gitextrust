@@ -21,7 +21,7 @@ use gitext_ui::theme::LANE_COLORS;
 /// is still loading (`cached_count` lags `cache_to` by that much), so keep a margin above it.
 pub const ROW_MARGIN: usize = 100;
 /// Most rows built in one frame when jumping far down (keeps a frame short).
-pub const ROWS_PER_FRAME: usize = 3000;
+pub const ROWS_PER_FRAME: usize = 1000;
 
 /// How far the log reading got.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -383,7 +383,11 @@ impl RepoView {
 
     /// Select a commit by id (does not scroll). `row` is its grid row if the caller knows it.
     pub fn select(&mut self, id: ObjectId, row: Option<usize>, wake: impl Fn() + Send + 'static) {
-        if self.selected == Some(id) && self.selected_row == row.or(self.selected_row) {
+        if self.selected == Some(id) {
+            if row.is_some() {
+                self.selected_row = row;
+                self.selected_row_stale = false;
+            }
             return;
         }
         self.selected = Some(id);

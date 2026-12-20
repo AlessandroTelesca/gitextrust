@@ -2,7 +2,22 @@
 //!
 //! Layout follows Git Extensions' `FormBrowse.axaml`: menu bar (27), toolbar (25), then a 6 px
 //! padded area with the repository tree on the left (260) and, on the right, the revision grid
-//! above the Commit/Diff/File tree tabs. See `docs` in the repository for the module overview.
+//! above the Commit/Diff/File tree tabs.
+//!
+//! # Modules
+//!
+//! | Module | Content |
+//! | --- | --- |
+//! | `ui_chrome` | menu bar, toolbar, status bar, tab strip, start page |
+//! | [`grid`] | the virtualised revision grid (columns, painting, keyboard, accessibility nodes) |
+//! | [`graph_paint`] | stroking `gitext-graph` rows with egui, graph column width |
+//! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
+//! | [`left_panel`] | branches / remotes / tags tree |
+//! | [`commit_info`] | the Commit tab |
+//! | [`dialogs`] | open-repository folder browser, About, message box |
+//! | [`config`] | recent repositories and window geometry files |
+//! | [`fmt`] | relative and absolute dates |
+//! | [`bench`] | headless load benchmark (`gitextrust --bench-load PATH`) |
 //!
 //! # State machine
 //!
@@ -200,7 +215,9 @@ impl GitExtApp {
                 ctx.request_repaint();
             }
             Err(e) => {
-                if report {
+                // A missing git executable is always worth telling, even for the implicit
+                // "current directory" open.
+                if report || matches!(e, GitError::Spawn { .. }) {
                     self.dialog = Some(Dialog::Message {
                         title: "Cannot open repository".to_owned(),
                         text: describe_open_error(path, &e),

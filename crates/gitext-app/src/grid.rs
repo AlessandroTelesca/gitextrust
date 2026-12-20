@@ -457,7 +457,7 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
     st.viewport_h = output.inner_rect.height();
 
     // Placeholder text while there is nothing to show.
-    if total == 0 {
+    if total == 0 || (view.is_loading() && view.graph.cached_count() == 0) {
         let text = match &view.state {
             crate::repo::LoadState::Loading => "Loading…".to_owned(),
             crate::repo::LoadState::Finished { .. } => "No commits".to_owned(),

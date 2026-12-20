@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gitext_graph::{PaintOptions, RevisionGraphDrawStyle};
 
 use crate::graph_paint::cell_metrics;
-use crate::repo::{LoadState, ROWS_PER_FRAME, RepoView};
+use crate::repo::{LoadState, RepoView};
 
 /// Timings of one benchmark run.
 #[derive(Clone, Debug)]
@@ -89,7 +89,6 @@ pub fn bench_load(path: &Path) -> Result<BenchReport, String> {
     if painted != total {
         return Err(format!("only {painted} of {total} rows could be painted"));
     }
-    let _ = ROWS_PER_FRAME;
     Ok(BenchReport {
         commits: total,
         first_batch: first_batch.unwrap_or_default(),

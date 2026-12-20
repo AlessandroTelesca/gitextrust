@@ -371,3 +371,41 @@ fn ctrl_o_opens_the_open_dialog_and_cancel_closes_it() {
     h.run();
     assert!(h.query_by_label("Cancel").is_none());
 }
+
+#[test]
+fn left_panel_lists_refs_and_selects_the_commit_of_a_clicked_branch() {
+    let (mut h, dir) = open_fixture("tree");
+    h.run();
+    for full in [
+        "refs/heads/main",
+        "refs/heads/feature",
+        "refs/tags/v0.1",
+        "refs/tags/v1.0",
+        "refs/remotes/origin/main",
+    ] {
+        h.get_by_role_and_label(Role::TreeItem, full);
+    }
+    h.get_by_role_and_label(Role::TreeItem, "refs/heads/feature")
+        .click();
+    h.step();
+    h.step();
+    assert_eq!(
+        h.state()
+            .repo()
+            .unwrap()
+            .selected_revision()
+            .unwrap()
+            .subject,
+        "Feature work two"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bench_pipeline_loads_every_row() {
+    let dir = make_fixture("bench");
+    let report = gitext_app::bench::bench_load(&dir).unwrap();
+    assert_eq!(report.commits, SUBJECTS.len());
+    assert!(gitext_app::bench::bench_load(&dir.join("missing")).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
