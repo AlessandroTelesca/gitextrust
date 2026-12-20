@@ -1,0 +1,29 @@
+[package]
+name = "gitext-app"
+description = "The gitextrust application binary"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "gitext_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gitextrust"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+gitext-git.workspace = true
+gitext-graph.workspace = true
+gitext-ui.workspace = true
+egui.workspace = true
+eframe.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true

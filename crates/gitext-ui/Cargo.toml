@@ -1,0 +1,17 @@
+[package]
+name = "gitext-ui"
+description = "Theme, fonts, icons and reusable egui widgets for gitextrust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+egui.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
