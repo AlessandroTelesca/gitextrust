@@ -248,7 +248,9 @@ impl GitExtApp {
                         .and_then(|r| r.info.work_tree.parent().map(Path::to_path_buf))
                         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
                         .unwrap_or_else(|| PathBuf::from("/"));
-                    self.dialog = Some(Dialog::Open(Box::new(OpenDialog::new(&start))));
+                    let dialog = OpenDialog::new(&start)
+                        .with_recent(self.recent.paths().iter().map(PathBuf::as_path));
+                    self.dialog = Some(Dialog::Open(Box::new(dialog)));
                 }
                 Action::OpenPath(p) => self.open_repo(ctx, &p, true),
                 Action::CloseRepo => self.repo = None,

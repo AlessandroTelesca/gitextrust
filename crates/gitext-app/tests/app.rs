@@ -217,6 +217,8 @@ fn selecting_a_row_shows_the_commit_in_the_commit_tab() {
         "Add readme"
     );
     h.get_by_label_contains("Second paragraph of the body.");
+    // The body already holds the subject: the message is shown once, not "subject + body".
+    h.get_by_label("Add readme\n\nThis explains the project.\n\nSecond paragraph of the body.");
     h.get_by_label(&id.to_hex());
     h.get_by_label("Ada Lovelace <ada@example.com>");
 

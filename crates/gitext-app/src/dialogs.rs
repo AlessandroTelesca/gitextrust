@@ -1,17 +1,43 @@
 //! Modal dialogs: open repository (a minimal folder browser), about and message boxes.
 //!
-//! There is no native file dialog (no GTK, no portal), so the open dialog is an egui folder
-//! browser: a path field, the sub-folders of that path (or of its parent, filtered by what is
-//! typed, which doubles as path completion) and OK / Cancel.
+//! GE dialogs are separate OS windows with a caption bar, a 1 px frame and no dimming of the main
+//! window. egui has no OS windows here, so [`dialog`] draws a modal with a caption strip (title and
+//! close button), a 1 px `#808080` frame (the Windows window frame colour) and a soft shadow; the
+//! backdrop dim is almost invisible. The body is on the classic "Control" grey, which is the
+//! `Window` background of `Styles/GitExtensionsVisualParity.axaml:771` (`GitExtensionsControlBackgroundBrush`).
+//!
+//! There is no native file dialog (no GTK, no portal). The open dialog follows
+//! `CommandsDialogs/BrowseDialog/FormOpenDirectory.axaml` (a "Directory:" combo with the recent
+//! folders, a go-up button, "Browse..." and "Open") and its "Browse..." button reveals an egui folder
+//! browser: the sub-folders of the typed path (or of its parent, filtered by what is typed, which
+//! doubles as path completion).
 
 use std::path::{Path, PathBuf};
 
 use egui::{
-    Align, Context, Id, Key, Layout, Modal, RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
+    Align, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Modal, Popup,
+    PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, TextEdit, Ui, UiBuilder,
+    pos2, vec2,
 };
 use gitext_git::{RepoInfo, discover};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons};
+
+/// Frame of a GE dialog window (the OS window border).
+const DIALOG_BORDER: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
+/// Caption strip background and height.
+const CAPTION_BG: Color32 = Color32::WHITE;
+const CAPTION_HEIGHT: f32 = 30.0;
+/// Width of the caption close button and its hover fill (the Windows close red).
+const CLOSE_WIDTH: f32 = 46.0;
+const CLOSE_HOVER_BG: Color32 = Color32::from_rgb(0xE8, 0x11, 0x23);
+/// Padding between the dialog frame and its content.
+const DIALOG_PADDING: i8 = 12;
+/// `FormOpenDirectory.axaml`: `Width="615"`, the go-up button is 26 wide and "Browse..." 135.
+const OPEN_DIALOG_WIDTH: f32 = 615.0;
+const UP_BUTTON_WIDTH: f32 = 26.0;
+const BROWSE_BUTTON_WIDTH: f32 = 135.0;
+const COMBO_ARROW_WIDTH: f32 = 18.0;
 
 /// Project home page, shown in the About dialog.
 pub const REPOSITORY_URL: &str = "https://github.com/AlessandroTelesca/gitextrust";
@@ -71,6 +97,94 @@ pub fn split_typed(text: &str) -> (PathBuf, String) {
     (parent, prefix)
 }
 
+/// A GE-like dialog window: a modal with a caption strip (`title`, close button), a frame and a
+/// shadow around `add_contents`. Returns the contents' result and whether the user asked to close
+/// (close button, Escape).
+fn dialog<T>(
+    ctx: &Context,
+    id: &'static str,
+    title: &str,
+    width: f32,
+    add_contents: impl FnOnce(&mut Ui) -> T,
+) -> (T, bool) {
+    let frame = Frame::NONE
+        .fill(palette().control_bg)
+        .stroke(Stroke::new(1.0, DIALOG_BORDER))
+        .shadow(Shadow {
+            offset: [0, 4],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(70),
+        });
+    let mut close_button = false;
+    let modal = Modal::new(Id::unique(id))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(12))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            close_button = caption(ui, title);
+            Frame::NONE
+                .inner_margin(Margin::same(DIALOG_PADDING))
+                .show(ui, |ui| {
+                    ui.set_width(width - 2.0 * f32::from(DIALOG_PADDING));
+                    add_contents(ui)
+                })
+                .inner
+        });
+    let close = close_button || modal.should_close();
+    (modal.inner, close)
+}
+
+/// The caption strip. Returns `true` when the close button was clicked.
+fn caption(ui: &mut Ui, title: &str) -> bool {
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), CAPTION_HEIGHT), Sense::hover());
+    let p = palette();
+    ui.painter().rect_filled(rect, 0.0, CAPTION_BG);
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0, p.border),
+    );
+    // The title is a real label so that it shows up in the accessibility tree.
+    let title_rect = Rect::from_min_max(
+        pos2(rect.left() + 10.0, rect.top()),
+        pos2(rect.right() - CLOSE_WIDTH, rect.bottom()),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(title_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.add(egui::Label::new(RichText::new(title).color(p.text)).extend());
+        },
+    );
+    let close_rect = Rect::from_min_size(
+        pos2(rect.right() - CLOSE_WIDTH, rect.top()),
+        vec2(CLOSE_WIDTH, CAPTION_HEIGHT - 1.0),
+    );
+    let resp = ui.interact(close_rect, Id::unique("dialog_close"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(close_rect, 0.0, CLOSE_HOVER_BG);
+    }
+    let color = if hovered { Color32::WHITE } else { p.text };
+    let c = close_rect.center();
+    let stroke = Stroke::new(1.0, color);
+    ui.painter()
+        .line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], stroke);
+    ui.painter()
+        .line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], stroke);
+    resp.clicked()
+}
+
+/// The text of the parent folder of the typed path (with a trailing slash), if it has one.
+fn parent_text(text: &str) -> Option<String> {
+    let trimmed = text.trim().trim_end_matches('/');
+    Path::new(trimmed).parent().map(slash)
+}
+
 /// What the open dialog decided.
 #[derive(Debug)]
 pub enum OpenOutcome {
@@ -82,12 +196,20 @@ pub enum OpenOutcome {
     Chosen(RepoInfo),
 }
 
+fn text_of(dir: &Path) -> String {
+    slash(dir)
+}
+
 /// The "Open repository" dialog state.
 pub struct OpenDialog {
     text: String,
     error: Option<String>,
     listing: Option<(String, Vec<DirEntry>)>,
     focus_field: bool,
+    /// Folders offered by the drop-down of the "Directory:" combo.
+    recent: Vec<String>,
+    /// Whether the folder browser below the combo is shown ("Browse..." toggles it).
+    browsing: bool,
 }
 
 impl OpenDialog {
@@ -102,7 +224,22 @@ impl OpenDialog {
             error: None,
             listing: None,
             focus_field: true,
+            recent: vec![text_of(start)],
+            browsing: false,
         }
+    }
+
+    /// Add recently opened repositories to the drop-down of the "Directory:" combo
+    /// (`FormOpenDirectory.GetDirectories`: the start folder first, then the history).
+    #[must_use]
+    pub fn with_recent<'a>(mut self, recent: impl IntoIterator<Item = &'a Path>) -> Self {
+        for p in recent {
+            let t = p.to_string_lossy().into_owned();
+            if !self.recent.contains(&t) {
+                self.recent.push(t);
+            }
+        }
+        self
     }
 
     /// The current path text.
@@ -133,14 +270,43 @@ impl OpenDialog {
     /// Draw the dialog.
     pub fn show(&mut self, ctx: &Context) -> OpenOutcome {
         let mut outcome = OpenOutcome::Pending;
-        let modal = Modal::new(Id::unique("open_repository_dialog")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.label(RichText::new("Open repository").strong());
-            ui.add_space(6.0);
-            let caption = ui.label("Folder:");
+        let ((), close) = dialog(
+            ctx,
+            "open_repository_dialog",
+            "Open repository",
+            OPEN_DIALOG_WIDTH,
+            |ui| self.contents(ui, &mut outcome),
+        );
+        if close && matches!(outcome, OpenOutcome::Pending) {
+            outcome = OpenOutcome::Cancelled;
+        }
+        outcome
+    }
+
+    fn contents(&mut self, ui: &mut Ui, outcome: &mut OpenOutcome) {
+        let button_size = vec2(
+            metrics::DIALOG_BUTTON_MIN_WIDTH,
+            metrics::DIALOG_BUTTON_HEIGHT,
+        );
+        let mut enter = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            let caption = ui
+                .allocate_ui_with_layout(
+                    vec2(70.0, metrics::DIALOG_BUTTON_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| ui.label("Directory:"),
+                )
+                .inner;
+            let text_w = (ui.available_width()
+                - COMBO_ARROW_WIDTH
+                - UP_BUTTON_WIDTH
+                - BROWSE_BUTTON_WIDTH
+                - 4.0 * 3.0)
+                .max(120.0);
             let field = ui
                 .add_sized(
-                    vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT),
+                    vec2(text_w, metrics::TEXT_BOX_HEIGHT),
                     TextEdit::singleline(&mut self.text).id(Id::unique("open_dialog_path")),
                 )
                 .labelled_by(caption.id);
@@ -150,63 +316,145 @@ impl OpenDialog {
             if field.changed() {
                 self.error = None;
             }
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            ui.add_space(4.0);
-            let mut go_to: Option<String> = None;
-            let (dir, _) = split_typed(&self.text);
-            let entries = self.entries().to_vec();
-            ScrollArea::vertical()
-                .id_salt("open_dialog_list")
-                .max_height(240.0)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    if let Some(parent) = dir.parent()
-                        && folder_row(ui, "..", Icon::FolderOpen, false).clicked()
-                    {
-                        go_to = Some(slash(parent));
-                    }
-                    for e in &entries {
-                        let icon = if e.is_repo {
-                            Icon::OpenRepo
-                        } else {
-                            Icon::FolderClosed
-                        };
-                        if folder_row(ui, &e.name, icon, e.is_repo).clicked() {
-                            go_to = Some(slash(&dir.join(&e.name)));
-                        }
-                    }
-                });
-            if let Some(t) = go_to {
-                self.text = t;
+            enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            self.combo_arrow(ui, text_w + COMBO_ARROW_WIDTH);
+            let up = ui.add_sized(
+                vec2(UP_BUTTON_WIDTH, metrics::DIALOG_BUTTON_HEIGHT),
+                egui::Button::image(icons::image(ui.ctx(), Icon::ArrowUp)),
+            );
+            let up = up.on_hover_text("Go to parent directory...");
+            if up.clicked()
+                && let Some(parent) = parent_text(&self.text)
+            {
+                self.text = parent;
                 self.error = None;
             }
-            if let Some(err) = &self.error {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add(icons::image(ui.ctx(), Icon::Warning));
-                    ui.colored_label(palette().ref_remote_branch, err);
-                });
+            let browse = ui.add_sized(
+                vec2(BROWSE_BUTTON_WIDTH, metrics::DIALOG_BUTTON_HEIGHT),
+                egui::Button::image_and_text(
+                    icons::image(ui.ctx(), Icon::FileExplorer),
+                    "Browse...",
+                ),
+            );
+            if browse.clicked() {
+                self.browsing = !self.browsing;
             }
-            ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let size = vec2(
-                    metrics::DIALOG_BUTTON_MIN_WIDTH,
-                    metrics::DIALOG_BUTTON_HEIGHT,
-                );
-                if ui.add_sized(size, egui::Button::new("Cancel")).clicked() {
-                    outcome = OpenOutcome::Cancelled;
-                }
-                let ok = ui.add_sized(size, egui::Button::new("OK")).clicked() || enter;
-                if ok && let Some(info) = self.try_choose() {
-                    outcome = OpenOutcome::Chosen(info);
+        });
+        if self.browsing {
+            ui.add_space(4.0);
+            self.folder_browser(ui);
+        }
+        if let Some(err) = &self.error {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add(icons::image(ui.ctx(), Icon::Warning));
+                ui.colored_label(palette().ref_remote_branch, err);
+            });
+        }
+        ui.add_space(10.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_sized(button_size, egui::Button::new("Cancel"))
+                .clicked()
+            {
+                *outcome = OpenOutcome::Cancelled;
+            }
+            let open = ui
+                .add_sized(
+                    vec2(button_size.x.max(100.0), button_size.y),
+                    egui::Button::image_and_text(icons::image(ui.ctx(), Icon::OpenRepo), "Open"),
+                )
+                .clicked()
+                || enter;
+            if open && let Some(info) = self.try_choose() {
+                *outcome = OpenOutcome::Chosen(info);
+            }
+        });
+    }
+
+    /// The drop-down arrow of the combo box, listing the recent folders.
+    fn combo_arrow(&mut self, ui: &mut Ui, popup_width: f32) {
+        let (rect, resp) = ui.allocate_exact_size(
+            vec2(COMBO_ARROW_WIDTH, metrics::TEXT_BOX_HEIGHT),
+            Sense::click(),
+        );
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Recent folders"));
+        let p = palette();
+        let fill = if resp.hovered() {
+            p.button_hover_bg
+        } else {
+            p.button_bg
+        };
+        ui.painter().rect_filled(rect, 0.0, fill);
+        ui.painter().rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, p.control_border),
+            egui::StrokeKind::Inside,
+        );
+        let c = rect.center();
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(-3.5, -1.5),
+                c + vec2(3.5, -1.5),
+                c + vec2(0.0, 2.0),
+            ],
+            p.text,
+            Stroke::NONE,
+        ));
+        let mut pick = None;
+        Popup::from_toggle_button_response(&resp)
+            .close_behavior(PopupCloseBehavior::CloseOnClick)
+            .width(popup_width)
+            .show(|ui| {
+                for path in &self.recent {
+                    if ui.selectable_label(path == &self.text, path).clicked() {
+                        pick = Some(path.clone());
+                    }
                 }
             });
-        });
-        if modal.should_close() && matches!(outcome, OpenOutcome::Pending) {
-            outcome = OpenOutcome::Cancelled;
+        if let Some(path) = pick {
+            self.text = path;
+            self.error = None;
         }
-        outcome
+    }
+
+    /// The folder list of the typed path; clicking a folder descends into it.
+    fn folder_browser(&mut self, ui: &mut Ui) {
+        let mut go_to: Option<String> = None;
+        let (dir, _) = split_typed(&self.text);
+        let entries = self.entries().to_vec();
+        Frame::NONE
+            .fill(palette().panel_bg)
+            .stroke(Stroke::new(1.0, palette().control_border))
+            .show(ui, |ui| {
+                ScrollArea::vertical()
+                    .id_salt("open_dialog_list")
+                    .max_height(240.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        if let Some(parent) = dir.parent()
+                            && folder_row(ui, "..", Icon::FolderOpen, false).clicked()
+                        {
+                            go_to = Some(slash(parent));
+                        }
+                        for e in &entries {
+                            let icon = if e.is_repo {
+                                Icon::OpenRepo
+                            } else {
+                                Icon::FolderClosed
+                            };
+                            if folder_row(ui, &e.name, icon, e.is_repo).clicked() {
+                                go_to = Some(slash(&dir.join(&e.name)));
+                            }
+                        }
+                    });
+            });
+        if let Some(t) = go_to {
+            self.text = t;
+            self.error = None;
+        }
     }
 }
 
@@ -249,53 +497,53 @@ fn folder_row(ui: &mut Ui, name: &str, icon: Icon, bold: bool) -> egui::Response
 
 /// The About dialog. Returns `true` when closed.
 pub fn about(ctx: &Context) -> bool {
-    let mut close = false;
-    let modal = Modal::new(Id::unique("about_dialog")).show(ctx, |ui| {
-        ui.set_width(380.0);
-        ui.label(RichText::new("About gitextrust").strong());
-        ui.add_space(8.0);
-        ui.label(format!("gitextrust {}", env!("CARGO_PKG_VERSION")));
-        ui.label("A Rust rewrite of the Git Extensions revision browser.");
-        ui.add_space(6.0);
-        ui.label("License: GPL-3.0-or-later");
-        ui.label(format!("Source: {REPOSITORY_URL}"));
-        ui.add_space(6.0);
-        ui.label("Based on Git Extensions (https://gitextensions.github.io), whose look, layout and behaviour this program follows.");
-        ui.add_space(8.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let size = vec2(metrics::DIALOG_BUTTON_MIN_WIDTH, metrics::DIALOG_BUTTON_HEIGHT);
-            if ui.add_sized(size, egui::Button::new("OK")).clicked() {
-                close = true;
-            }
+    let (ok, close) = dialog(ctx, "about_dialog", "About gitextrust", 420.0, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("gitextrust")
+                    .font(FontId::new(16.0, gitext_ui::fonts::bold_family()))
+                    .color(palette().text),
+            );
+            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.add_space(8.0);
+            ui.label("A Rust rewrite of the Git Extensions revision browser.");
+            ui.add_space(8.0);
+            ui.label("License: GPL-3.0-or-later");
+            ui.label(format!("Source: {REPOSITORY_URL}"));
+            ui.add_space(8.0);
         });
+        ui.label("Based on Git Extensions (https://gitextensions.github.io), whose look, layout and behaviour this program follows.");
+        ui.add_space(10.0);
+        ok_button(ui)
     });
-    close || modal.should_close()
+    ok || close
+}
+
+/// The right-aligned OK button of a dialog; `true` when clicked.
+fn ok_button(ui: &mut Ui) -> bool {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let size = vec2(
+            metrics::DIALOG_BUTTON_MIN_WIDTH,
+            metrics::DIALOG_BUTTON_HEIGHT,
+        );
+        ui.add_sized(size, egui::Button::new("OK")).clicked()
+    })
+    .inner
 }
 
 /// A message box with an OK button. Returns `true` when closed.
 pub fn message(ctx: &Context, title: &str, text: &str, icon: Icon) -> bool {
-    let mut close = false;
-    let modal = Modal::new(Id::unique("message_dialog")).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(title).strong());
-        ui.add_space(8.0);
+    let (ok, close) = dialog(ctx, "message_dialog", title, 420.0, |ui| {
         ui.horizontal_top(|ui| {
             ui.add(icons::image(ui.ctx(), icon));
             ui.add_space(6.0);
             ui.label(text);
         });
-        ui.add_space(8.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let size = vec2(
-                metrics::DIALOG_BUTTON_MIN_WIDTH,
-                metrics::DIALOG_BUTTON_HEIGHT,
-            );
-            if ui.add_sized(size, egui::Button::new("OK")).clicked() {
-                close = true;
-            }
-        });
+        ui.add_space(10.0);
+        ok_button(ui)
     });
-    close || modal.should_close()
+    ok || close
 }
 
 #[cfg(test)]
@@ -318,6 +566,14 @@ mod tests {
             split_typed("/definitely/not/there"),
             (PathBuf::from("/definitely/not"), "there".to_owned())
         );
+    }
+
+    #[test]
+    fn parent_text_goes_one_folder_up() {
+        assert_eq!(parent_text("/home/a/b/").as_deref(), Some("/home/a/"));
+        assert_eq!(parent_text("/home/a/b").as_deref(), Some("/home/a/"));
+        assert_eq!(parent_text("/home").as_deref(), Some("/"));
+        assert_eq!(parent_text("/"), None);
     }
 
     #[test]

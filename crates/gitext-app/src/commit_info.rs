@@ -3,8 +3,21 @@
 //! Header lines and labels follow `CommitDataHeaderRenderer.Render`: Author, Date (or Author date
 //! plus Committer and Commit date when they differ), Commit hash, Children, Parents. Parent and
 //! child ids are shown abbreviated and are links that select that commit.
+//!
+//! Layout values come from `src/app/GitUI.Avalonia/CommitInfo/`:
+//!
+//! * `CommitInfo.axaml`: the header sits at `Margin="8,8,16,8"`; the message is a `Border`
+//!   (`pnlCommitMessage`) with `Padding="8"` on `GitExtensionsCommitMessageBackgroundBrush`, in a
+//!   `ScrollViewer` with the horizontal bar disabled (the message wraps).
+//! * `CommitInfoHeader.axaml`: `rtbRevisionHeader` has `LineHeight="15"` and `TextWrapping="NoWrap"`.
+//!   An `AvatarControl` column (`Margin="0,0,8,0"`) precedes it; it is not ported.
+//! * `Compat/AvaloniaThemeResources.cs:127`: the message background is the window colour darkened
+//!   by 4 % (white becomes `#F5F5F5`).
+//! * `CommitDataHeaderRenderer.Render` + `TabbedHeaderRenderStyleProvider`: captions are left
+//!   aligned, the values start at the widest caption plus two spaces, and the hash is plain UI-font
+//!   text.
 
-use egui::{Align, Layout, RichText, Sense, Ui, vec2};
+use egui::{Color32, FontId, Frame, Margin, RichText, Sense, Ui, vec2};
 use gitext_git::{ObjectId, Revision};
 use gitext_ui::theme::{metrics, palette};
 
@@ -14,10 +27,40 @@ use crate::repo::RepoView;
 /// Number of hex digits of an abbreviated id in the header (`ObjectId.ToShortString`).
 pub const SHORT_ID_LEN: usize = 8;
 
-/// The full message of a commit: subject, blank line, body.
+/// Background of the commit message panel: `GitExtensionsCommitMessageBackgroundBrush` =
+/// window colour `MakeDarkerBy(0.04)` (`Compat/AvaloniaThemeResources.cs:127`), white -> `#F5F5F5`.
+const MESSAGE_BG: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF5);
+/// `CommitInfoHeader.axaml`: `LineHeight="15"`.
+const LINE_HEIGHT: f32 = 15.0;
+/// `CommitInfo.axaml`: header `Margin="8,8,16,8"` (left, top, right, bottom).
+const HEADER_MARGIN: Margin = Margin {
+    left: 8,
+    top: 8,
+    right: 16,
+    bottom: 8,
+};
+/// `CommitInfo.axaml`: `pnlCommitMessage` `Padding="8"`.
+const MESSAGE_PADDING: i8 = 8;
+/// The captions that decide the width of the caption column (`TabbedHeaderRenderStyleProvider`
+/// measures every caption, with the plural "Children"/"Parents" as the longest forms).
+const CAPTIONS: [&str; 7] = [
+    "Author:",
+    "Author date:",
+    "Committer:",
+    "Commit date:",
+    "Commit hash:",
+    "Children:",
+    "Parents:",
+];
+
+/// The full message of a commit as GE shows it: `revision.Body ?? revision.Subject`
+/// (`CommitInfo.axaml.cs:433`). [`Revision::body`] already holds the whole message (git's `%B`,
+/// subject included), so it must not be prefixed with the subject again. It is `None` for
+/// single-line messages and for old commits whose body the log reader dropped; the detail loader
+/// re-reads the selected commit with all bodies kept.
 pub fn full_message(rev: &Revision) -> String {
     match rev.body.as_deref().map(str::trim_end) {
-        Some(body) if !body.is_empty() => format!("{}\n\n{}", rev.subject, body),
+        Some(body) if !body.is_empty() => body.to_owned(),
         _ => rev.subject.clone(),
     }
 }
@@ -26,26 +69,76 @@ fn person(name: &str, email: &str) -> String {
     format!("{name} <{email}>")
 }
 
-fn label_cell(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(palette().text));
+/// Width of the caption column: the widest caption plus two spaces.
+fn caption_width(ui: &Ui) -> f32 {
+    let font = FontId::proportional(metrics::UI_FONT_SIZE);
+    let measure = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), font.clone(), Color32::BLACK)
+            .size()
+            .x
+    };
+    let widest = CAPTIONS.iter().map(|c| measure(c)).fold(0.0, f32::max);
+    (widest + measure("  ")).ceil()
 }
 
-fn id_links(ui: &mut Ui, ids: &[ObjectId], goto: &mut Option<ObjectId>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        for id in ids {
-            let r = ui.add(
-                egui::Label::new(RichText::new(id.short(SHORT_ID_LEN)).color(palette().link))
-                    .sense(Sense::click()),
-            );
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(id.to_hex())
-                .clicked()
-            {
-                *goto = Some(*id);
-            }
+/// One header row, exactly [`LINE_HEIGHT`] tall: the caption at the left edge and the value
+/// starting at `value_x`.
+fn header_row(ui: &mut Ui, value_x: f32, caption: &str, value: impl FnOnce(&mut Ui)) {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), LINE_HEIGHT), Sense::hover());
+    let cell = |ui: &mut Ui, x0: f32, x1: f32, content: &mut dyn FnMut(&mut Ui)| {
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(row.left() + x0, row.top()),
+            egui::pos2(
+                (row.left() + x1).min(row.right()).max(row.left() + x0),
+                row.bottom(),
+            ),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+                content(ui);
+            },
+        );
+    };
+    cell(ui, 0.0, value_x, &mut |ui| {
+        ui.add(egui::Label::new(RichText::new(caption).color(palette().text)).extend());
+    });
+    let mut value = Some(value);
+    cell(ui, value_x, f32::MAX, &mut |ui| {
+        if let Some(v) = value.take() {
+            v(ui);
         }
     });
+}
+
+/// A plain text value.
+fn text_value(ui: &mut Ui, text: impl Into<String>) {
+    ui.add(egui::Label::new(RichText::new(text.into()).color(palette().text)).extend());
+}
+
+/// Abbreviated ids as links, separated by a space (`RenderObjectIds`).
+fn id_links(ui: &mut Ui, ids: &[ObjectId], goto: &mut Option<ObjectId>) {
+    for id in ids {
+        let r = ui.add(
+            egui::Label::new(
+                RichText::new(id.short(SHORT_ID_LEN))
+                    .color(palette().link)
+                    .underline(),
+            )
+            .extend()
+            .sense(Sense::click()),
+        );
+        if r.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(id.to_hex())
+            .clicked()
+        {
+            *goto = Some(*id);
+        }
+    }
 }
 
 /// Draw the commit info of the selection. Returns a commit the user asked to go to (parent link).
@@ -66,73 +159,108 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
     let same_author = rev.author == rev.committer && rev.author_email == rev.committer_email;
     let same_date = rev.author_time == rev.commit_time;
     let children = view.children_of(&rev.id);
+    let value_x = caption_width(ui);
 
-    egui::ScrollArea::both()
+    egui::ScrollArea::vertical()
         .id_salt("commit_info_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.add_space(4.0);
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(8, 0))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(12.0, 2.0);
-                    egui::Grid::new("commit_header")
-                        .num_columns(2)
-                        .spacing(vec2(12.0, 2.0))
-                        .show(ui, |ui| {
-                            label_cell(ui, "Author:");
-                            ui.label(person(&rev.author, &rev.author_email));
-                            ui.end_row();
-
-                            label_cell(ui, if same_date { "Date:" } else { "Author date:" });
-                            ui.label(fmt::relative_and_full(now, rev.author_time));
-                            ui.end_row();
-
-                            if !same_author {
-                                label_cell(ui, "Committer:");
-                                ui.label(person(&rev.committer, &rev.committer_email));
-                                ui.end_row();
-                            }
-                            if !same_date {
-                                label_cell(ui, "Commit date:");
-                                ui.label(fmt::relative_and_full(now, rev.commit_time));
-                                ui.end_row();
-                            }
-
-                            label_cell(ui, "Commit hash:");
-                            ui.label(RichText::new(rev.id.to_hex()).monospace());
-                            ui.end_row();
-
-                            if !children.is_empty() {
-                                label_cell(
-                                    ui,
-                                    if children.len() == 1 {
-                                        "Child:"
-                                    } else {
-                                        "Children:"
-                                    },
-                                );
-                                id_links(ui, &children, &mut goto);
-                                ui.end_row();
-                            }
-                            if !rev.parents.is_empty() {
-                                label_cell(
-                                    ui,
-                                    if rev.parents.len() == 1 {
-                                        "Parent:"
-                                    } else {
-                                        "Parents:"
-                                    },
-                                );
-                                id_links(ui, &rev.parents, &mut goto);
-                                ui.end_row();
-                            }
-                        });
-                    ui.add_space(8.0);
-                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                        ui.label(RichText::new(message).size(metrics::UI_FONT_SIZE));
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            Frame::NONE.inner_margin(HEADER_MARGIN).show(ui, |ui| {
+                header_row(ui, value_x, "Author:", |ui| {
+                    text_value(ui, person(&rev.author, &rev.author_email));
+                });
+                header_row(
+                    ui,
+                    value_x,
+                    if same_date { "Date:" } else { "Author date:" },
+                    |ui| text_value(ui, fmt::relative_and_full(now, rev.author_time)),
+                );
+                if !same_author {
+                    header_row(ui, value_x, "Committer:", |ui| {
+                        text_value(ui, person(&rev.committer, &rev.committer_email));
                     });
+                }
+                if !same_date {
+                    header_row(ui, value_x, "Commit date:", |ui| {
+                        text_value(ui, fmt::relative_and_full(now, rev.commit_time));
+                    });
+                }
+                header_row(ui, value_x, "Commit hash:", |ui| {
+                    text_value(ui, rev.id.to_hex());
+                });
+                if !children.is_empty() {
+                    let caption = if children.len() == 1 {
+                        "Child:"
+                    } else {
+                        "Children:"
+                    };
+                    header_row(ui, value_x, caption, |ui| {
+                        id_links(ui, &children, &mut goto);
+                    });
+                }
+                if !rev.parents.is_empty() {
+                    let caption = if rev.parents.len() == 1 {
+                        "Parent:"
+                    } else {
+                        "Parents:"
+                    };
+                    header_row(ui, value_x, caption, |ui| {
+                        id_links(ui, &rev.parents, &mut goto);
+                    });
+                }
+            });
+            let inner_width = (ui.available_width() - 2.0 * f32::from(MESSAGE_PADDING)).max(0.0);
+            Frame::NONE
+                .fill(MESSAGE_BG)
+                .inner_margin(Margin::same(MESSAGE_PADDING))
+                .show(ui, |ui| {
+                    ui.set_width(inner_width);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(message)
+                                .size(metrics::UI_FONT_SIZE)
+                                .color(palette().text),
+                        )
+                        .wrap(),
+                    );
                 });
         });
     goto
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rev(subject: &str, body: Option<&str>) -> Revision {
+        Revision {
+            id: ObjectId::from_hex(&[b'a'; 40]).unwrap(),
+            tree: ObjectId::from_hex(&[b'b'; 40]).unwrap(),
+            parents: Vec::new(),
+            author_time: 0,
+            commit_time: 0,
+            author: "A".into(),
+            author_email: "a@x".into(),
+            committer: "A".into(),
+            committer_email: "a@x".into(),
+            subject: subject.to_owned(),
+            body: body.map(str::to_owned),
+            has_multiline_message: body.is_some(),
+            refs: Vec::new(),
+            is_head: false,
+        }
+    }
+
+    #[test]
+    fn body_already_contains_the_subject_and_is_shown_alone() {
+        let r = rev("Add readme", Some("Add readme\n\nExplains the project.\n"));
+        assert_eq!(full_message(&r), "Add readme\n\nExplains the project.");
+    }
+
+    #[test]
+    fn single_line_and_dropped_bodies_fall_back_to_the_subject() {
+        assert_eq!(full_message(&rev("Just a subject", None)), "Just a subject");
+        assert_eq!(full_message(&rev("Subject", Some("  \n"))), "Subject");
+    }
 }
