@@ -1132,3 +1132,318 @@ fn a_very_large_file_is_only_shown_on_request() {
     });
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A file that is changed, renamed and appended to, and an unrelated commit on top.
+///
+/// The dates are [`NOTES_DATES`]; `docs/journal.txt` was `notes.txt` until "Rename notes".
+fn open_history_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
+    let dir = temp_dir(name);
+    git(&dir, NOTES_DATES[0].0, &["init", "-q", "-b", "main"]);
+    let commit = |date: usize, msg: &str| {
+        git(&dir, NOTES_DATES[date].0, &["add", "-A"]);
+        git(&dir, NOTES_DATES[date].0, &["commit", "-q", "-m", msg]);
+    };
+    let write = |file: &str, content: &str| std::fs::write(dir.join(file), content).unwrap();
+    write("notes.txt", "alpha\nbravo\ncharlie\necho\nfoxtrot\n");
+    commit(0, "Add notes");
+    write("notes.txt", "alpha\nBRAVO\ncharlie\necho\nfoxtrot\n");
+    commit(1, "Change bravo");
+    std::fs::create_dir(dir.join("docs")).unwrap();
+    git(
+        &dir,
+        NOTES_DATES[2].0,
+        &["mv", "notes.txt", "docs/journal.txt"],
+    );
+    commit(2, "Rename notes");
+    write(
+        "docs/journal.txt",
+        "alpha\nBRAVO\ncharlie\necho\nfoxtrot\ndelta\n",
+    );
+    commit(3, "Append delta");
+    write("other.txt", "other\n");
+    commit(3, "Add other");
+
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    // Wide, so that a file window can be moved aside; short steps, so that two clicks make a
+    // double click.
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1900.0, 900.0))
+        .with_step_dt(0.05)
+        .build_eframe(|_cc| app);
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    (h, dir)
+}
+
+/// Git's date argument and the same moment as a unix time.
+const NOTES_DATES: [(&str, i64); 4] = [
+    ("2020-01-01 12:00:00 +0000", 1_577_880_000),
+    ("2020-02-01 12:00:00 +0000", 1_580_558_400),
+    ("2020-03-01 12:00:00 +0000", 1_583_064_000),
+    ("2020-04-01 12:00:00 +0000", 1_585_742_400),
+];
+
+const JOURNAL: &str = "docs/journal.txt";
+
+/// The margin text of a block of commit `date`, with the old name if it had one.
+fn blame_label(date: usize, old_name: bool) -> String {
+    let date = gitext_app::fmt::full_date(NOTES_DATES[date].1);
+    let name = if old_name { " - notes.txt" } else { "" };
+    format!("{} - Ada Lovelace{name}", &date[..16])
+}
+
+/// The node inside the (only) file window.
+fn in_window<'a>(
+    h: &'a Harness<'_, GitExtApp>,
+    role: Role,
+    label: &'a str,
+) -> Option<egui_kittest::Node<'a>> {
+    h.query_by_role(Role::Window)?
+        .query_all_by_role_and_label(role, label)
+        .next()
+}
+
+fn wait_in_window(h: &mut Harness<'_, GitExtApp>, role: Role, label: &str) {
+    wait_for(h, label, |h| in_window(h, role, label).is_some());
+}
+
+fn click_in_window(h: &mut Harness<'_, GitExtApp>, role: Role, label: &str) {
+    wait_in_window(h, role, label);
+    in_window(h, role, label).unwrap().click();
+    h.step();
+    h.step();
+}
+
+/// Right click the node and pick `item` from the menu.
+fn pick_from_menu(h: &mut Harness<'_, GitExtApp>, role: Role, label: &str, item: &str) {
+    wait_for_label(h, role, label);
+    h.get_by_role_and_label(role, label).click_secondary();
+    h.step();
+    h.step();
+    click(h, Role::MenuItem, item);
+}
+
+fn commit_hex(dir: &Path, subject: &str) -> String {
+    let grep = format!("--grep={subject}");
+    git(dir, NOTES_DATES[0].0, &["log", "-1", "--format=%H", &grep])
+}
+
+#[test]
+fn blame_window_attributes_lines_and_steps_back_through_revisions() {
+    let (mut h, dir) = open_history_fixture("blame");
+    click(&mut h, Role::Tab, "File tree");
+    click(&mut h, Role::Button, "Expand docs");
+    pick_from_menu(&mut h, Role::TreeItem, JOURNAL, "Blame");
+    assert_eq!(h.state().window_titles(), [format!("Blame ({JOURNAL})")]);
+
+    // One label per block: the two commits from before the rename name the old file.
+    let delta = blame_label(3, false);
+    wait_in_window(&mut h, Role::Label, &delta);
+    let count = |h: &Harness<'_, GitExtApp>, label: &str| {
+        h.get_by_role(Role::Window)
+            .query_all_by_role_and_label(Role::Label, label)
+            .count()
+    };
+    assert_eq!(count(&h, &blame_label(0, true)), 2);
+    assert_eq!(count(&h, &blame_label(1, true)), 1);
+    assert_eq!(count(&h, &delta), 1);
+    let top = |h: &Harness<'_, GitExtApp>, role: Role, label: &str| {
+        in_window(h, role, label).unwrap().rect().center().y
+    };
+    // The labels sit on the lines of their commit.
+    for (line, label) in [("BRAVO", blame_label(1, true)), ("delta", delta.clone())] {
+        let line_y = top(&h, Role::ListItem, line);
+        assert!(
+            (line_y - top(&h, Role::Label, &label)).abs() < 1.0,
+            "{line}"
+        );
+    }
+
+    // The blamed revision is described above; clicking a line shows its commit instead.
+    let head = commit_hex(&dir, "Add other");
+    wait_in_window(&mut h, Role::Label, &head);
+    click_in_window(&mut h, Role::ListItem, "BRAVO");
+    wait_in_window(&mut h, Role::Label, &commit_hex(&dir, "Change bravo"));
+
+    // Pointing at the margin describes the commit.
+    in_window(&h, Role::Label, &delta).unwrap().hover();
+    let hash = format!("Commit hash: {}", &commit_hex(&dir, "Append delta")[..8]);
+    wait_for(&mut h, "the tooltip", |h| {
+        h.query_by_label_contains(&hash).is_some()
+    });
+
+    // "Blame previous revision" of the appended line: the file before "Append delta".
+    in_window(&h, Role::ListItem, "delta")
+        .unwrap()
+        .click_secondary();
+    h.step();
+    h.step();
+    click(&mut h, Role::MenuItem, "Blame previous revision");
+    wait_for(&mut h, "the previous blame", |h| {
+        in_window(h, Role::ListItem, "foxtrot").is_some()
+            && in_window(h, Role::ListItem, "delta").is_none()
+    });
+    assert!(in_window(&h, Role::Label, &delta).is_none());
+
+    // A double click does the same: before "Change bravo" the line was lower case.
+    in_window(&h, Role::ListItem, "BRAVO").unwrap().click();
+    h.step();
+    in_window(&h, Role::ListItem, "BRAVO").unwrap().click();
+    h.step();
+    wait_in_window(&mut h, Role::ListItem, "bravo");
+    assert!(in_window(&h, Role::ListItem, "BRAVO").is_none());
+
+    // Escape closes the window; the main one stays.
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().window_titles().is_empty());
+    assert!(h.query_by_role(Role::Window).is_none());
+    assert!(has(&h, Role::TreeItem, JOURNAL));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn file_history_window_follows_the_rename_and_shows_each_revision() {
+    let (mut h, dir) = open_history_fixture("history");
+    row(&h, "Append delta").click();
+    h.step();
+    click(&mut h, Role::Tab, "Diff");
+    pick_from_menu(&mut h, Role::ListItem, JOURNAL, "File history");
+
+    let work_tree = h.state().repo().unwrap().work_tree();
+    let title = format!("File History - {JOURNAL} - {}", work_tree.display());
+    assert_eq!(h.state().window_titles(), std::slice::from_ref(&title));
+
+    // The commits that touched the file, newest first, across the rename.
+    let subjects = ["Append delta", "Rename notes", "Change bravo", "Add notes"];
+    wait_in_window(&mut h, Role::Row, "Add notes");
+    let rows = subjects.map(|s| in_window(&h, Role::Row, s).expect(s).rect().top());
+    assert!(rows.is_sorted(), "{rows:?}");
+    assert!(in_window(&h, Role::Row, "Add other").is_none());
+
+    // It opens on the Diff page of the commit it was opened from.
+    wait_in_window(&mut h, Role::ListItem, "+delta");
+
+    // A row before the rename: its patch, and the old name in the title.
+    click_in_window(&mut h, Role::Row, "Change bravo");
+    wait_in_window(&mut h, Role::ListItem, "+BRAVO");
+    assert!(in_window(&h, Role::ListItem, "-bravo").is_some());
+    assert!(h.state().window_titles()[0].contains("(notes.txt)"));
+
+    // The file as it was then.
+    click_in_window(&mut h, Role::Tab, "View");
+    wait_in_window(&mut h, Role::ListItem, "BRAVO");
+    assert!(in_window(&h, Role::ListItem, "delta").is_none());
+
+    // Its blame then: two commits, neither under another name.
+    click_in_window(&mut h, Role::Tab, "Blame");
+    wait_in_window(&mut h, Role::Label, &blame_label(1, false));
+    assert!(in_window(&h, Role::Label, &blame_label(0, false)).is_some());
+    // "Blame previous revision" moves the list to the older commit.
+    in_window(&h, Role::ListItem, "BRAVO")
+        .unwrap()
+        .click_secondary();
+    h.step();
+    h.step();
+    click(&mut h, Role::MenuItem, "Blame previous revision");
+    wait_in_window(&mut h, Role::ListItem, "bravo");
+    let selected = |h: &Harness<'_, GitExtApp>, subject: &str| {
+        in_window(h, Role::Row, subject)
+            .unwrap()
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(selected(&h, "Add notes"));
+
+    click_in_window(&mut h, Role::Tab, "Commit");
+    wait_in_window(&mut h, Role::Label, &commit_hex(&dir, "Add notes"));
+
+    // The keyboard moves in the list.
+    click_in_window(&mut h, Role::Row, "Change bravo");
+    h.key_press(Key::ArrowUp);
+    h.step();
+    h.step();
+    assert!(selected(&h, "Rename notes"));
+    click_in_window(&mut h, Role::Tab, "Diff");
+    wait_in_window(&mut h, Role::ListItem, "rename from notes.txt");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn both_tabs_offer_history_and_blame_by_menu_and_hotkey() {
+    let (mut h, dir) = open_history_fixture("entry-points");
+    let work_tree = h.state().repo().unwrap().work_tree();
+    let history = |path: &str| format!("File History - {path} - {}", work_tree.display());
+
+    click(&mut h, Role::Tab, "Diff");
+    // HEAD changes only other.txt. H is the history, B the blame, as in GE.
+    click(&mut h, Role::ListItem, "other.txt");
+    h.key_press(Key::H);
+    h.step();
+    h.step();
+    assert_eq!(h.state().window_titles(), [history("other.txt")]);
+    wait_in_window(&mut h, Role::Row, "Add other");
+
+    // Move the window aside and open a second one: they are independent.
+    let title_bar = h.get_by_role(Role::Window).rect().center_top() + egui::vec2(0.0, 12.0);
+    let aside = title_bar + egui::vec2(900.0, 0.0);
+    h.drag_at(title_bar);
+    h.step();
+    h.hover_at(aside);
+    h.step();
+    h.drop_at(aside);
+    h.run();
+    pick_from_menu(&mut h, Role::ListItem, "other.txt", "Blame");
+    assert_eq!(
+        h.state().window_titles(),
+        [history("other.txt"), "Blame (other.txt)".to_owned()]
+    );
+    wait_for_label(&mut h, Role::Label, &blame_label(3, false));
+    // Escape closes the one that has the keyboard only.
+    h.get_by_role_and_label(Role::Window, "Blame (other.txt)")
+        .get_by_role_and_label(Role::ListItem, "other")
+        .click();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().window_titles(), [history("other.txt")]);
+    in_window(&h, Role::Row, "Add other").unwrap().click();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().window_titles().is_empty());
+
+    // The file tree: B on a file.
+    click(&mut h, Role::Tab, "File tree");
+    click(&mut h, Role::TreeItem, "other.txt");
+    h.key_press(Key::B);
+    h.step();
+    h.step();
+    assert_eq!(h.state().window_titles(), ["Blame (other.txt)"]);
+    wait_in_window(&mut h, Role::ListItem, "other");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().window_titles().is_empty());
+
+    // A folder has a history but nothing to blame.
+    h.get_by_role_and_label(Role::TreeItem, "docs")
+        .click_secondary();
+    h.step();
+    h.step();
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Blame")
+            .accesskit_node()
+            .is_disabled()
+    );
+    click(&mut h, Role::MenuItem, "File history");
+    assert_eq!(h.state().window_titles(), [history("docs")]);
+    wait_in_window(&mut h, Role::Row, "Rename notes");
+    assert!(in_window(&h, Role::Tab, "Commit").is_some());
+    assert!(in_window(&h, Role::Tab, "Diff").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}

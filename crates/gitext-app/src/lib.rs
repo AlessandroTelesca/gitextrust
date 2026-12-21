@@ -17,6 +17,9 @@
 //! | `browse` | shared state and background reads of the Diff and File tree tabs |
 //! | `diff_tab` | the Diff tab: changed files and their patches |
 //! | `tree_tab` | the File tree tab: the commit's tree and file contents |
+//! | `windows` | the Blame and File history windows (egui viewports) |
+//! | `blame_view` | the blame of one file with the commit info above it |
+//! | `history_window` | the content of the File history window |
 //! | [`dialogs`] | open-repository folder browser, About, message box |
 //! | [`config`] | recent repositories and window geometry files |
 //! | [`fmt`] | relative and absolute dates |
@@ -32,6 +35,7 @@
 //!   kept) or `LoadState::Failed` (reading the history failed; shown in the grid).
 
 pub mod bench;
+mod blame_view;
 mod browse;
 pub mod commit_info;
 pub mod config;
@@ -40,14 +44,16 @@ mod diff_tab;
 pub mod fmt;
 pub mod graph_paint;
 pub mod grid;
+mod history_window;
 pub mod left_panel;
 pub mod repo;
 mod tree_tab;
 mod ui_chrome;
+mod windows;
 
 use std::path::{Path, PathBuf};
 
-use egui::{Context, Key, Modifiers, Panel};
+use egui::{Context, Key, Modifiers, Panel, ViewportId};
 use gitext_git::{GitError, discover};
 use gitext_ui::theme::metrics;
 use gitext_ui::{Icon, fonts, theme, widgets};
@@ -124,6 +130,8 @@ pub struct GitExtApp {
     pending_open: Option<(PathBuf, bool)>,
     title: String,
     geometry: Option<WindowGeometry>,
+    /// The open blame and file history windows; they outlive the repository view.
+    windows: windows::Windows,
 }
 
 impl Default for GitExtApp {
@@ -184,6 +192,7 @@ impl GitExtApp {
             pending_open,
             title: APP_TITLE.to_owned(),
             geometry: None,
+            windows: windows::Windows::default(),
         }
     }
 
@@ -220,6 +229,11 @@ impl GitExtApp {
         }
     }
 
+    /// The titles of the open blame and file history windows, oldest first.
+    pub fn window_titles(&self) -> Vec<String> {
+        self.windows.titles()
+    }
+
     /// Ask the app to open `path` (or the repository containing it) on the next frame.
     pub fn request_open(&mut self, path: impl Into<PathBuf>) {
         self.pending_open = Some((path.into(), true));
@@ -231,7 +245,11 @@ impl GitExtApp {
             Ok(info) => {
                 self.recent.push(&info.work_tree);
                 let wake_ctx = ctx.clone();
-                self.repo = Some(RepoView::open(info, move || wake_ctx.request_repaint()));
+                // Always the root: `request_repaint` from a thread would hit whichever window is
+                // being drawn at that moment.
+                self.repo = Some(RepoView::open(info, move || {
+                    wake_ctx.request_repaint_of(ViewportId::ROOT);
+                }));
                 self.grid = GridState::default();
                 ctx.request_repaint();
             }
@@ -289,7 +307,9 @@ impl GitExtApp {
                     if let Some(r) = &mut self.repo {
                         let wake_ctx = ctx.clone();
                         let row = r.index_of(&id).and_then(|_| r.graph.try_get_row_index(&id));
-                        r.select(id, row, move || wake_ctx.request_repaint());
+                        r.select(id, row, move || {
+                            wake_ctx.request_repaint_of(ViewportId::ROOT)
+                        });
                         if let Some(row) = row {
                             self.grid.reveal_row(row);
                         }
@@ -327,7 +347,9 @@ impl GitExtApp {
         };
         if r.index_of(&head).is_some() {
             let wake_ctx = ctx.clone();
-            r.select(head, None, move || wake_ctx.request_repaint());
+            r.select(head, None, move || {
+                wake_ctx.request_repaint_of(ViewportId::ROOT)
+            });
         }
     }
 
@@ -377,6 +399,13 @@ impl GitExtApp {
 
         self.show_dialog(&ctx, &mut actions);
         self.apply(&ctx, actions);
+
+        if let Some(r) = &mut self.repo
+            && let Some(request) = r.browse.open.take()
+        {
+            self.windows.open(&ctx, &r.info, r.refs.clone(), request);
+        }
+        self.windows.show(&ctx);
     }
 
     fn show_dialog(&mut self, ctx: &Context, actions: &mut Vec<Action>) {

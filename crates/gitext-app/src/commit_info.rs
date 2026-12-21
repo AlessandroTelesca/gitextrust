@@ -143,7 +143,6 @@ fn id_links(ui: &mut Ui, ids: &[ObjectId], goto: &mut Option<ObjectId>) {
 
 /// Draw the commit info of the selection. Returns a commit the user asked to go to (parent link).
 pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
-    let mut goto = None;
     let Some(rev) = view.selected_revision() else {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -155,10 +154,21 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
     // The list holds the body only for recent commits; the loader fetches the full message.
     let full = view.detail.full(&rev.id);
     let message = full_message(full.unwrap_or(rev));
+    let children = view.children_of(&rev.id);
+    show_revision(ui, rev, message, &children)
+}
+
+/// Draw the header and `message` of `rev`. Returns a commit the user asked to go to.
+pub(crate) fn show_revision(
+    ui: &mut Ui,
+    rev: &Revision,
+    message: String,
+    children: &[ObjectId],
+) -> Option<ObjectId> {
+    let mut goto = None;
     let now = fmt::now_unix();
     let same_author = rev.author == rev.committer && rev.author_email == rev.committer_email;
     let same_date = rev.author_time == rev.commit_time;
-    let children = view.children_of(&rev.id);
     let value_x = caption_width(ui);
     // `CommitInfo.axaml:42-46`: the grid is `HorizontalAlignment="Left"`, so the message panel is
     // only as wide as the wider of the header and the (wrapped) message.
@@ -188,7 +198,7 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
             f32::INFINITY,
         ));
     }
-    for ids in [&children, &rev.parents] {
+    for ids in [children, &rev.parents[..]] {
         // Abbreviated ids with a 4 px gap each (`header_row` item spacing).
         let w: f32 = ids
             .iter()
@@ -234,7 +244,7 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
                     "Children:"
                 };
                 header_row(ui, value_x, caption, |ui| {
-                    id_links(ui, &children, &mut goto);
+                    id_links(ui, children, &mut goto);
                 });
             }
             if !rev.parents.is_empty() {

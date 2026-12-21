@@ -7,6 +7,7 @@
 //! (avatars need network access; notes are off by default).
 
 use std::borrow::Borrow;
+use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
@@ -191,7 +192,7 @@ impl Columns {
     }
 }
 
-fn paint_text(
+pub(crate) fn paint_text(
     painter: &Painter,
     left: f32,
     center_y: f32,
@@ -219,6 +220,74 @@ fn paint_text(
         color,
     );
     w
+}
+
+/// The message column of one row: ref labels first, then the subject. Returns where the labels
+/// are and their names, for accessibility nodes and clicks.
+pub(crate) fn paint_message<'a>(
+    painter: &Painter,
+    cell: Rect,
+    refs: &'a [Arc<GitRef>],
+    subject: &str,
+    font: FontId,
+    text_color: Color32,
+    row_selected: bool,
+) -> Vec<(Rect, &'a str)> {
+    let mut x = cell.left() + COLUMN_LEFT_MARGIN.min(2.0);
+    let msg_right = cell.right() - 2.0;
+    let opts = widgets::RefLabelOptions {
+        row_selected,
+        ..Default::default()
+    };
+    let mut ref_nodes: Vec<(Rect, &str)> = Vec::new();
+    for group in group_refs(refs) {
+        if x >= msg_right {
+            break;
+        }
+        let label_cell = Rect::from_min_max(pos2(x, cell.top()), pos2(msg_right, cell.bottom()));
+        let row_rect = |r: Rect| {
+            Rect::from_min_max(pos2(r.left(), cell.top()), pos2(r.right(), cell.bottom()))
+        };
+        match group {
+            RefGroup::Single(r) => {
+                let name = r.short_name();
+                let paint =
+                    widgets::paint_ref_label_at(painter, label_cell, name, label_kind(r), &opts);
+                if let Some(capsule) = paint.capsule {
+                    ref_nodes.push((row_rect(capsule), name));
+                }
+                x += paint.used;
+            }
+            RefGroup::Nestled { local, remote } => {
+                let paint = widgets::paint_nestled_ref_label(
+                    painter,
+                    label_cell,
+                    local.short_name(),
+                    label_kind(local),
+                    remote.remote().unwrap_or_else(|| remote.short_name()),
+                    &opts,
+                );
+                if let Some(r) = paint.local {
+                    ref_nodes.push((row_rect(r), local.short_name()));
+                }
+                if let Some(r) = paint.remote {
+                    // The accessible name stays the full ref name, `origin/main`.
+                    ref_nodes.push((row_rect(r), remote.short_name()));
+                }
+                x += paint.used;
+            }
+        }
+    }
+    paint_text(
+        painter,
+        x,
+        cell.center().y,
+        msg_right,
+        subject,
+        font,
+        text_color,
+    );
+    ref_nodes
 }
 
 /// Round `v` (points) to a whole device pixel.
@@ -275,7 +344,8 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
     let mut selection_changed = false;
     let wake = {
         let ctx = ctx.clone();
-        move || ctx.request_repaint()
+        // The root window, whichever window happens to be drawn when the thread is done.
+        move || ctx.request_repaint_of(egui::ViewportId::ROOT)
     };
 
     if has_focus {
@@ -447,66 +517,14 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
                 paint_graph_row(&painter, graph_cell, pr, cell, p.text);
             }
 
-            // Message: ref labels first, then the subject.
-            let mut x = cols.message.0 + COLUMN_LEFT_MARGIN.min(2.0);
-            let msg_right = cols.message.1 - 2.0;
-            let opts = widgets::RefLabelOptions {
-                row_selected: selected && has_focus,
-                ..Default::default()
-            };
-            let mut ref_nodes: Vec<(Rect, &str)> = Vec::new();
-            for group in group_refs(&rev.refs) {
-                if x >= msg_right {
-                    break;
-                }
-                let label_cell =
-                    Rect::from_min_max(pos2(x, rect.top()), pos2(msg_right, rect.bottom()));
-                let row_rect = |r: Rect| {
-                    Rect::from_min_max(pos2(r.left(), rect.top()), pos2(r.right(), rect.bottom()))
-                };
-                match group {
-                    RefGroup::Single(r) => {
-                        let name = r.short_name();
-                        let paint = widgets::paint_ref_label_at(
-                            &painter,
-                            label_cell,
-                            name,
-                            label_kind(r),
-                            &opts,
-                        );
-                        if let Some(capsule) = paint.capsule {
-                            ref_nodes.push((row_rect(capsule), name));
-                        }
-                        x += paint.used;
-                    }
-                    RefGroup::Nestled { local, remote } => {
-                        let paint = widgets::paint_nestled_ref_label(
-                            &painter,
-                            label_cell,
-                            local.short_name(),
-                            label_kind(local),
-                            remote.remote().unwrap_or_else(|| remote.short_name()),
-                            &opts,
-                        );
-                        if let Some(r) = paint.local {
-                            ref_nodes.push((row_rect(r), local.short_name()));
-                        }
-                        if let Some(r) = paint.remote {
-                            // The accessible name stays the full ref name, `origin/main`.
-                            ref_nodes.push((row_rect(r), remote.short_name()));
-                        }
-                        x += paint.used;
-                    }
-                }
-            }
-            paint_text(
+            let ref_nodes = paint_message(
                 &painter,
-                x,
-                cy,
-                msg_right,
+                Rect::from_x_y_ranges(cols.message.0..=cols.message.1, rect.y_range()),
+                &rev.refs,
                 &rev.subject,
                 font.clone(),
                 text_color,
+                selected && has_focus,
             );
 
             paint_text(

@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Color32, EventFilter, FontId, Id, Key, Modifiers, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2,
+    Color32, EventFilter, FontId, Id, Key, Modifiers, Rect, Response, Role, Sense, Ui, WidgetInfo,
+    pos2, vec2,
 };
 use gitext_git::{
     ChangeStatus, ChangedFile, CommandCache, DiffSpec, FileDiff, GitRunner, LineKind, ObjectId,
@@ -21,8 +22,10 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
 use crate::browse::{
-    Browse, ListScroll, Loaded, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
+    Browse, ListScroll, Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
 };
+use crate::ui_chrome::{context_menu, menu_item};
+use crate::windows::{OpenRequest, PathKind, WindowKind};
 
 /// Height of one file row (a 16 px icon and 1 px above and below).
 const ROW_HEIGHT: f32 = 18.0;
@@ -40,9 +43,9 @@ pub(crate) type FileList = Vec<ChangedFile>;
 /// Which patch is meant.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DiffKey {
-    commit: ObjectId,
-    path: PathBuf,
-    old_path: Option<PathBuf>,
+    pub(crate) commit: ObjectId,
+    pub(crate) path: PathBuf,
+    pub(crate) old_path: Option<PathBuf>,
 }
 
 /// What the viewer shows for a [`DiffKey`].
@@ -132,7 +135,10 @@ pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>) {
         ui,
         "diff_file_list",
         browse,
-        |ui, browse| file_list(ui, &mut browse.diff, commit, files.as_ref()),
+        |ui, browse| {
+            let open = file_list(ui, &mut browse.diff, commit, files.as_ref());
+            browse.open = open.or(browse.open.take());
+        },
         |ui, browse| {
             if let Some(Ok(files)) = &files {
                 viewer(ui, browse, commit, files);
@@ -204,13 +210,36 @@ fn row_label(file: &ChangedFile) -> String {
     }
 }
 
-/// The filter box and the flat list of files.
+/// What a file window is asked to show for `file`.
+fn open_request(kind: WindowKind, commit: ObjectId, file: &ChangedFile) -> Option<OpenRequest> {
+    let path_kind = if file.is_submodule {
+        PathKind::Submodule
+    } else {
+        PathKind::File
+    };
+    // There is nothing to blame in a file the commit deleted, nor in a submodule.
+    if kind == WindowKind::Blame && !can_blame(file) {
+        return None;
+    }
+    Some(OpenRequest {
+        kind,
+        commit,
+        path: file.path.clone(),
+        path_kind,
+    })
+}
+
+fn can_blame(file: &ChangedFile) -> bool {
+    !file.is_submodule && file.status != ChangeStatus::Deleted
+}
+
+/// The filter box and the flat list of files. Returns a window the user asked for.
 fn file_list(
     ui: &mut Ui,
     tab: &mut DiffTab,
     commit: ObjectId,
     files: Option<&Result<Arc<FileList>, String>>,
-) {
+) -> Option<OpenRequest> {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     ui.add_sized(
         vec2(ui.available_width(), FILTER_HEIGHT),
@@ -218,10 +247,16 @@ fn file_list(
     )
     .accessible_name("Filter files");
     let files = match files {
-        None => return note(ui, "Loading…"),
-        Some(Err(e)) => return note(ui, e),
-        Some(Ok(files)) if files.is_empty() => return note(ui, "No changes"),
-        Some(Ok(files)) => files,
+        Some(Ok(files)) if !files.is_empty() => files,
+        other => {
+            let text = match other {
+                None => "Loading…",
+                Some(Err(e)) => e,
+                Some(Ok(_)) => "No changes",
+            };
+            note(ui, text);
+            return None;
+        }
     };
     let visible = tab.visible(files);
     let mut current = tab.current(files, &visible);
@@ -230,6 +265,7 @@ fn file_list(
     let list_id = ui.make_persistent_id("diff_file_focus");
     ui.interact(area, list_id, Sense::focusable_noninteractive());
     let mut focused = ui.memory(|m| m.has_focus(list_id));
+    let mut open = None;
     if focused && !visible.is_empty() {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
@@ -263,6 +299,17 @@ fn file_list(
             current = Some(visible[row]);
             tab.preferred = Some(files[visible[row]].path.clone());
         }
+        // GE's hotkeys of the file list: H for the history, B for the blame.
+        let hotkey = ui.input_mut(|i| {
+            [(Key::H, WindowKind::History), (Key::B, WindowKind::Blame)]
+                .into_iter()
+                .find(|(key, _)| i.consume_key(Modifiers::NONE, *key))
+        });
+        if let Some((_, kind)) = hotkey
+            && let Some(i) = current
+        {
+            open = open_request(kind, commit, &files[i]);
+        }
     }
 
     // Like GE, the file shown is followed to the next commit even if it was never clicked.
@@ -284,10 +331,25 @@ fn file_list(
             for row in range {
                 let i = visible[row];
                 let selected = current == Some(i);
-                if file_row(ui, list_id, &files[i], selected, focused) {
+                let file = &files[i];
+                let response = file_row(ui, list_id, file, selected, focused);
+                // A right click selects too, so the menu acts on what is highlighted.
+                if response.clicked() || response.secondary_clicked() {
                     clicked = Some(i);
                     focused = true;
                 }
+                context_menu(&response, |ui| {
+                    let history =
+                        menu_item(ui, Some(Icon::FileHistory), "File history", Some("H"), true);
+                    if history.clicked() {
+                        open = open_request(WindowKind::History, commit, file);
+                    }
+                    let blame =
+                        menu_item(ui, Some(Icon::Blame), "Blame", Some("B"), can_blame(file));
+                    if blame.clicked() {
+                        open = open_request(WindowKind::Blame, commit, file);
+                    }
+                });
             }
         },
     );
@@ -297,10 +359,11 @@ fn file_list(
         tab.shown = Some((commit, files[i].path.clone()));
         ui.ctx().request_repaint();
     }
+    open
 }
 
-/// One row; `true` if it was clicked.
-fn file_row(ui: &mut Ui, list: Id, file: &ChangedFile, selected: bool, focused: bool) -> bool {
+/// One row.
+fn file_row(ui: &mut Ui, list: Id, file: &ChangedFile, selected: bool, focused: bool) -> Response {
     let p = palette();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
     let label = row_label(file);
@@ -366,9 +429,7 @@ fn file_row(ui: &mut Ui, list: Id, file: &ChangedFile, selected: bool, focused: 
     }
     let y = (rect.center().y - galley.size().y / 2.0).round();
     painter.galley(pos2(rect.left() + TEXT_X, y), galley, text);
-    let clicked = response.clicked();
-    response.on_hover_text(label);
-    clicked
+    response.on_hover_text(label)
 }
 
 /// `text` with its first `count` characters replaced by an ellipsis.
@@ -397,12 +458,31 @@ fn viewer(ui: &mut Ui, browse: &mut Browse, commit: ObjectId, files: &[ChangedFi
         old_path: file.old_path.clone(),
     };
     let tab = &mut browse.diff;
+    patch_view(
+        ui,
+        "diff_tab_view",
+        &mut browse.loader,
+        &mut tab.contents,
+        &mut tab.forced,
+        &mut tab.view,
+        key,
+    );
+}
+
+/// The patch `key` from the cache, or its read in the background.
+pub(crate) fn patch_view(
+    ui: &mut Ui,
+    id: &str,
+    loader: &mut Loader,
+    contents: &mut Recent<DiffKey, DiffContent>,
+    forced: &mut HashSet<DiffKey>,
+    view: &mut DiffViewState,
+    key: DiffKey,
+) {
     let mut show_anyway = false;
-    match tab.contents.get(&key) {
+    match contents.get(&key) {
         Some(DiffContent::Document(doc)) => {
-            DiffView::new(doc)
-                .id_salt("diff_tab_view")
-                .show(ui, &mut tab.view);
+            DiffView::new(doc).id_salt(id).show(ui, view);
         }
         Some(DiffContent::Message(message)) => {
             show_anyway =
@@ -410,8 +490,8 @@ fn viewer(ui: &mut Ui, browse: &mut Browse, commit: ObjectId, files: &[ChangedFi
         }
         None => {
             note(ui, "Loading…");
-            let force = tab.forced.contains(&key);
-            browse.loader.request(Slot::Diff, move |runner, cache| {
+            let force = forced.contains(&key);
+            loader.request(Slot::Diff, move |runner, cache| {
                 let content = load_diff(runner, cache, &key, force);
                 Loaded::Diff(key, content)
             });
@@ -419,8 +499,8 @@ fn viewer(ui: &mut Ui, browse: &mut Browse, commit: ObjectId, files: &[ChangedFi
         }
     }
     if show_anyway {
-        tab.contents.take(&key);
-        tab.forced.insert(key);
+        contents.take(&key);
+        forced.insert(key);
         ui.ctx().request_repaint();
     }
 }

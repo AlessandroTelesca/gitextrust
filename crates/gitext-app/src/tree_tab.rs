@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{
-    EventFilter, FontId, Id, Key, Modifiers, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
-    pos2, vec2,
+    EventFilter, FontId, Id, Key, Modifiers, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
+    WidgetInfo, pos2, vec2,
 };
 use gitext_git::{
     CommandCache, EntryKind, GitRunner, ObjectId, TreeEntry, is_binary, list_tree, read_blob,
@@ -18,12 +18,14 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons};
 
 use crate::browse::{
-    Browse, ListScroll, Loaded, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
+    Browse, ListScroll, Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
 };
 use crate::left_panel::{
     CHEVRON_MARGIN, CHEVRON_WIDTH, ICON_TEXT_GAP, ROW_HEIGHT, SELECTION_INSET, paint_chevron,
     row_content_x,
 };
+use crate::ui_chrome::{context_menu, menu_item};
+use crate::windows::{OpenRequest, PathKind, WindowKind};
 
 /// The entries of one directory, folders first.
 pub(crate) type Listing = Result<Arc<Vec<TreeEntry>>, String>;
@@ -183,7 +185,10 @@ pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>) {
         ui,
         "file_tree_list",
         browse,
-        |ui, browse| tree(ui, &mut browse.tree, commit),
+        |ui, browse| {
+            let open = tree(ui, &mut browse.tree, commit);
+            browse.open = open.or(browse.open.take());
+        },
         |ui, browse| viewer(ui, browse, commit),
     );
 }
@@ -231,17 +236,37 @@ fn keyboard(ui: &Ui, rows: &[Row], selected: Option<usize>, page: usize) -> Opti
     })
 }
 
-/// The tree pane.
-fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) {
-    let Some(map) = tab.listings.get(&commit) else {
-        return note(ui, "Loading…");
+/// What a file window is asked to show for `row`.
+fn open_request(kind: WindowKind, commit: ObjectId, row: &Row) -> Option<OpenRequest> {
+    let path_kind = match row.kind {
+        EntryKind::Tree => PathKind::Folder,
+        EntryKind::Commit => PathKind::Submodule,
+        EntryKind::Blob | EntryKind::Symlink => PathKind::File,
     };
-    match map.get(Path::new("")) {
-        None => return note(ui, "Loading…"),
-        Some(Err(e)) => return note(ui, e),
-        Some(Ok(entries)) if entries.is_empty() => return note(ui, "No files"),
-        Some(Ok(_)) => {}
+    if kind == WindowKind::Blame && path_kind != PathKind::File {
+        return None;
     }
+    Some(OpenRequest {
+        kind,
+        commit,
+        path: row.path.clone(),
+        path_kind,
+    })
+}
+
+/// The tree pane. Returns a window the user asked for.
+fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) -> Option<OpenRequest> {
+    let problem = match tab.listings.get(&commit).and_then(|m| m.get(Path::new(""))) {
+        None => Some("Loading…".to_owned()),
+        Some(Err(e)) => Some(e.clone()),
+        Some(Ok(entries)) if entries.is_empty() => Some("No files".to_owned()),
+        Some(Ok(_)) => None,
+    };
+    if let Some(problem) = problem {
+        note(ui, &problem);
+        return None;
+    }
+    let map = tab.listings.get(&commit)?;
     let mut rows = Vec::new();
     flatten(map, &tab.expanded, Path::new(""), 0, &mut rows);
 
@@ -255,6 +280,7 @@ fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) {
         .and_then(|s| rows.iter().position(|r| &r.path == s));
     let mut command = None;
     let mut by_keyboard = false;
+    let mut open = None;
     if focused {
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
@@ -268,6 +294,17 @@ fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) {
         });
         command = keyboard(ui, &rows, selected, tab.scroll.page(ROW_HEIGHT));
         by_keyboard = command.is_some();
+        // GE's hotkeys of the file tree: H for the history, B for the blame.
+        let hotkey = ui.input_mut(|i| {
+            [(Key::H, WindowKind::History), (Key::B, WindowKind::Blame)]
+                .into_iter()
+                .find(|(key, _)| i.consume_key(Modifiers::NONE, *key))
+        });
+        if let Some((_, kind)) = hotkey
+            && let Some(at) = selected
+        {
+            open = open_request(kind, commit, &rows[at]);
+        }
     }
 
     tab.scroll.show(
@@ -279,11 +316,24 @@ fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) {
             for i in range {
                 let row = &rows[i];
                 let is_selected = selected == Some(i);
-                if let Some(c) = tree_row(ui, tree_id, i, row, is_selected, focused) {
+                let (c, response) = tree_row(ui, tree_id, i, row, is_selected, focused);
+                if let Some(c) = c {
                     command = Some(c);
                     focused = true;
                     ui.memory_mut(|m| m.request_focus(tree_id));
                 }
+                context_menu(&response, |ui| {
+                    let history =
+                        menu_item(ui, Some(Icon::FileHistory), "File history", Some("H"), true);
+                    if history.clicked() {
+                        open = open_request(WindowKind::History, commit, row);
+                    }
+                    let can_blame = matches!(row.kind, EntryKind::Blob | EntryKind::Symlink);
+                    let blame = menu_item(ui, Some(Icon::Blame), "Blame", Some("B"), can_blame);
+                    if blame.clicked() {
+                        open = open_request(WindowKind::Blame, commit, row);
+                    }
+                });
             }
         },
     );
@@ -301,9 +351,10 @@ fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) {
         Some(Command::Collapse(i)) => {
             tab.expanded.remove(&rows[i].path);
         }
-        None => return,
+        None => return open,
     }
     ui.ctx().request_repaint();
+    open
 }
 
 /// One row: chevron, icon and name. A click selects; the chevron or a double click opens and
@@ -315,7 +366,7 @@ fn tree_row(
     row: &Row,
     selected: bool,
     focused: bool,
-) -> Option<Command> {
+) -> (Option<Command>, Response) {
     let p = palette();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
     let x0 = rect.left() + row_content_x(row.depth);
@@ -348,7 +399,7 @@ fn tree_row(
     if command.is_none() {
         if folder && response.double_clicked() {
             command = Some(toggle());
-        } else if response.clicked() {
+        } else if response.clicked() || response.secondary_clicked() {
             command = Some(Command::Select(index));
         }
     }
@@ -388,7 +439,7 @@ fn tree_row(
     let y = (rect.center().y - galley.size().y / 2.0).round();
     ui.painter()
         .galley(pos2(icon.right() + ICON_TEXT_GAP, y), galley, p.text);
-    command
+    (command, response)
 }
 
 /// The contents of the selected file.
@@ -397,13 +448,31 @@ fn viewer(ui: &mut Ui, browse: &mut Browse, commit: ObjectId) {
     let Some(path) = tab.selected.clone() else {
         return;
     };
-    let key = (commit, path);
+    file_view(
+        ui,
+        "file_tree_view",
+        &mut browse.loader,
+        &mut tab.contents,
+        &mut tab.forced,
+        &mut tab.view,
+        (commit, path),
+    );
+}
+
+/// The contents of the file `key` (commit, path) from the cache, or their read in the background.
+pub(crate) fn file_view(
+    ui: &mut Ui,
+    id: &str,
+    loader: &mut Loader,
+    contents: &mut Recent<(ObjectId, PathBuf), FileContent>,
+    forced: &mut HashSet<(ObjectId, PathBuf)>,
+    view: &mut DiffViewState,
+    key: (ObjectId, PathBuf),
+) {
     let mut show_anyway = false;
-    match tab.contents.get(&key) {
+    match contents.get(&key) {
         Some(FileContent::Text(doc)) => {
-            TextView::new(doc)
-                .id_salt("file_tree_view")
-                .show(ui, &mut tab.view);
+            TextView::new(doc).id_salt(id).show(ui, view);
         }
         Some(FileContent::Message(message)) => {
             show_anyway =
@@ -412,17 +481,17 @@ fn viewer(ui: &mut Ui, browse: &mut Browse, commit: ObjectId) {
         Some(FileContent::Nothing) => {}
         None => {
             note(ui, "Loading…");
-            let force = tab.forced.contains(&key);
-            browse.loader.request(Slot::Content, move |runner, cache| {
-                let content = load_content(runner, cache, commit, &key.1, force);
+            let force = forced.contains(&key);
+            loader.request(Slot::Content, move |runner, cache| {
+                let content = load_content(runner, cache, key.0, &key.1, force);
                 Loaded::Content(key, content)
             });
             return;
         }
     }
     if show_anyway {
-        tab.contents.take(&key);
-        tab.forced.insert(key);
+        contents.take(&key);
+        forced.insert(key);
         ui.ctx().request_repaint();
     }
 }

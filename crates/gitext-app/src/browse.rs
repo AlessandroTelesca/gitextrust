@@ -11,12 +11,14 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::{Align2, Panel, Rect, ScrollArea, Stroke, Ui, pos2, vec2};
-use gitext_git::{CommandCache, GitRunner, ObjectId};
+use gitext_git::{CommandCache, GitRunner, ObjectId, Revision};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
+use crate::blame_view::{BlameContent, BlameKey};
 use crate::diff_tab::{DiffContent, DiffKey, DiffTab, FileList};
 use crate::tree_tab::{FileContent, Listing, TreeTab};
+use crate::windows::OpenRequest;
 
 /// Files and blobs above this size are only shown on request (GE's `MaxDiffFileSizeMb` = 5).
 pub(crate) const SIZE_LIMIT: u64 = 5 * 1024 * 1024;
@@ -44,9 +46,11 @@ pub(crate) enum Slot {
     Diff,
     Dirs,
     Content,
+    Blame,
+    Revision,
 }
 
-const SLOTS: usize = 4;
+const SLOTS: usize = 6;
 
 /// The result of a background read.
 pub(crate) enum Loaded {
@@ -54,6 +58,8 @@ pub(crate) enum Loaded {
     Diff(DiffKey, DiffContent),
     Dirs(ObjectId, Vec<(std::path::PathBuf, Listing)>),
     Content((ObjectId, std::path::PathBuf), FileContent),
+    Blame(BlameKey, BlameContent),
+    Revision(ObjectId, Result<Arc<Revision>, String>),
 }
 
 /// Runs git reads on background threads.
@@ -67,7 +73,7 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
-    fn new(runner: GitRunner, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub(crate) fn new(runner: GitRunner, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
             runner,
@@ -77,6 +83,13 @@ impl Loader {
             rx,
             busy: [false; SLOTS],
         }
+    }
+
+    /// The next finished read, freeing its slot.
+    pub(crate) fn try_recv(&mut self) -> Option<Loaded> {
+        let (slot, result) = self.rx.try_recv().ok()?;
+        self.busy[slot as usize] = false;
+        Some(result)
     }
 
     /// Run `job` in the background unless `slot` is still busy (then ask again on a later frame).
@@ -149,6 +162,8 @@ pub(crate) struct Browse {
     pub(crate) loader: Loader,
     pub(crate) diff: DiffTab,
     pub(crate) tree: TreeTab,
+    /// A window one of the tabs asked for; the app opens it after drawing.
+    pub(crate) open: Option<OpenRequest>,
 }
 
 impl Browse {
@@ -157,18 +172,20 @@ impl Browse {
             loader: Loader::new(runner, wake),
             diff: DiffTab::default(),
             tree: TreeTab::default(),
+            open: None,
         }
     }
 
     /// Take over finished reads.
     pub(crate) fn poll(&mut self) {
-        while let Ok((slot, result)) = self.loader.rx.try_recv() {
-            self.loader.busy[slot as usize] = false;
+        while let Some(result) = self.loader.try_recv() {
             match result {
                 Loaded::Files(commit, files) => self.diff.files.insert(commit, files),
                 Loaded::Diff(key, content) => self.diff.contents.insert(key, content),
                 Loaded::Dirs(commit, dirs) => self.tree.add_listings(commit, dirs),
                 Loaded::Content(key, content) => self.tree.contents.insert(key, content),
+                // Only the blame and history windows ask for these.
+                Loaded::Blame(..) | Loaded::Revision(..) => {}
             }
         }
     }

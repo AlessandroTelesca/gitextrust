@@ -9,9 +9,9 @@ use egui::containers::menu::{
     MenuButton, MenuConfig, MenuState, SubMenu, SubMenuButton, menu_style,
 };
 use egui::{
-    Align, Align2, Color32, FontFamily, FontId, Frame, Id, Layout, Margin, Panel, PanelState, Rect,
-    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui, UiBuilder, Vec2,
-    WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, FontFamily, FontId, Frame, Id, Layout, Margin, Panel, PanelState,
+    Popup, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui, UiBuilder,
+    Vec2, WidgetInfo, pos2, vec2,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
@@ -205,6 +205,13 @@ fn header_shape(rect: Rect, open: bool) -> Shape {
     }
 }
 
+/// A right-click menu in the look of the dropdowns.
+pub(crate) fn context_menu(response: &Response, content: impl FnOnce(&mut Ui)) {
+    Popup::context_menu(response)
+        .style(popup_style)
+        .show(content);
+}
+
 /// A top-level menu: a 19 px high header with 8 px side padding and a dropdown.
 fn bar_menu<R>(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui) -> R) {
     let backdrop = ui.painter().add(Shape::Noop);
@@ -323,7 +330,7 @@ fn menu_row(
 }
 
 /// A dropdown item: `menu_item(ui, Some(Icon::Refresh), "Refresh", Some("F5"), true)`.
-fn menu_item(
+pub(crate) fn menu_item(
     ui: &mut Ui,
     icon: Option<Icon>,
     text: &str,
@@ -335,7 +342,7 @@ fn menu_item(
 
 /// A dropdown separator: a 1 px `#BDBDBD` line from the caption column to 1 px short of the right
 /// edge (`Margin="28,0,1,0"`).
-fn menu_separator(ui: &mut Ui) {
+pub(crate) fn menu_separator(ui: &mut Ui) {
     // Allocate next to no width, or the separator would size the dropdown instead of its widest
     // row. The line is painted beyond that rect, up to the dropdown's edge: egui measures a
     // dropdown in an invisible first pass, so `max_rect` is the measured width once it shows.
@@ -353,7 +360,12 @@ fn menu_separator(ui: &mut Ui) {
 }
 
 /// A row that opens a submenu on hover.
-fn submenu<R>(ui: &mut Ui, icon: Option<Icon>, text: &str, content: impl FnOnce(&mut Ui) -> R) {
+pub(crate) fn submenu<R>(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: &str,
+    content: impl FnOnce(&mut Ui) -> R,
+) {
     let id = ui.next_auto_id();
     let open = MenuState::from_ui(ui, |state, _| {
         state.open_item == Some(SubMenu::id_from_widget_id(id))
@@ -1048,10 +1060,15 @@ fn tab_header(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Response {
     resp
 }
 
-/// Tab strip (Commit, Diff, File tree) and the page of the selected tab.
-fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
+/// A strip of tab headers at the top of `ui`; the page goes into the rest, then [`join_tab`].
+/// Returns the tab clicked (or `current`) and the slot of the current one.
+pub(crate) fn tab_strip<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    tabs: &[(T, Icon, &str)],
+    current: T,
+) -> (T, Rect) {
     let mut selected_slot = Rect::NOTHING;
-    let mut tab = app.tab;
+    let mut clicked = current;
     Panel::top("tab_strip")
         .exact_size(TAB_STRIP_HEIGHT)
         .frame(egui::Frame::NONE)
@@ -1060,21 +1077,41 @@ fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(TAB_SELECTED_OVERSHOOT);
-                for (page, icon, text) in [
-                    (Tab::Commit, Icon::CommitSummary, "Commit"),
-                    (Tab::Diff, Icon::Diff, "Diff"),
-                    (Tab::FileTree, Icon::FileTree, "File tree"),
-                ] {
-                    let header = tab_header(ui, icon, text, app.tab == page);
-                    if app.tab == page {
+                for &(page, icon, text) in tabs {
+                    let header = tab_header(ui, icon, text, current == page);
+                    if current == page {
                         selected_slot = header.rect;
                     }
                     if header.clicked() {
-                        tab = page;
+                        clicked = page;
                     }
                 }
             });
         });
+    (clicked, selected_slot)
+}
+
+/// The selected tab joins the page: cover the page border under it.
+pub(crate) fn join_tab(ui: &Ui, slot: Rect) {
+    let join = Rect::from_min_max(
+        pos2(slot.left() + 1.0, slot.bottom()),
+        pos2(slot.right() - 1.0, slot.bottom() + 1.0),
+    );
+    ui.painter()
+        .rect_filled(join, 0.0, palette().tab_selected_bg);
+}
+
+/// Tab strip (Commit, Diff, File tree) and the page of the selected tab.
+fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
+    let (tab, selected_slot) = tab_strip(
+        ui,
+        &[
+            (Tab::Commit, Icon::CommitSummary, "Commit"),
+            (Tab::Diff, Icon::Diff, "Diff"),
+            (Tab::FileTree, Icon::FileTree, "File tree"),
+        ],
+        app.tab,
+    );
     egui::CentralPanel::default()
         .frame(widgets::section_frame())
         .show(ui, |ui| {
@@ -1093,13 +1130,7 @@ fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
         app.tab = tab;
         ui.ctx().request_repaint();
     }
-    // The selected tab joins the page: cover the page border under it.
-    let join = Rect::from_min_max(
-        pos2(selected_slot.left() + 1.0, selected_slot.bottom()),
-        pos2(selected_slot.right() - 1.0, selected_slot.bottom() + 1.0),
-    );
-    ui.painter()
-        .rect_filled(join, 0.0, palette().tab_selected_bg);
+    join_tab(ui, selected_slot);
 }
 
 // ---------------------------------------------------------------------------------------------

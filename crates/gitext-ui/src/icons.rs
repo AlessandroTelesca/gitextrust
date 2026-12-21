@@ -102,6 +102,9 @@ icons! {
     Renamed => "renamed", "File status renamed";
     Copied => "copied", "File status copied";
     Star => "star", "Star / favourite";
+    Blame => "blame", "Blame";
+    FileHistory => "file_history", "File history";
+    ViewFile => "view_file", "View file";
 }
 
 /// Decode an icon's PNG into an egui image (RGBA, straight alpha).
