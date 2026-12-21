@@ -1032,6 +1032,28 @@ fn diff_tab_lists_the_files_of_the_commit_and_shows_their_patches() {
     assert!(has(&h, Role::ListItem, "notes.txt"));
     assert!(!has(&h, Role::ListItem, "src/main.rs"));
 
+    // It is a regular expression.
+    let filter_by = |h: &mut Harness<'_, GitExtApp>, text: &str| {
+        h.get_by_label("Filter files").click();
+        h.step();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.step();
+        h.get_by_label("Filter files").type_text(text);
+        h.step();
+        h.step();
+    };
+    let listed = |h: &Harness<'_, GitExtApp>| {
+        [RENAMED, "src/main.rs", "logo.bin", "notes.txt"].map(|f| has(h, Role::ListItem, f))
+    };
+    filter_by(&mut h, r"\.rs$");
+    assert_eq!(listed(&h), [false, true, false, false]);
+    filter_by(&mut h, "^(docs|LOGO)");
+    assert_eq!(listed(&h), [true, false, true, false]);
+    // A pattern that is not one (yet) is searched as text, here found nowhere.
+    filter_by(&mut h, "main(");
+    assert_eq!(listed(&h), [false; 4]);
+
     // The root commit is compared with the empty tree: everything in it is added.
     h.get_by_label("Filter files").click();
     h.step();
@@ -1476,6 +1498,133 @@ fn both_tabs_offer_history_and_blame_by_menu_and_hotkey() {
     wait_in_window(&mut h, Role::Row, "Rename notes");
     assert!(in_window(&h, Role::Tab, "Commit").is_some());
     assert!(in_window(&h, Role::Tab, "Diff").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The left and right edges of a node in the file window.
+fn edges(h: &Harness<'_, GitExtApp>, role: Role, label: &str) -> (f32, f32) {
+    let rect = in_window(h, role, label).expect(label).rect();
+    (rect.left(), rect.right())
+}
+
+#[test]
+fn the_blame_author_column_is_186_wide_and_its_splitter_resizes_it() {
+    let (mut h, dir) = open_history_fixture("blame-column");
+    click(&mut h, Role::Tab, "File tree");
+    pick_from_menu(&mut h, Role::TreeItem, "other.txt", "Blame");
+    let label = blame_label(3, false);
+    wait_in_window(&mut h, Role::Label, &label);
+    h.run();
+
+    const SPLITTER: &str = "Resize the annotation column";
+    // The column, the splitter's 6 px, then the file.
+    let columns = |h: &Harness<'_, GitExtApp>| {
+        let (left, right) = edges(h, Role::Label, &label);
+        let splitter = edges(h, Role::Splitter, SPLITTER);
+        assert_eq!(splitter, (right, right + 6.0));
+        assert_eq!(edges(h, Role::ListItem, "other").0, right + 6.0);
+        right - left
+    };
+    assert_eq!(columns(&h), 186.0);
+    // The label is longer than the column and is cut at its edge.
+    let edge = edges(&h, Role::Label, &label).1;
+    let clip = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                assert!(t.pos.x + t.galley.size().x > edge, "the label fits");
+                Some(c.clip_rect)
+            }
+            _ => None,
+        })
+        .expect("the label is painted");
+    assert_eq!(clip.right(), edge);
+
+    let drag = |h: &mut Harness<'_, GitExtApp>, by: f32| {
+        let from = in_window(h, Role::Splitter, SPLITTER)
+            .unwrap()
+            .rect()
+            .center();
+        h.drag_at(from);
+        h.step();
+        h.hover_at(from + egui::vec2(by, 0.0));
+        h.step();
+        h.drop_at(from + egui::vec2(by, 0.0));
+        h.run();
+    };
+    drag(&mut h, 80.0);
+    assert_eq!(columns(&h), 266.0);
+    drag(&mut h, -150.0);
+    assert_eq!(columns(&h), 116.0);
+    // Neither side can be dragged away.
+    drag(&mut h, -1000.0);
+    assert_eq!(columns(&h), 10.0);
+    drag(&mut h, 3000.0);
+    let (left, right) = edges(&h, Role::Splitter, SPLITTER);
+    let window = h.get_by_role(Role::Window).rect();
+    assert!(left > window.center().x && right < window.right() - 40.0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn file_history_gives_the_list_the_share_git_extensions_does() {
+    let (mut h, dir) = open_history_fixture("history-split");
+    click(&mut h, Role::Tab, "Diff");
+    pick_from_menu(&mut h, Role::ListItem, "other.txt", "File history");
+    wait_in_window(&mut h, Role::Row, "Add other");
+    h.run();
+    // The list pane (its 1 px border above the first row), the 6 px splitter and the pages'
+    // tabs: `101*,6,314*`. Below the pages are the content margin (6) and egui's window frame (8).
+    let window = h.get_by_role(Role::Window).rect();
+    let list_top = in_window(&h, Role::Row, "Add other").unwrap().rect().top() - 1.0;
+    let tabs_top = in_window(&h, Role::Tab, "Commit").unwrap().rect().top();
+    let height = window.bottom() - 14.0 - list_top;
+    let share = (tabs_top - list_top - 6.0) / (height - 6.0);
+    assert!(
+        (share - 101.0 / 415.0).abs() < 0.01,
+        "the list takes {share} of {height}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A file without a diff has one column of numbers, as narrow as in Git Extensions.
+#[test]
+fn file_contents_have_the_narrow_line_number_gutter() {
+    let dir = temp_dir("gutter");
+    let date = "2020-02-01 12:00:00 +0000";
+    let text: String = (1..=120).map(|n| format!("row {n}\n")).collect();
+    git(&dir, date, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("long.txt"), text).unwrap();
+    git(&dir, date, &["add", "-A"]);
+    git(&dir, date, &["commit", "-q", "-m", "Long"]);
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    let mut h = harness(app);
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    click(&mut h, Role::Tab, "File tree");
+    click(&mut h, Role::TreeItem, "long.txt");
+    wait_for_label(&mut h, Role::ListItem, "row 1");
+    h.run();
+
+    // Where the gutter ends and the text area starts.
+    let line = h.get_by_role_and_label(Role::ListItem, "row 1").rect();
+    let painted = |text: &str| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos),
+                _ => None,
+            })
+            .find(|p| (p.y - line.top()).abs() < 8.0)
+            .unwrap_or_else(|| panic!("{text} is not painted"))
+    };
+    let number = painted("1").x;
+    // Three digits: half of seven 8 px cells, then the 2 px before the text.
+    assert_eq!(line.left() - number, 28.0);
+    assert_eq!(painted("row 1").x - number, 30.0);
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{
     Align2, Color32, CursorIcon, Event, EventFilter, FontId, Id, IdSalt, Key, Layout, Modifiers,
-    Painter, PointerButton, Pos2, Rect, Response, Role, ScrollArea, Sense, TextStyle, Ui,
+    Painter, PointerButton, Pos2, Rect, Response, Role, ScrollArea, Sense, Stroke, TextStyle, Ui,
     UiBuilder, WidgetInfo, pos2,
     scroll_area::{DragScroll, ScrollSource},
     text::{CCursor, CharIndex, LayoutJob, TextFormat},
@@ -62,6 +62,10 @@ const TEXT_PAD: f32 = 2.0;
 const MARKER_WIDTH: f32 = 4.0;
 /// Space around an annotation label (`BlameAuthorMargin.cs:22`).
 const LABEL_PAD: f32 = 3.0;
+/// Narrowest the annotation column can be dragged: the age marker and the padding around a label.
+const MIN_ANNOTATIONS: f32 = MARKER_WIDTH + 2.0 * LABEL_PAD;
+/// Room the splitter of the annotation column always leaves for the text.
+const MIN_TEXT: f32 = 40.0;
 /// Lines longer than this (in bytes) are only expanded and laid out where they are visible.
 const LONG_LINE: usize = 4000;
 
@@ -643,6 +647,8 @@ pub struct ViewOutput {
     pub selection_changed: bool,
     /// The lines that were laid out.
     pub visible_lines: Range<usize>,
+    /// The annotation column width the user dragged its splitter to, if it moved.
+    pub dragged_annotation_width: Option<f32>,
 }
 
 /// The diff view widget. Takes all the available space.
@@ -671,6 +677,7 @@ impl<'a> DiffView<'a> {
             id_salt: self.id_salt,
             line_numbers: true,
             annotation_width: None,
+            annotation_splitter: false,
         };
         show_rows_view(ui, state, self.document, &options)
     }
@@ -770,6 +777,8 @@ pub(crate) struct ViewOptions {
     pub id_salt: IdSalt,
     pub line_numbers: bool,
     pub annotation_width: Option<f32>,
+    /// Put a draggable splitter between the annotation column and the text.
+    pub annotation_splitter: bool,
 }
 
 /// Sizes that stay the same while the rows are painted.
@@ -779,13 +788,23 @@ struct Metrics {
     /// Advance of one monospace column.
     cell: f32,
     annotations: f32,
+    /// The splitter right of the annotation column.
+    splitter: f32,
     /// Numbers part of the gutter.
     numbers: f32,
+    /// Left of the first number within the numbers part, and from one number column to the next.
+    number_x: f32,
+    number_column: f32,
 }
 
 impl Metrics {
     fn gutter(&self) -> f32 {
-        self.annotations + self.numbers
+        self.annotations + self.splitter + self.numbers
+    }
+
+    /// Whether `x`, measured from the left of the view, is on the annotation splitter.
+    fn on_splitter(&self, x: f32) -> bool {
+        x >= self.annotations && x < self.annotations + self.splitter
     }
 }
 
@@ -800,19 +819,39 @@ fn measure(ui: &Ui, info: &RowsInfo, rows: &dyn Rows, options: &ViewOptions) -> 
             (MARKER_WIDTH + 2.0 * LABEL_PAD + a.max_chars() as f32 * cell).ceil()
         })
     });
-    let numbers = if options.line_numbers && info.number_columns > 0 {
-        let digits = info.max_number.checked_ilog10().map_or(0, |d| d + 1);
-        // `DiffViewerLineNumberControl.MeasureOverride`: room for each number and a space.
-        GUTTER_MARGIN + f32::from(info.number_columns) * cell.round() * (digits + 1) as f32
+    let splitter = if options.annotation_splitter && rows.annotations().is_some() {
+        metrics::SPLITTER_WIDTH
     } else {
         0.0
+    };
+    let digits = info.max_number.checked_ilog10().map_or(1, |d| d + 1);
+    let (numbers, number_x, number_column) = if !options.line_numbers {
+        (0.0, 0.0, 0.0)
+    } else {
+        match info.number_columns {
+            0 => (0.0, 0.0, 0.0),
+            // A file without a diff, GE's `FileViewerLineNumberMargin` (`FileViewerTextEditor.cs`):
+            // half of `2 * digits + 1` cells, the number at its left edge.
+            1 => {
+                let width = (cell.round() * (2 * digits + 1) as f32 / 2.0).floor();
+                (width, 0.0, width)
+            }
+            // `DiffViewerLineNumberControl.MeasureOverride`: room for each number and a space.
+            n => {
+                let column = cell.round() * (digits + 1) as f32;
+                (GUTTER_MARGIN + f32::from(n) * column, GUTTER_MARGIN, column)
+            }
+        }
     };
     Metrics {
         font,
         row,
         cell,
         annotations,
+        splitter,
         numbers,
+        number_x,
+        number_column,
     }
 }
 
@@ -825,10 +864,14 @@ pub(crate) fn show_rows_view(
 ) -> ViewOutput {
     let info = rows.info();
     state.sync(info.id);
-    let m = measure(ui, &info, rows, options);
+    let mut m = measure(ui, &info, rows, options);
     let id = ui.make_persistent_id(options.id_salt);
 
     let outer = ui.available_rect_before_wrap();
+    if m.splitter > 0.0 {
+        let room = outer.width() - metrics::SCROLL_BAR_WIDTH;
+        m.annotations = fit_annotations(m.annotations, room);
+    }
     ui.painter().rect_filled(outer, 0.0, palette().window_bg);
     let content_width = |state: &DiffViewState| {
         let text = (info.max_cols as f32 * m.cell).max(state.text_width);
@@ -887,6 +930,9 @@ pub(crate) fn show_rows_view(
                     range,
                     hovered,
                 );
+                if m.splitter > 0.0 {
+                    output.dragged_annotation_width = splitter(ui, &m, id, view);
+                }
                 output
             })
         })
@@ -898,6 +944,50 @@ pub(crate) fn show_rows_view(
         ui.ctx().request_repaint();
     }
     output
+}
+
+/// The annotation column width that leaves the text some room in a view `width` wide.
+fn fit_annotations(annotations: f32, width: f32) -> f32 {
+    let max = width - metrics::SPLITTER_WIDTH - MIN_TEXT;
+    annotations.min(max).max(MIN_ANNOTATIONS)
+}
+
+/// The splitter right of the annotation column, in the look of GE's: a 6 px gap between the two
+/// panes' borders. Returns the column width it was dragged to.
+fn splitter(ui: &mut Ui, m: &Metrics, id: Id, view: Rect) -> Option<f32> {
+    let left = view.left() + m.annotations;
+    let gap = Rect::from_x_y_ranges(left..=left + m.splitter, view.y_range());
+    let handle = ui.interact(gap, id.with("splitter"), Sense::click_and_drag());
+    handle
+        .widget_info(|| WidgetInfo::labeled(Role::Splitter, true, "Resize the annotation column"));
+    if handle.hovered() || handle.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+    }
+
+    let p = palette();
+    let painter = ui.painter().with_clip_rect(view);
+    let line = |x: f32, color: Color32| {
+        painter.line_segment(
+            [pos2(x, gap.top()), pos2(x, gap.bottom())],
+            Stroke::new(1.0, color),
+        );
+    };
+    painter.rect_filled(gap, 0.0, p.control_bg);
+    line(gap.left() + 0.5, p.border);
+    line(gap.right() - 0.5, p.border);
+    if handle.dragged() {
+        line(gap.center().x, p.accent);
+    } else if handle.hovered() {
+        line(gap.center().x, p.control_border);
+    }
+
+    let pos = handle.interact_pointer_pos().filter(|_| handle.dragged())?;
+    let width = fit_annotations(pos.x - view.left() - m.splitter / 2.0, view.width());
+    if width == m.annotations {
+        return None;
+    }
+    ui.ctx().request_repaint();
+    Some(width)
 }
 
 /// Pointer and keyboard handling; `top` is the y of line 0.
@@ -920,7 +1010,9 @@ fn interact(
     let in_annotations = |pos: Pos2| pos.x < view.left() + m.annotations;
 
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    let hover = pointer.filter(|p| view.contains(*p) && response.contains_pointer());
+    let hover = pointer.filter(|p| {
+        view.contains(*p) && response.contains_pointer() && !m.on_splitter(p.x - view.left())
+    });
     let hovered_line = hover.and_then(line_at);
     let mut output = ViewOutput {
         clicked_line: None,
@@ -931,6 +1023,7 @@ fn interact(
         hovered_annotation: hovered_line.filter(|_| hover.is_some_and(in_annotations)),
         selection_changed: false,
         visible_lines: 0..0,
+        dragged_annotation_width: None,
         response,
     };
     if hovered_line.is_some() && hover.is_some_and(|p| !in_annotations(p)) {
@@ -1108,7 +1201,7 @@ fn paint(
         p.window_bg
     };
     painter.rect_filled(gutter, 0.0, gutter_bg);
-    let numbers_left = view.left() + m.annotations;
+    let numbers_left = view.left() + m.annotations + m.splitter;
     for line in range.clone() {
         let y = row_y(line);
         if m.numbers > 0.0 {
@@ -1124,13 +1217,12 @@ fn paint(
             };
             // Left-aligned at the margin and at the middle of the rest
             // (`DiffViewerLineNumberControl.GetTwoColumnGeometry`).
-            let column = (m.numbers - GUTTER_MARGIN) / f32::from(info.number_columns);
             let numbers = row.numbers.iter().take(usize::from(info.number_columns));
             for (i, number) in numbers.enumerate() {
                 if let Some(number) = number {
                     painter.text(
                         pos2(
-                            rect.left() + GUTTER_MARGIN + i as f32 * column,
+                            rect.left() + m.number_x + i as f32 * m.number_column,
                             rect.center().y,
                         ),
                         Align2::LEFT_CENTER,
@@ -1142,7 +1234,7 @@ fn paint(
             }
         }
         if let Some(annotations) = annotations {
-            let rect = Rect::from_x_y_ranges(view.left()..=numbers_left, y);
+            let rect = Rect::from_x_y_ranges(view.left()..=view.left() + m.annotations, y);
             paint_annotation(
                 ui,
                 &painter,

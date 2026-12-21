@@ -1137,6 +1137,7 @@ dependencies = [
  "gitext-graph",
  "gitext-ui",
  "libc",
+ "regex",
 ]
 
 [[package]]

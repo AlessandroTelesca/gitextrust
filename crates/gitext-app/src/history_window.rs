@@ -34,9 +34,9 @@ use crate::tree_tab::{FileContent, file_view};
 use crate::ui_chrome::{join_tab, tab_strip};
 use crate::windows::{OpenRequest, PathKind};
 
-/// Share of the window the revision list takes (GE's default is `101*,6,314*`, which leaves three
-/// rows below its toolbar until the user drags the splitter; we have neither).
-const LIST_SHARE: f32 = 0.35;
+/// Share of the window the revision list takes (`FormFileHistory.axaml`:
+/// `RowDefinitions="101*,6,314*"`). GE's filter toolbar, which covers the top of it, is not there.
+const LIST_SHARE: f32 = 101.0 / (101.0 + 314.0);
 /// The splitter between the list and the pages.
 const GAP: f32 = 6.0;
 
@@ -297,7 +297,7 @@ impl HistoryWindow {
         widgets::splitter_panel(
             ui,
             Panel::top("history_revisions")
-                .default_size(height * LIST_SHARE)
+                .default_size((height - GAP) * LIST_SHARE + GAP)
                 .size_range(40.0..=(height - 120.0).max(40.0))
                 .frame(widgets::section_frame().outer_margin(egui::Margin {
                     bottom: GAP as i8,

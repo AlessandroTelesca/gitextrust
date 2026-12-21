@@ -12,14 +12,14 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::{CentralPanel, FontId, Panel, Ui};
+use egui::{CentralPanel, Panel, Ui};
 use gitext_git::{
     Blame, BlameCommit, BlameOptions, BlameOrigin, CancelToken, CommandCache, GitRunner, ObjectId,
     Revision, blame_with, read_revision,
 };
 use gitext_ui::diff_view::{DiffViewState, ViewMessage, show_message};
 use gitext_ui::text_view::{Annotation, TextDocument, TextView};
-use gitext_ui::theme::{BLAME_AGE_COLORS, metrics};
+use gitext_ui::theme::BLAME_AGE_COLORS;
 use gitext_ui::widgets;
 
 use crate::browse::{Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note};
@@ -31,8 +31,9 @@ use crate::ui_chrome::{context_menu, menu_item, menu_separator, submenu};
 const INFO_HEIGHT: f32 = 160.0;
 /// The splitter between it and the file.
 const GAP: f32 = 5.0;
-/// Widest share of the view the author margin takes; longer labels are cut.
-const MARGIN_SHARE: f32 = 0.55;
+/// Initial width of the author column, a splitter right of it
+/// (`BlameControl.axaml`: `ColumnDefinitions="186,6,*"`); longer labels are cut at its edge.
+const AUTHOR_WIDTH: f32 = 186.0;
 /// GE's `ArtificialOldBoundary`: the age colours span at least the last three years.
 const THREE_YEARS: i64 = 1096 * 86_400;
 
@@ -56,8 +57,6 @@ pub(crate) struct BlameDocument {
     text: TextDocument,
     lines: Vec<LineSource>,
     commits: HashMap<ObjectId, BlameCommit>,
-    /// Characters of the longest label.
-    label_chars: usize,
 }
 
 /// What the view shows for a [`BlameKey`].
@@ -96,6 +95,8 @@ pub(crate) struct BlameView {
     goto: Option<usize>,
     /// The line the context menu was opened on.
     menu_line: Option<usize>,
+    /// Width of the author column, as dragged.
+    author_width: f32,
 }
 
 impl Default for BlameView {
@@ -110,6 +111,7 @@ impl Default for BlameView {
             info: None,
             goto: None,
             menu_line: None,
+            author_width: AUTHOR_WIDTH,
         }
     }
 }
@@ -246,15 +248,10 @@ impl BlameView {
             self.view
                 .go_to_line(line.min(doc.text.len().saturating_sub(1)));
         }
-        let cell =
-            ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(metrics::DIFF_FONT_SIZE), 'M'));
-        // The age strip and the padding around the label (`BlameAuthorMargin`: 4 + 3 + 3).
-        let fit = (10.0 + doc.label_chars as f32 * cell).ceil();
-        let width = fit.min((ui.available_width() * MARGIN_SHARE).floor());
         let out = TextView::new(&doc.text)
             .id_salt("blame_view")
             .line_numbers(false)
-            .annotation_width(width)
+            .annotation_splitter(&mut self.author_width)
             .show(ui, &mut self.view);
 
         if let Some(source) = out
@@ -419,7 +416,6 @@ fn build_document(blame: Blame, path: &Path) -> BlameDocument {
     let mut texts = Vec::with_capacity(blame.lines.len());
     let mut annotations = Vec::with_capacity(blame.lines.len());
     let mut lines = Vec::with_capacity(blame.lines.len());
-    let mut label_chars = 0;
     for line in blame.lines {
         let next = groups.len() as u64;
         let group = *groups.entry(line.commit).or_insert(next);
@@ -435,7 +431,6 @@ fn build_document(blame: Blame, path: &Path) -> BlameDocument {
                 marker: None,
             },
         };
-        label_chars = label_chars.max(annotation.label.chars().count());
         annotations.push(annotation);
         let mut text = line.text;
         if text.ends_with('\r') {
@@ -452,7 +447,6 @@ fn build_document(blame: Blame, path: &Path) -> BlameDocument {
         text: TextDocument::from_lines(texts).with_annotations(annotations),
         lines,
         commits: blame.commits,
-        label_chars,
     }
 }
 

@@ -176,6 +176,7 @@ pub struct TextView<'a> {
     id_salt: IdSalt,
     line_numbers: bool,
     annotation_width: Option<f32>,
+    splitter: Option<&'a mut f32>,
 }
 
 impl<'a> TextView<'a> {
@@ -185,6 +186,7 @@ impl<'a> TextView<'a> {
             id_salt: IdSalt::new("gitext-text-view"),
             line_numbers: true,
             annotation_width: None,
+            splitter: None,
         }
     }
 
@@ -206,13 +208,26 @@ impl<'a> TextView<'a> {
         self
     }
 
+    /// Make the annotation column `width` points wide, with a splitter like GE's between it and
+    /// the text; dragging the splitter changes `width`. In a view too narrow for it the column is
+    /// shown narrower and `width` is kept.
+    pub fn annotation_splitter(mut self, width: &'a mut f32) -> Self {
+        self.splitter = Some(width);
+        self
+    }
+
     pub fn show(self, ui: &mut Ui, state: &mut DiffViewState) -> ViewOutput {
         let options = ViewOptions {
             id_salt: self.id_salt,
             line_numbers: self.line_numbers,
-            annotation_width: self.annotation_width,
+            annotation_width: self.splitter.as_deref().copied().or(self.annotation_width),
+            annotation_splitter: self.splitter.is_some(),
         };
-        show_rows_view(ui, state, self.document, &options)
+        let output = show_rows_view(ui, state, self.document, &options);
+        if let (Some(width), Some(dragged)) = (self.splitter, output.dragged_annotation_width) {
+            *width = dragged;
+        }
+        output
     }
 }
 

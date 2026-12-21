@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Color32, EventFilter, FontId, Id, Key, Modifiers, Rect, Response, Role, Sense, Ui, WidgetInfo,
-    pos2, vec2,
+    Color32, EventFilter, FontId, Id, Key, Modifiers, Rect, Response, RichText, Role, Sense, Ui,
+    WidgetInfo, pos2, vec2,
 };
 use gitext_git::{
     ChangeStatus, ChangedFile, CommandCache, DiffSpec, FileDiff, GitRunner, LineKind, ObjectId,
@@ -19,7 +19,8 @@ use gitext_ui::diff_view::{
     DiffBuilder, DiffDocument, DiffView, DiffViewState, ViewMessage, show_message,
 };
 use gitext_ui::theme::{metrics, palette};
-use gitext_ui::{Icon, icons, widgets};
+use gitext_ui::{Icon, fonts, icons, widgets};
+use regex::{Regex, RegexBuilder};
 
 use crate::browse::{
     Browse, ListScroll, Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
@@ -58,6 +59,8 @@ pub(crate) enum DiffContent {
 pub(crate) struct DiffTab {
     /// Text of the file filter.
     filter: String,
+    /// The text the filter was last built from, and what it matches with.
+    matcher: (String, Option<Regex>),
     /// The file picked last (or shown first); it stays selected in every commit that changes it.
     preferred: Option<PathBuf>,
     pub(crate) files: Recent<ObjectId, Result<Arc<FileList>, String>>,
@@ -74,6 +77,7 @@ impl Default for DiffTab {
     fn default() -> Self {
         Self {
             filter: String::new(),
+            matcher: (String::new(), None),
             preferred: None,
             files: Recent::new(16),
             contents: Recent::new(8),
@@ -86,15 +90,20 @@ impl Default for DiffTab {
 }
 
 impl DiffTab {
-    /// Indices of the files that pass the filter (case-insensitive substring of either path).
-    fn visible(&self, files: &[ChangedFile]) -> Vec<usize> {
-        let needle = self.filter.to_lowercase();
-        let matches = |p: &Path| display(p).to_lowercase().contains(&needle);
+    /// Indices of the files that pass the filter: either path matches it as a case-insensitive
+    /// regular expression (`FileStatusList.IsFilterMatch`). While it is not one, e.g. half typed,
+    /// it is taken as plain text.
+    fn visible(&mut self, files: &[ChangedFile]) -> Vec<usize> {
+        if self.matcher.0 != self.filter {
+            self.matcher = (self.filter.clone(), filter_regex(&self.filter));
+        }
+        let Some(regex) = &self.matcher.1 else {
+            return (0..files.len()).collect();
+        };
+        let matches = |p: &Path| regex.is_match(&display(p));
         (0..files.len())
             .filter(|&i| {
-                needle.is_empty()
-                    || matches(&files[i].path)
-                    || files[i].old_path.as_deref().is_some_and(matches)
+                matches(&files[i].path) || files[i].old_path.as_deref().is_some_and(matches)
             })
             .collect()
     }
@@ -117,6 +126,15 @@ impl DiffTab {
             .and_then(|p| find(p, false).or_else(|| find(p, true)))
             .or_else(|| visible.first().copied())
     }
+}
+
+/// What the file filter `text` matches; `None` lets everything through.
+fn filter_regex(text: &str) -> Option<Regex> {
+    if text.is_empty() {
+        return None;
+    }
+    let build = |pattern: &str| RegexBuilder::new(pattern).case_insensitive(true).build();
+    build(text).or_else(|_| build(&regex::escape(text))).ok()
 }
 
 /// Draw the tab for the selected commit.
@@ -243,7 +261,10 @@ fn file_list(
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     ui.add_sized(
         vec2(ui.available_width(), FILTER_HEIGHT),
-        widgets::text_box(&mut tab.filter).hint_text("Filter files..."),
+        widgets::text_box(&mut tab.filter).hint_text(
+            RichText::new("Filter files using a regular expression...")
+                .family(fonts::bold_family()),
+        ),
     )
     .accessible_name("Filter files");
     let files = match files {
@@ -604,5 +625,18 @@ mod tests {
     fn cutting_the_start_of_a_path() {
         assert_eq!(cut_start("src/ui/", 0), "src/ui/");
         assert_eq!(cut_start("src/ui/", 4), "…ui/");
+    }
+
+    #[test]
+    fn the_file_filter_is_a_case_insensitive_regex_or_else_plain_text() {
+        assert!(filter_regex("").is_none());
+        let rs = filter_regex(r"\.RS$").unwrap();
+        assert!(rs.is_match("src/main.rs"));
+        assert!(!rs.is_match("src/main.rs.orig"));
+        // Half typed, or a lookahead the engine lacks: the text itself is searched for.
+        let open = filter_regex("Copy (").unwrap();
+        assert!(open.is_match("docs/copy (2).txt"));
+        assert!(!open.is_match("docs/copy.txt"));
+        assert!(!filter_regex("^(?!x)").unwrap().is_match("src/main.rs"));
     }
 }
