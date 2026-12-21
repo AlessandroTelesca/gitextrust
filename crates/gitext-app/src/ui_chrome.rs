@@ -16,8 +16,9 @@ use egui::{
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
+use crate::browse::Tab;
 use crate::repo::{LoadState, RepoView};
-use crate::{Action, GitExtApp, commit_info, grid, left_panel};
+use crate::{Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
 
 /// Build a [`Color32`] from `0xRRGGBB`.
 const fn rgb(hex: u32) -> Color32 {
@@ -1050,6 +1051,7 @@ fn tab_header(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Response {
 /// Tab strip (Commit, Diff, File tree) and the page of the selected tab.
 fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let mut selected_slot = Rect::NOTHING;
+    let mut tab = app.tab;
     Panel::top("tab_strip")
         .exact_size(TAB_STRIP_HEIGHT)
         .frame(egui::Frame::NONE)
@@ -1058,22 +1060,39 @@ fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(TAB_SELECTED_OVERSHOOT);
-                selected_slot = tab_header(ui, Icon::CommitSummary, "Commit", true).rect;
-                ui.add_enabled_ui(false, |ui| {
-                    tab_header(ui, Icon::Diff, "Diff", false);
-                    tab_header(ui, Icon::FileTree, "File tree", false);
-                });
+                for (page, icon, text) in [
+                    (Tab::Commit, Icon::CommitSummary, "Commit"),
+                    (Tab::Diff, Icon::Diff, "Diff"),
+                    (Tab::FileTree, Icon::FileTree, "File tree"),
+                ] {
+                    let header = tab_header(ui, icon, text, app.tab == page);
+                    if app.tab == page {
+                        selected_slot = header.rect;
+                    }
+                    if header.clicked() {
+                        tab = page;
+                    }
+                }
             });
         });
     egui::CentralPanel::default()
         .frame(widgets::section_frame())
         .show(ui, |ui| {
-            if let Some(r) = &app.repo
-                && let Some(id) = commit_info::show(ui, r)
-            {
-                actions.push(Action::GoTo(id));
+            let Some(r) = &mut app.repo else { return };
+            match app.tab {
+                Tab::Commit => {
+                    if let Some(id) = commit_info::show(ui, r) {
+                        actions.push(Action::GoTo(id));
+                    }
+                }
+                Tab::Diff => diff_tab::show(ui, &mut r.browse, r.selected),
+                Tab::FileTree => tree_tab::show(ui, &mut r.browse, r.selected),
             }
         });
+    if tab != app.tab {
+        app.tab = tab;
+        ui.ctx().request_repaint();
+    }
     // The selected tab joins the page: cover the page border under it.
     let join = Rect::from_min_max(
         pos2(selected_slot.left() + 1.0, selected_slot.bottom()),

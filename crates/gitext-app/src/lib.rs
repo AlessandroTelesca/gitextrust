@@ -14,6 +14,9 @@
 //! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
 //! | [`left_panel`] | branches / remotes / tags tree |
 //! | [`commit_info`] | the Commit tab |
+//! | `browse` | shared state and background reads of the Diff and File tree tabs |
+//! | `diff_tab` | the Diff tab: changed files and their patches |
+//! | `tree_tab` | the File tree tab: the commit's tree and file contents |
 //! | [`dialogs`] | open-repository folder browser, About, message box |
 //! | [`config`] | recent repositories and window geometry files |
 //! | [`fmt`] | relative and absolute dates |
@@ -29,14 +32,17 @@
 //!   kept) or `LoadState::Failed` (reading the history failed; shown in the grid).
 
 pub mod bench;
+mod browse;
 pub mod commit_info;
 pub mod config;
 pub mod dialogs;
+mod diff_tab;
 pub mod fmt;
 pub mod graph_paint;
 pub mod grid;
 pub mod left_panel;
 pub mod repo;
+mod tree_tab;
 mod ui_chrome;
 
 use std::path::{Path, PathBuf};
@@ -108,6 +114,8 @@ pub struct GitExtApp {
     recent: RecentRepos,
     repo: Option<RepoView>,
     grid: GridState,
+    /// The page shown below the grid.
+    tab: browse::Tab,
     dialog: Option<Dialog>,
     show_left_panel: bool,
     /// Text of the Dashboard's repository search box (filters the recent list).
@@ -168,6 +176,7 @@ impl GitExtApp {
             recent,
             repo: None,
             grid: GridState::default(),
+            tab: browse::Tab::default(),
             dialog: None,
             show_left_panel: true,
             dashboard_search: String::new(),

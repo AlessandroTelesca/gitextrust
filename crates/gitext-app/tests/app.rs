@@ -899,3 +899,236 @@ fn dashboard_search_is_underlined_not_bordered() {
     assert!((label.left() - (entry.left() + 8.0)).abs() < 0.5);
     let _ = std::fs::remove_dir_all(cfg);
 }
+
+/// Step frames until `done` holds for the accessibility tree, or panic after a timeout.
+fn wait_for(
+    h: &mut Harness<'_, GitExtApp>,
+    what: &str,
+    done: impl Fn(&Harness<'_, GitExtApp>) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        h.step();
+        if done(h) {
+            h.step();
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn wait_for_label(h: &mut Harness<'_, GitExtApp>, role: Role, label: &str) {
+    wait_for(h, label, |h| {
+        h.query_by_role_and_label(role, label).is_some()
+    });
+}
+
+fn click(h: &mut Harness<'_, GitExtApp>, role: Role, label: &str) {
+    wait_for_label(h, role, label);
+    h.get_by_role_and_label(role, label).click();
+    h.step();
+    h.step();
+}
+
+fn has(h: &Harness<'_, GitExtApp>, role: Role, label: &str) -> bool {
+    h.query_by_role_and_label(role, label).is_some()
+}
+
+/// Three commits over a small tree: the middle one renames a file, changes a binary one and adds
+/// one, and the two around it touch `src/main.rs`.
+fn open_tree_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
+    let dir = temp_dir(name);
+    let date = "2020-02-01 12:00:00 +0000";
+    let write = |file: &str, content: &[u8]| {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    let commit = |msg: &str| {
+        git(&dir, date, &["add", "-A"]);
+        git(&dir, date, &["commit", "-q", "-m", msg]);
+    };
+    let guide: String = (1..=20).map(|n| format!("guide line {n}\n")).collect();
+    git(&dir, date, &["init", "-q", "-b", "main"]);
+    write("README.md", b"read me\n");
+    write("src/main.rs", b"fn main() {\n    one();\n}\n");
+    write("src/util/helpers.rs", b"fn helper() {}\n");
+    write("docs/guide.md", guide.as_bytes());
+    write("logo.bin", b"\0\x01\x02");
+    commit("Start");
+    write("src/main.rs", b"fn main() {\n    two();\n}\n");
+    git(&dir, date, &["mv", "docs/guide.md", "docs/manual.md"]);
+    write("logo.bin", b"\0\x03\x04\x05");
+    write("notes.txt", b"remember\n");
+    commit("Change things");
+    write("src/main.rs", b"fn main() {\n    three();\n}\n");
+    commit("Touch main again");
+
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    let mut h = harness(app);
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    (h, dir)
+}
+
+const RENAMED: &str = "docs/manual.md (docs/guide.md)";
+
+#[test]
+fn diff_tab_lists_the_files_of_the_commit_and_shows_their_patches() {
+    let (mut h, dir) = open_tree_fixture("diff-tab");
+    // The Commit tab is the default; the others are enabled.
+    assert!(!has(&h, Role::ListItem, "src/main.rs"));
+    click(&mut h, Role::Tab, "Diff");
+
+    // HEAD: its one file is listed and its patch shown without a click.
+    wait_for_label(&mut h, Role::ListItem, "+    three();");
+    assert!(has(&h, Role::ListItem, "src/main.rs"));
+    assert!(has(&h, Role::ListItem, "-    two();"));
+    assert!(has(&h, Role::ListItem, " fn main() {"));
+    assert!(!has(&h, Role::ListItem, "notes.txt"));
+
+    // The middle commit: all of its files; the one that was selected stays selected.
+    row(&h, "Change things").click();
+    wait_for_label(&mut h, Role::ListItem, "+    two();");
+    for file in [RENAMED, "src/main.rs", "logo.bin", "notes.txt"] {
+        assert!(has(&h, Role::ListItem, file), "{file} is not listed");
+    }
+    assert!(has(&h, Role::ListItem, "-    one();"));
+    assert!(!has(&h, Role::ListItem, "+    three();"));
+    // Sorted like GE: folders first, then the files of the root by name.
+    let top = |file: &str| h.get_by_role_and_label(Role::ListItem, file).rect().top();
+    assert!(top(RENAMED) < top("src/main.rs"));
+    assert!(top("src/main.rs") < top("logo.bin"));
+    assert!(top("logo.bin") < top("notes.txt"));
+
+    // Another file, another patch.
+    click(&mut h, Role::ListItem, "notes.txt");
+    wait_for_label(&mut h, Role::ListItem, "+remember");
+    assert!(!has(&h, Role::ListItem, "+    two();"));
+
+    // A binary file shows the message instead of a patch.
+    click(&mut h, Role::ListItem, "logo.bin");
+    wait_for_label(&mut h, Role::Label, "Binary file: logo.bin");
+    assert!(!has(&h, Role::ListItem, "+remember"));
+
+    // Arrow keys move within the list.
+    h.key_press(Key::ArrowDown);
+    wait_for_label(&mut h, Role::ListItem, "+remember");
+
+    // A pure rename has no hunks: the header lines say what happened.
+    click(&mut h, Role::ListItem, RENAMED);
+    wait_for_label(&mut h, Role::ListItem, "rename from docs/guide.md");
+    assert!(has(&h, Role::ListItem, "rename to docs/manual.md"));
+
+    // The filter narrows the list; the viewer follows.
+    h.get_by_label("Filter files").click();
+    h.step();
+    h.get_by_label("Filter files").type_text("NOTES");
+    wait_for_label(&mut h, Role::ListItem, "+remember");
+    assert!(has(&h, Role::ListItem, "notes.txt"));
+    assert!(!has(&h, Role::ListItem, "src/main.rs"));
+
+    // The root commit is compared with the empty tree.
+    h.get_by_label("Filter files").type_text("-nothing");
+    row(&h, "Start").click();
+    h.step();
+    wait_for(&mut h, "the root commit's list", |h| {
+        !has(h, Role::ListItem, "+remember") && !has(h, Role::Label, "Loading…")
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn file_tree_tab_opens_folders_and_shows_file_contents() {
+    let (mut h, dir) = open_tree_fixture("file-tree");
+    click(&mut h, Role::Tab, "File tree");
+
+    // The root entries; folders are closed.
+    wait_for_label(&mut h, Role::TreeItem, "README.md");
+    for entry in ["docs", "src", "logo.bin", "notes.txt"] {
+        assert!(has(&h, Role::TreeItem, entry), "{entry} is not listed");
+    }
+    assert!(!has(&h, Role::TreeItem, "src/main.rs"));
+
+    click(&mut h, Role::Button, "Expand src");
+    wait_for_label(&mut h, Role::TreeItem, "src/main.rs");
+    assert!(has(&h, Role::TreeItem, "src/util"));
+    assert!(!has(&h, Role::TreeItem, "src/util/helpers.rs"));
+
+    // Selecting a file shows its lines.
+    click(&mut h, Role::TreeItem, "src/main.rs");
+    wait_for_label(&mut h, Role::ListItem, "    three();");
+    assert!(has(&h, Role::ListItem, "fn main() {"));
+
+    // The open folder and the selection carry over to another commit.
+    row(&h, "Start").click();
+    wait_for_label(&mut h, Role::ListItem, "    one();");
+    assert!(has(&h, Role::TreeItem, "src/util"));
+    assert!(has(&h, Role::TreeItem, "docs"));
+    assert!(!has(&h, Role::TreeItem, "notes.txt"));
+
+    // A binary file shows the message.
+    click(&mut h, Role::TreeItem, "logo.bin");
+    wait_for_label(&mut h, Role::Label, "Binary file: logo.bin");
+
+    // The keyboard: up to the folder above, open it, step into it.
+    click(&mut h, Role::TreeItem, "docs");
+    h.key_press(Key::ArrowRight);
+    wait_for_label(&mut h, Role::TreeItem, "docs/guide.md");
+    h.key_press(Key::ArrowRight);
+    wait_for_label(&mut h, Role::ListItem, "guide line 1");
+    h.key_press(Key::ArrowLeft);
+    h.step();
+    h.key_press(Key::ArrowLeft);
+    wait_for(&mut h, "docs to close", |h| {
+        !has(h, Role::TreeItem, "docs/guide.md")
+    });
+
+    // Back on the Commit tab the header is shown again.
+    click(&mut h, Role::Tab, "Commit");
+    wait_for_label(&mut h, Role::Label, "Ada Lovelace <ada@example.com>");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_very_large_file_is_only_shown_on_request() {
+    let dir = temp_dir("large-file");
+    let date = "2020-02-01 12:00:00 +0000";
+    // 6000 lines of 1000 characters: above the 5 MB limit.
+    let line = "x".repeat(999);
+    std::fs::write(dir.join("big.txt"), format!("{line}\n").repeat(6000)).unwrap();
+    git(&dir, date, &["init", "-q", "-b", "main"]);
+    git(&dir, date, &["add", "big.txt"]);
+    git(&dir, date, &["commit", "-q", "-m", "Big"]);
+    let mut h = harness(GitExtApp::with_options(options(None, Some(&dir))));
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    let link =
+        |h: &Harness<'_, GitExtApp>| h.query_by_label_contains("Click to show anyway.").is_some();
+
+    click(&mut h, Role::Tab, "Diff");
+    wait_for(&mut h, "the size warning", link);
+    let added = format!("+{line}");
+    assert!(!has(&h, Role::ListItem, &added));
+    h.get_by_label_contains("Click to show anyway.").click();
+    wait_for(&mut h, "the patch", |h| {
+        h.query_all_by_role_and_label(Role::ListItem, &added)
+            .next()
+            .is_some()
+    });
+
+    click(&mut h, Role::Tab, "File tree");
+    click(&mut h, Role::TreeItem, "big.txt");
+    wait_for(&mut h, "the size warning", link);
+    h.get_by_label_contains("Click to show anyway.").click();
+    wait_for(&mut h, "the file", |h| {
+        h.query_all_by_role_and_label(Role::ListItem, &line)
+            .next()
+            .is_some()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}

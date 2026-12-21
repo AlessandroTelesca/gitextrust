@@ -29,16 +29,16 @@ const STRIP_BUTTON: Vec2 = vec2(23.0, 22.0);
 
 /// Row height. `TreeViewItem.gitextensions-native-tree` has `MinHeight 18`; the selection border
 /// (1 px) around the 16 px icon is exactly 18.
-const ROW_HEIGHT: f32 = 18.0;
+pub(crate) const ROW_HEIGHT: f32 = 18.0;
 /// `GitExtensionsTreeViewItemIndent` (WinForms `TreeView.Indent` at 96 DPI).
-const INDENT: f32 = 19.0;
+pub(crate) const INDENT: f32 = 19.0;
 /// `PART_ExpandCollapseChevronContainer`: `Width="12"`, margin `GitExtensionsTreeViewChevronMargin` = `4,0`.
-const CHEVRON_WIDTH: f32 = 12.0;
-const CHEVRON_MARGIN: f32 = 4.0;
+pub(crate) const CHEVRON_WIDTH: f32 = 12.0;
+pub(crate) const CHEVRON_MARGIN: f32 = 4.0;
 /// `RepoObjectsTree.CreateHeader`: icon and text `Spacing = 3`.
-const ICON_TEXT_GAP: f32 = 3.0;
+pub(crate) const ICON_TEXT_GAP: f32 = 3.0;
 /// `PART_NativeSelectionBorder` (explorer tree): `Padding="1,0"`, `BorderThickness="1"`.
-const SELECTION_INSET: f32 = 2.0;
+pub(crate) const SELECTION_INSET: f32 = 2.0;
 const ICON_SIZE: f32 = metrics::ICON_SIZE;
 
 /// Fluent chevron colour (approximation of the Fluent tree chevron foreground).
@@ -558,7 +558,7 @@ fn search_row(ui: &mut Ui, st: &mut TreeState, view: &RepoView, go: &mut Option<
 }
 
 /// Paint a thin Fluent-style chevron centred at `c`: `>` when collapsed, `v` when expanded.
-fn paint_chevron(ui: &Ui, c: Pos2, expanded: bool) {
+pub(crate) fn paint_chevron(ui: &Ui, c: Pos2, expanded: bool) {
     let c = pos2(c.x.floor() + 0.5, c.y.floor() + 0.5);
     let points = if expanded {
         vec![
@@ -661,7 +661,7 @@ fn navigate(st: &mut TreeState, rows: &[Row], nav: Nav, go: &mut Option<ObjectId
 
 /// X offset (from the row's left edge) where the icon and label content of a row starts: the
 /// indent, then the 12 px chevron slot with its `4,0` margin.
-fn row_content_x(depth: usize) -> f32 {
+pub(crate) fn row_content_x(depth: usize) -> f32 {
     depth as f32 * INDENT + CHEVRON_MARGIN + CHEVRON_WIDTH + CHEVRON_MARGIN
 }
 

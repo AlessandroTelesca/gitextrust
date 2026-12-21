@@ -99,6 +99,8 @@ icons! {
     Added => "added", "File status added";
     Modified => "modified", "File status modified";
     Removed => "removed", "File status removed";
+    Renamed => "renamed", "File status renamed";
+    Copied => "copied", "File status copied";
     Star => "star", "Star / favourite";
 }
 

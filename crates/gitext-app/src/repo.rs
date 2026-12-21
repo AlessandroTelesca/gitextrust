@@ -17,6 +17,8 @@ use gitext_git::{
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLORS;
 
+use crate::browse::Browse;
+
 /// Rows built beyond the last visible one. The graph needs up to 60 look-ahead rows while the log
 /// is still loading (`cached_count` lags `cache_to` by that much), so keep a margin above it.
 pub const ROW_MARGIN: usize = 100;
@@ -207,6 +209,8 @@ pub struct RepoView {
     selected_row_stale: bool,
     /// Full-message loader for the Commit tab.
     pub detail: DetailLoader,
+    /// What the Diff and File tree tabs have read and selected.
+    pub(crate) browse: Browse,
     /// Rows `0..built` were passed to `cache_to`.
     built: usize,
     started: Instant,
@@ -227,7 +231,9 @@ impl RepoView {
         let runner = info.runner();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (_, rx) = mpsc::channel();
+        let browse = Browse::new(runner.clone(), Arc::clone(&wake));
         let mut view = RepoView {
+            browse,
             info,
             runner,
             task: None,
@@ -272,6 +278,7 @@ impl RepoView {
 
     /// Reload the log and refs; the selection is kept if the commit still exists.
     pub fn reload(&mut self) {
+        self.browse.clear_cache();
         self.graph.clear();
         self.revisions.clear();
         self.index.clear();
@@ -305,6 +312,7 @@ impl RepoView {
     /// Drain the log channel. Returns `true` if anything changed.
     pub fn pump(&mut self) -> bool {
         self.detail.poll();
+        self.browse.poll();
         let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
             changed = true;

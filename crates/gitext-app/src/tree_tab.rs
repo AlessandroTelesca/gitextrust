@@ -1,0 +1,468 @@
+//! The "File tree" tab: the tree of the selected commit, read directory by directory as folders
+//! are opened, and the contents of the selected file, like GE's `RevisionFileTreeControl`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use egui::{
+    EventFilter, FontId, Id, Key, Modifiers, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    pos2, vec2,
+};
+use gitext_git::{
+    CommandCache, EntryKind, GitRunner, ObjectId, TreeEntry, is_binary, list_tree, read_blob,
+};
+use gitext_ui::diff_view::{DiffViewState, ViewMessage, show_message};
+use gitext_ui::text_view::{TextDocument, TextView};
+use gitext_ui::theme::{metrics, palette};
+use gitext_ui::{Icon, icons};
+
+use crate::browse::{
+    Browse, ListScroll, Loaded, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
+};
+use crate::left_panel::{
+    CHEVRON_MARGIN, CHEVRON_WIDTH, ICON_TEXT_GAP, ROW_HEIGHT, SELECTION_INSET, paint_chevron,
+    row_content_x,
+};
+
+/// The entries of one directory, folders first.
+pub(crate) type Listing = Result<Arc<Vec<TreeEntry>>, String>;
+
+/// What the viewer shows for a path of a commit.
+pub(crate) enum FileContent {
+    Text(TextDocument),
+    Message(ViewMessage),
+    /// A folder, or a path this commit does not have.
+    Nothing,
+}
+
+/// State of the File tree tab. Open folders and the selected path are kept across commits.
+pub(crate) struct TreeTab {
+    /// Directory listings per commit; the root's key is the empty path.
+    pub(crate) listings: Recent<ObjectId, HashMap<PathBuf, Listing>>,
+    pub(crate) contents: Recent<(ObjectId, PathBuf), FileContent>,
+    expanded: HashSet<PathBuf>,
+    selected: Option<PathBuf>,
+    /// Files above the size limit that the user asked to see.
+    forced: HashSet<(ObjectId, PathBuf)>,
+    view: DiffViewState,
+    scroll: ListScroll,
+}
+
+impl Default for TreeTab {
+    fn default() -> Self {
+        Self {
+            listings: Recent::new(8),
+            contents: Recent::new(8),
+            expanded: HashSet::new(),
+            selected: None,
+            forced: HashSet::new(),
+            view: DiffViewState::default(),
+            scroll: ListScroll::default(),
+        }
+    }
+}
+
+impl TreeTab {
+    pub(crate) fn add_listings(&mut self, commit: ObjectId, dirs: Vec<(PathBuf, Listing)>) {
+        let mut map = self.listings.take(&commit).unwrap_or_default();
+        map.extend(dirs);
+        self.listings.insert(commit, map);
+    }
+}
+
+/// One visible row of the tree.
+struct Row {
+    path: PathBuf,
+    name: String,
+    depth: usize,
+    kind: EntryKind,
+    expanded: bool,
+}
+
+/// The rows below `dir` that are visible.
+fn flatten(
+    listings: &HashMap<PathBuf, Listing>,
+    expanded: &HashSet<PathBuf>,
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<Row>,
+) {
+    let Some(Ok(entries)) = listings.get(dir) else {
+        return;
+    };
+    for entry in entries.iter() {
+        let path = dir.join(&entry.name);
+        let open = entry.kind == EntryKind::Tree && expanded.contains(&path);
+        out.push(Row {
+            path: path.clone(),
+            name: display(&entry.name),
+            depth,
+            kind: entry.kind,
+            expanded: open,
+        });
+        if open {
+            flatten(listings, expanded, &path, depth + 1, out);
+        }
+    }
+}
+
+/// The open folders (and the root) that are visible but not listed yet.
+fn unlisted(
+    listings: &HashMap<PathBuf, Listing>,
+    expanded: &HashSet<PathBuf>,
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+) {
+    match listings.get(dir) {
+        None => out.push(dir.to_path_buf()),
+        Some(Err(_)) => {}
+        Some(Ok(entries)) => {
+            for entry in entries.iter().filter(|e| e.kind == EntryKind::Tree) {
+                let path = dir.join(&entry.name);
+                if expanded.contains(&path) {
+                    unlisted(listings, expanded, &path, out);
+                }
+            }
+        }
+    }
+}
+
+/// List `dirs` and, below them, every folder in `expanded`.
+fn load_dirs(
+    runner: &GitRunner,
+    cache: &CommandCache,
+    commit: ObjectId,
+    mut dirs: Vec<PathBuf>,
+    expanded: &HashSet<PathBuf>,
+) -> Vec<(PathBuf, Listing)> {
+    let mut out = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let listing = list_tree(runner, cache, &commit, &dir)
+            .map(|mut entries| {
+                entries.sort_by_cached_key(|e| {
+                    let name = display(&e.name);
+                    (e.kind != EntryKind::Tree, name.to_lowercase(), name)
+                });
+                Arc::new(entries)
+            })
+            .map_err(|e| e.to_string());
+        if let Ok(entries) = &listing {
+            dirs.extend(
+                entries
+                    .iter()
+                    .filter(|e| e.kind == EntryKind::Tree)
+                    .map(|e| dir.join(&e.name))
+                    .filter(|p| expanded.contains(p)),
+            );
+        }
+        out.push((dir, listing));
+    }
+    out
+}
+
+/// Draw the tab for the selected commit.
+pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>) {
+    let Some(commit) = commit else {
+        note(ui, "No revision selected");
+        return;
+    };
+    let tab = &mut browse.tree;
+    let mut missing = Vec::new();
+    match tab.listings.get(&commit) {
+        Some(map) => unlisted(map, &tab.expanded, Path::new(""), &mut missing),
+        None => missing.push(PathBuf::new()),
+    }
+    if !missing.is_empty() {
+        let expanded = tab.expanded.clone();
+        browse.loader.request(Slot::Dirs, move |runner, cache| {
+            Loaded::Dirs(commit, load_dirs(runner, cache, commit, missing, &expanded))
+        });
+    }
+    split_panes(
+        ui,
+        "file_tree_list",
+        browse,
+        |ui, browse| tree(ui, &mut browse.tree, commit),
+        |ui, browse| viewer(ui, browse, commit),
+    );
+}
+
+/// What the user did in the tree.
+enum Command {
+    Select(usize),
+    Expand(usize),
+    Collapse(usize),
+}
+
+fn keyboard(ui: &Ui, rows: &[Row], selected: Option<usize>, page: usize) -> Option<Command> {
+    let last = rows.len().checked_sub(1)?;
+    let key = ui.input_mut(|i| {
+        [
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::PageUp,
+            Key::PageDown,
+            Key::Home,
+            Key::End,
+        ]
+        .into_iter()
+        .find(|&key| i.consume_key(Modifiers::NONE, key))
+    })?;
+    let Some(at) = selected else {
+        return Some(Command::Select(if key == Key::End { last } else { 0 }));
+    };
+    let row = &rows[at];
+    let folder = row.kind == EntryKind::Tree;
+    Some(match key {
+        Key::ArrowUp => Command::Select(at.saturating_sub(1)),
+        Key::ArrowDown => Command::Select((at + 1).min(last)),
+        Key::PageUp => Command::Select(at.saturating_sub(page)),
+        Key::PageDown => Command::Select((at + page).min(last)),
+        Key::Home => Command::Select(0),
+        Key::End => Command::Select(last),
+        Key::ArrowLeft if row.expanded => Command::Collapse(at),
+        Key::ArrowLeft => Command::Select(rows[..at].iter().rposition(|r| r.depth < row.depth)?),
+        Key::ArrowRight if folder && !row.expanded => Command::Expand(at),
+        Key::ArrowRight if folder => Command::Select((at + 1).min(last)),
+        _ => return None,
+    })
+}
+
+/// The tree pane.
+fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) {
+    let Some(map) = tab.listings.get(&commit) else {
+        return note(ui, "Loading…");
+    };
+    match map.get(Path::new("")) {
+        None => return note(ui, "Loading…"),
+        Some(Err(e)) => return note(ui, e),
+        Some(Ok(entries)) if entries.is_empty() => return note(ui, "No files"),
+        Some(Ok(_)) => {}
+    }
+    let mut rows = Vec::new();
+    flatten(map, &tab.expanded, Path::new(""), 0, &mut rows);
+
+    let area = ui.available_rect_before_wrap();
+    let tree_id = ui.make_persistent_id("file_tree_focus");
+    ui.interact(area, tree_id, Sense::focusable_noninteractive());
+    let mut focused = ui.memory(|m| m.has_focus(tree_id));
+    let selected = tab
+        .selected
+        .as_ref()
+        .and_then(|s| rows.iter().position(|r| &r.path == s));
+    let mut command = None;
+    let mut by_keyboard = false;
+    if focused {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                tree_id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        command = keyboard(ui, &rows, selected, tab.scroll.page(ROW_HEIGHT));
+        by_keyboard = command.is_some();
+    }
+
+    tab.scroll.show(
+        ui,
+        "file_tree_scroll",
+        ROW_HEIGHT,
+        rows.len(),
+        |ui, range| {
+            for i in range {
+                let row = &rows[i];
+                let is_selected = selected == Some(i);
+                if let Some(c) = tree_row(ui, tree_id, i, row, is_selected, focused) {
+                    command = Some(c);
+                    focused = true;
+                    ui.memory_mut(|m| m.request_focus(tree_id));
+                }
+            }
+        },
+    );
+
+    match command {
+        Some(Command::Select(i)) => {
+            tab.selected = Some(rows[i].path.clone());
+            if by_keyboard {
+                tab.scroll.reveal = Some(i);
+            }
+        }
+        Some(Command::Expand(i)) => {
+            tab.expanded.insert(rows[i].path.clone());
+        }
+        Some(Command::Collapse(i)) => {
+            tab.expanded.remove(&rows[i].path);
+        }
+        None => return,
+    }
+    ui.ctx().request_repaint();
+}
+
+/// One row: chevron, icon and name. A click selects; the chevron or a double click opens and
+/// closes folders.
+fn tree_row(
+    ui: &mut Ui,
+    tree: Id,
+    index: usize,
+    row: &Row,
+    selected: bool,
+    focused: bool,
+) -> Option<Command> {
+    let p = palette();
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    let x0 = rect.left() + row_content_x(row.depth);
+    let folder = row.kind == EntryKind::Tree;
+    let path = display(&row.path);
+    let response = ui.interact(rect, tree.with(("row", &row.path)), Sense::CLICK);
+    response.widget_info(|| WidgetInfo::selected(Role::TreeItem, true, selected, path.clone()));
+
+    let toggle = || {
+        if row.expanded {
+            Command::Collapse(index)
+        } else {
+            Command::Expand(index)
+        }
+    };
+    let mut command = None;
+    if folder {
+        let width = CHEVRON_MARGIN + CHEVRON_WIDTH + CHEVRON_MARGIN;
+        let chevron = Rect::from_min_size(pos2(x0 - width, rect.top()), vec2(width, ROW_HEIGHT));
+        let button = ui.interact(chevron, tree.with(("chevron", &row.path)), Sense::CLICK);
+        button.widget_info(|| {
+            let verb = if row.expanded { "Collapse" } else { "Expand" };
+            WidgetInfo::labeled(Role::Button, true, format!("{verb} {path}"))
+        });
+        if button.clicked() {
+            command = Some(toggle());
+        }
+        paint_chevron(ui, chevron.center(), row.expanded);
+    }
+    if command.is_none() {
+        if folder && response.double_clicked() {
+            command = Some(toggle());
+        } else if response.clicked() {
+            command = Some(Command::Select(index));
+        }
+    }
+
+    let font = FontId::proportional(metrics::UI_FONT_SIZE);
+    let galley = ui.painter().layout_no_wrap(row.name.clone(), font, p.text);
+    let label = Rect::from_min_size(
+        pos2(x0, rect.top()),
+        vec2(
+            SELECTION_INSET * 2.0 + metrics::ICON_SIZE + ICON_TEXT_GAP + galley.size().x.ceil(),
+            ROW_HEIGHT,
+        ),
+    );
+    if selected {
+        let (fill, border) = if focused {
+            (p.tree_selection_bg, p.tree_selection_border)
+        } else {
+            (
+                p.tree_selection_inactive_bg,
+                p.tree_selection_inactive_border,
+            )
+        };
+        ui.painter().rect_filled(label, 0.0, fill);
+        ui.painter()
+            .rect_stroke(label, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+    let icon = Rect::from_min_size(
+        pos2(label.left() + SELECTION_INSET, rect.top() + 1.0),
+        vec2(metrics::ICON_SIZE, metrics::ICON_SIZE),
+    );
+    let image = match row.kind {
+        EntryKind::Tree => Icon::FolderClosed,
+        EntryKind::Commit => Icon::Submodules,
+        EntryKind::Blob | EntryKind::Symlink => Icon::File,
+    };
+    icons::image(ui.ctx(), image).paint_at(ui, icon);
+    let y = (rect.center().y - galley.size().y / 2.0).round();
+    ui.painter()
+        .galley(pos2(icon.right() + ICON_TEXT_GAP, y), galley, p.text);
+    command
+}
+
+/// The contents of the selected file.
+fn viewer(ui: &mut Ui, browse: &mut Browse, commit: ObjectId) {
+    let tab = &mut browse.tree;
+    let Some(path) = tab.selected.clone() else {
+        return;
+    };
+    let key = (commit, path);
+    let mut show_anyway = false;
+    match tab.contents.get(&key) {
+        Some(FileContent::Text(doc)) => {
+            TextView::new(doc)
+                .id_salt("file_tree_view")
+                .show(ui, &mut tab.view);
+        }
+        Some(FileContent::Message(message)) => {
+            show_anyway =
+                show_message(ui, message).clicked() && matches!(message, ViewMessage::TooLarge(_));
+        }
+        Some(FileContent::Nothing) => {}
+        None => {
+            note(ui, "Loading…");
+            let force = tab.forced.contains(&key);
+            browse.loader.request(Slot::Content, move |runner, cache| {
+                let content = load_content(runner, cache, commit, &key.1, force);
+                Loaded::Content(key, content)
+            });
+            return;
+        }
+    }
+    if show_anyway {
+        tab.contents.take(&key);
+        tab.forced.insert(key);
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Look `path` up in its directory and read it.
+fn load_content(
+    runner: &GitRunner,
+    cache: &CommandCache,
+    commit: ObjectId,
+    path: &Path,
+    force: bool,
+) -> FileContent {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    // Listing fails when the commit has no such directory.
+    let Ok(entries) = list_tree(runner, cache, &commit, parent) else {
+        return FileContent::Nothing;
+    };
+    let Some(entry) = entries
+        .iter()
+        .find(|e| Some(e.name.as_os_str()) == path.file_name())
+    else {
+        return FileContent::Nothing;
+    };
+    match entry.kind {
+        EntryKind::Tree => return FileContent::Nothing,
+        EntryKind::Commit => {
+            let line = format!("Subproject commit {}", entry.id);
+            return FileContent::Text(TextDocument::new(&line));
+        }
+        EntryKind::Blob | EntryKind::Symlink => {}
+    }
+    if let Some(size) = entry.size
+        && size > SIZE_LIMIT
+        && !force
+    {
+        return FileContent::Message(ViewMessage::TooLarge(size));
+    }
+    match read_blob(runner, &entry.id) {
+        Err(e) => FileContent::Message(ViewMessage::Text(e.to_string())),
+        Ok(data) if is_binary(&data) => FileContent::Message(ViewMessage::Binary(display(path))),
+        Ok(data) => FileContent::Text(TextDocument::new(&String::from_utf8_lossy(&data))),
+    }
+}
