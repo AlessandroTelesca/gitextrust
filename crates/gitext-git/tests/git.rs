@@ -7,8 +7,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use gitext_git::{
-    CommandCache, GitError, GitRunner, LogEvent, LogOptions, LogReader, LogTask, ObjectId, RefKind,
-    RefsSnapshot, Revision, SortOrder, discover, read_revision,
+    Blame, BlameOptions, CancelToken, ChangeStatus, ChangedFile, CommandCache, DiffBase, DiffSpec,
+    EntryKind, FileDiff, FileHistory, FilePatch, FileRevision, GitError, GitRunner, HistoryOptions,
+    IgnoreWhitespace, LineKind, LogEvent, LogOptions, LogReader, LogTask, ObjectId, PatchOptions,
+    RefKind, RefsSnapshot, Revision, SortOrder, TreeEntry, blame, changed_files, discover,
+    file_diff, file_history, is_binary, list_tree, read_blob, read_file, read_revision,
 };
 
 /// A temporary repository. Commits get strictly increasing, fixed dates.
@@ -635,4 +638,602 @@ fn cancelling_a_log_task_from_another_thread_and_dropping_a_reader() {
     let mut reader = LogReader::open(&r.runner(), &LogOptions::default()).unwrap();
     assert!(reader.next().unwrap().is_ok());
     drop(reader);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diffs, blame, file history and trees.
+
+impl Repo {
+    fn write(&self, name: &str, content: impl AsRef<[u8]>) {
+        let path = self.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    /// Stages everything and commits.
+    fn commit_all(&mut self, msg: &str) -> ObjectId {
+        self.git(&["add", "-A"]);
+        self.commit(msg)
+    }
+}
+
+fn numbered(range: std::ops::RangeInclusive<u32>) -> String {
+    range.map(|i| format!("line {i}\n")).collect()
+}
+
+fn find<'a>(files: &'a [ChangedFile], name: &str) -> &'a ChangedFile {
+    files
+        .iter()
+        .find(|f| f.path == Path::new(name))
+        .unwrap_or_else(|| panic!("{name} not in {files:?}"))
+}
+
+/// A diff of `name` against the first parent, expecting exactly one file patch.
+fn patch_of(r: &Repo, commit: ObjectId, name: &str, old: Option<&str>) -> FilePatch {
+    let diff = file_diff(
+        &r.runner(),
+        &CommandCache::default(),
+        &DiffSpec::new(commit),
+        Path::new(name),
+        old.map(Path::new),
+        &PatchOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(diff.files.len(), 1, "{}", diff.raw_text());
+    assert!(diff.raw_text().starts_with("diff --git "));
+    diff.files.into_iter().next().unwrap()
+}
+
+fn line_texts(p: &FilePatch, kind: LineKind) -> Vec<&str> {
+    p.hunks
+        .iter()
+        .flat_map(|h| &h.lines)
+        .filter(|l| l.kind == kind)
+        .map(|l| l.text.as_str())
+        .collect()
+}
+
+/// Root commit plus one commit with every kind of change.
+fn change_repo() -> (Repo, ObjectId, ObjectId) {
+    let mut r = Repo::new();
+    r.write("keep.txt", numbered(1..=30));
+    r.write("gone.txt", "bye\n");
+    r.write("old name.txt", numbered(100..=110));
+    r.write("pure.txt", numbered(200..=210));
+    r.write("source.txt", numbered(300..=330));
+    r.write("run.sh", "#!/bin/sh\n");
+    r.write("data.bin", b"a\0b\n");
+    r.write("eol", "one\ntwo");
+    r.write("crlf.txt", "a\r\nb\r\n");
+    r.write("to-link", "target\n");
+    r.write("[a]*.txt", "literal\n");
+    r.write("a1.txt", "would match the glob\n");
+    let first = r.commit_all("root");
+
+    r.write(
+        "keep.txt",
+        numbered(1..=30)
+            .replace("line 2\n", "line two\n")
+            .replace("line 25\n", ""),
+    );
+    std::fs::remove_file(r.path().join("gone.txt")).unwrap();
+    std::fs::create_dir(r.path().join("dir")).unwrap();
+    r.git(&["mv", "old name.txt", "dir/ünï name.txt"]);
+    r.write(
+        "dir/ünï name.txt",
+        numbered(100..=110).replace("line 105\n", "line 105!\n"),
+    );
+    r.git(&["mv", "pure.txt", "moved.txt"]);
+    r.write("copy.txt", numbered(300..=330));
+    r.write("source.txt", numbered(300..=330) + "more\n");
+    r.git(&["update-index", "--add", "--chmod=+x", "run.sh"]);
+    std::fs::set_permissions(
+        r.path().join("run.sh"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    r.write("data.bin", b"a\0c\n");
+    r.write("eol", "one\ntwo!");
+    r.write("crlf.txt", "a\r\nc\r\n");
+    r.write("empty", "");
+    std::fs::remove_file(r.path().join("to-link")).unwrap();
+    std::os::unix::fs::symlink("keep.txt", r.path().join("to-link")).unwrap();
+    r.write("[a]*.txt", "literal!\n");
+    r.write("a1.txt", "changed too\n");
+    let second = r.commit_all("changes");
+    (r, first, second)
+}
+
+#[test]
+fn changed_files_of_a_commit_and_of_the_root() {
+    let (r, first, second) = change_repo();
+    // Settings that change `git diff` output must not reach the parsers.
+    for (key, value) in [
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicprefix", "true"),
+        ("color.ui", "always"),
+        ("diff.external", "/bin/false"),
+        ("diff.suppressBlankEmpty", "true"),
+    ] {
+        r.git(&["config", key, value]);
+    }
+    let cache = CommandCache::default();
+    let files = changed_files(&r.runner(), &cache, &DiffSpec::new(second)).unwrap();
+
+    let keep = find(&files, "keep.txt");
+    assert_eq!(keep.status, ChangeStatus::Modified);
+    assert_eq!((keep.additions, keep.deletions), (Some(1), Some(2)));
+    assert_eq!(find(&files, "gone.txt").status, ChangeStatus::Deleted);
+    let renamed = find(&files, "dir/ünï name.txt");
+    assert!(matches!(renamed.status, ChangeStatus::Renamed { score } if score < 100));
+    assert_eq!(renamed.old_path.as_deref(), Some(Path::new("old name.txt")));
+    assert_eq!((renamed.additions, renamed.deletions), (Some(1), Some(1)));
+    assert_eq!(
+        find(&files, "moved.txt").status,
+        ChangeStatus::Renamed { score: 100 }
+    );
+    let copy = find(&files, "copy.txt");
+    assert_eq!(copy.status, ChangeStatus::Copied { score: 100 });
+    assert_eq!(copy.old_path.as_deref(), Some(Path::new("source.txt")));
+    let mode = find(&files, "run.sh");
+    assert_eq!((mode.old_mode, mode.new_mode), (0o100644, 0o100755));
+    let bin = find(&files, "data.bin");
+    assert!(bin.is_binary && bin.additions.is_none());
+    assert_eq!(find(&files, "empty").status, ChangeStatus::Added);
+    assert_eq!(find(&files, "to-link").status, ChangeStatus::TypeChange);
+    assert_eq!(files.len(), 14);
+
+    // Cached: the same answer without new entries.
+    let entries = cache.len();
+    assert_eq!(
+        changed_files(&r.runner(), &cache, &DiffSpec::new(second)).unwrap(),
+        files
+    );
+    assert_eq!(cache.len(), entries);
+
+    let root = changed_files(&r.runner(), &cache, &DiffSpec::new(first)).unwrap();
+    assert_eq!(root.len(), 12);
+    assert!(root.iter().all(|f| f.status == ChangeStatus::Added));
+    assert_eq!(find(&root, "keep.txt").additions, Some(30));
+
+    // Any two commits, and a parent that does not exist.
+    let back = changed_files(
+        &r.runner(),
+        &cache,
+        &DiffSpec::against(first, DiffBase::Commit(second)),
+    )
+    .unwrap();
+    assert_eq!(find(&back, "gone.txt").status, ChangeStatus::Added);
+    let missing = DiffSpec::against(second, DiffBase::Parent(1));
+    assert!(matches!(
+        changed_files(&r.runner(), &cache, &missing),
+        Err(GitError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput
+    ));
+}
+
+#[test]
+fn patches_of_every_kind_of_change() {
+    let (r, first, second) = change_repo();
+    r.git(&["config", "diff.noprefix", "true"]);
+    r.git(&["config", "diff.suppressBlankEmpty", "true"]);
+
+    let keep = patch_of(&r, second, "keep.txt", None);
+    assert_eq!(keep.hunks.len(), 2);
+    assert_eq!(keep.hunks[1].section_header, "line 21");
+    assert_eq!(line_texts(&keep, LineKind::Added), ["line two"]);
+    assert_eq!(line_texts(&keep, LineKind::Removed), ["line 2", "line 25"]);
+    let last = keep.hunks[1].lines.last().unwrap();
+    assert_eq!((last.old_lineno, last.new_lineno), (Some(28), Some(27)));
+
+    let gone = patch_of(&r, second, "gone.txt", None);
+    assert_eq!((gone.new_path, gone.old_mode), (None, Some(0o100644)));
+
+    let renamed = patch_of(&r, second, "dir/ünï name.txt", Some("old name.txt"));
+    assert_eq!(renamed.old_path.as_deref(), Some(Path::new("old name.txt")));
+    assert_eq!(
+        renamed.new_path.as_deref(),
+        Some(Path::new("dir/ünï name.txt"))
+    );
+    assert_eq!(line_texts(&renamed, LineKind::Added), ["line 105!"]);
+    // Without the old name git cannot pair them.
+    let unpaired = patch_of(&r, second, "dir/ünï name.txt", None);
+    assert_eq!(unpaired.old_path, None);
+
+    let pure = patch_of(&r, second, "moved.txt", Some("pure.txt"));
+    assert_eq!(pure.similarity, Some(100));
+    assert!(pure.hunks.is_empty());
+
+    // The source changed too: only the copy is returned.
+    let copy = patch_of(&r, second, "copy.txt", Some("source.txt"));
+    assert!(copy.is_copy && copy.hunks.is_empty());
+
+    let mode = patch_of(&r, second, "run.sh", None);
+    assert!(mode.mode_changed() && mode.hunks.is_empty());
+
+    let bin = patch_of(&r, second, "data.bin", None);
+    assert!(bin.is_binary && bin.hunks.is_empty());
+
+    let eol = patch_of(&r, second, "eol", None);
+    assert_eq!(
+        eol.hunks[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind == LineKind::NoNewlineMarker)
+            .count(),
+        2
+    );
+
+    let crlf = patch_of(&r, second, "crlf.txt", None);
+    assert_eq!(line_texts(&crlf, LineKind::Added), ["c\r"]);
+
+    let empty = patch_of(&r, second, "empty", None);
+    assert!(empty.old_path.is_none() && empty.hunks.is_empty());
+
+    // Glob characters are taken literally.
+    let literal = patch_of(&r, second, "[a]*.txt", None);
+    assert_eq!(line_texts(&literal, LineKind::Added), ["literal!"]);
+
+    // File to symlink: deletion and addition.
+    let cache = CommandCache::default();
+    let link = file_diff(
+        &r.runner(),
+        &cache,
+        &DiffSpec::new(second),
+        Path::new("to-link"),
+        None,
+        &PatchOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(link.files.len(), 2);
+    assert_eq!(link.files[1].new_mode, Some(0o120000));
+
+    // Root commit, and options.
+    let root = patch_of(&r, first, "eol", None);
+    assert_eq!(line_texts(&root, LineKind::Added), ["one", "two"]);
+    let options = PatchOptions {
+        context_lines: 0,
+        ignore_whitespace: IgnoreWhitespace::All,
+    };
+    let narrow = file_diff(
+        &r.runner(),
+        &cache,
+        &DiffSpec::new(second),
+        Path::new("keep.txt"),
+        None,
+        &options,
+    )
+    .unwrap();
+    assert!(
+        narrow.files[0]
+            .hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .all(|l| l.kind != LineKind::Context)
+    );
+    let unchanged = file_diff(
+        &r.runner(),
+        &cache,
+        &DiffSpec::new(second),
+        Path::new("no such file"),
+        None,
+        &PatchOptions::default(),
+    )
+    .unwrap();
+    assert!(unchanged.files.is_empty() && unchanged.raw.is_empty());
+}
+
+#[test]
+fn merge_is_compared_with_the_chosen_parent_and_submodules_are_flagged() {
+    let mut r = Repo::new();
+    r.write("base", "base\n");
+    r.commit_all("base");
+    r.git(&["checkout", "-q", "-b", "side"]);
+    r.write("from-side", "s\n");
+    r.commit_all("side");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("from-main", "m\n");
+    let main = r.commit_all("main");
+    r.git(&["merge", "-q", "--no-ff", "side", "-m", "merge"]);
+    let merge = r.head();
+
+    let cache = CommandCache::default();
+    let names = |base| {
+        changed_files(&r.runner(), &cache, &DiffSpec::against(merge, base))
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(DiffBase::Parent(0)), [PathBuf::from("from-side")]);
+    assert_eq!(names(DiffBase::Parent(1)), [PathBuf::from("from-main")]);
+    assert_eq!(
+        DiffSpec::new(merge)
+            .resolve_base(&r.runner(), &cache)
+            .unwrap(),
+        main
+    );
+
+    // A gitlink entry; the submodule repository itself is not needed.
+    let entry = format!("160000,{main},sub mod");
+    r.git(&["update-index", "--add", "--cacheinfo", &entry]);
+    let with_sub = r.commit("submodule");
+    let files = changed_files(&r.runner(), &cache, &DiffSpec::new(with_sub)).unwrap();
+    assert!(files[0].is_submodule);
+    let patch = patch_of(&r, with_sub, "sub mod", None);
+    assert!(patch.is_submodule());
+    assert_eq!(
+        line_texts(&patch, LineKind::Added),
+        [format!("Subproject commit {main}")]
+    );
+    let tree = list_tree(&r.runner(), &cache, &with_sub, Path::new("")).unwrap();
+    let sub = tree
+        .iter()
+        .find(|e| e.name == Path::new("sub mod"))
+        .unwrap();
+    assert_eq!(
+        (sub.kind, sub.id, sub.size),
+        (EntryKind::Commit, main, None)
+    );
+}
+
+#[test]
+fn blame_follows_renames_and_shows_uncommitted_lines() {
+    let mut r = Repo::new();
+    r.write("old ü name", "one\r\ntwo\r\nthree\r\n");
+    let first = r.commit_all("first\n\nbody");
+    r.git(&["mv", "old ü name", "new name"]);
+    r.commit_all("rename");
+    r.write("new name", "one\r\nTWO\r\nthree\r\n");
+    let third = r.commit_all("edit");
+    r.git(&["config", "color.ui", "always"]);
+
+    let cache = CommandCache::default();
+    let options = BlameOptions::default();
+    let file = Path::new("new name");
+    let result = blame(&r.runner(), &cache, Some(&third), file, &options).unwrap();
+    assert_eq!(
+        result
+            .lines
+            .iter()
+            .map(|l| (l.commit, l.orig_lineno, l.final_lineno, l.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (first, 1, 1, "one\r"),
+            (third, 2, 2, "TWO\r"),
+            (first, 3, 3, "three\r"),
+        ]
+    );
+    assert_eq!(result.lines[0].origin.path, Path::new("old ü name"));
+    assert_eq!(result.lines[1].origin.path, file);
+    let (previous, name) = result.lines[1].origin.previous.clone().unwrap();
+    assert_eq!(name, file);
+    assert_ne!(previous, third);
+    let root = result.commit_of(&result.lines[0]).unwrap();
+    assert!(root.boundary);
+    assert_eq!(root.author, "Ada Author");
+    assert_eq!(root.author_mail, "ada@example.com");
+    assert_eq!(root.committer, "Carl Committer");
+    assert_eq!(root.summary, "first");
+    assert_eq!(
+        (root.author_time, root.author_tz_minutes),
+        (1_600_000_100, 0)
+    );
+    assert!(!result.commit_of(&result.lines[1]).unwrap().boundary);
+
+    // The work tree copy has a new line; nothing of this is cached.
+    let cached = cache.len();
+    r.write("new name", "one\r\nTWO\r\nthree\r\nfour\n");
+    let work = blame(&r.runner(), &cache, None, file, &options).unwrap();
+    assert_eq!(work.lines.len(), 4);
+    assert!(work.lines[3].commit.is_zero());
+    assert!(work.commit_of(&work.lines[3]).unwrap().is_uncommitted());
+    assert_eq!(cache.len(), cached);
+
+    let missing = blame(
+        &r.runner(),
+        &cache,
+        Some(&third),
+        Path::new("nope"),
+        &options,
+    );
+    assert!(matches!(missing, Err(GitError::Failed { .. })));
+}
+
+#[test]
+fn file_history_follows_renames() {
+    let mut r = Repo::new();
+    r.write("a[1].txt", numbered(1..=20));
+    let add = r.commit_all("add");
+    r.write("unrelated", "x\n");
+    r.commit_all("unrelated");
+    r.write("a[1].txt", numbered(1..=21));
+    let grow = r.commit_all("grow\n\nwith a body\n\n\nand blank lines");
+    r.git(&["mv", "a[1].txt", "b ü.txt"]);
+    let rename = r.commit_all("rename");
+    r.write("b ü.txt", numbered(1..=22));
+    let last = r.commit_all("more");
+    r.git(&["config", "log.showSignature", "true"]);
+    r.git(&["config", "diff.noprefix", "true"]);
+
+    let file = Path::new("b ü.txt");
+    let history = file_history(&r.runner(), file, &HistoryOptions::default()).unwrap();
+    let got: Vec<_> = history
+        .iter()
+        .map(|h| (h.revision.id, h.status, h.path.to_str().unwrap()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (last, ChangeStatus::Modified, "b ü.txt"),
+            (rename, ChangeStatus::Renamed { score: 100 }, "b ü.txt"),
+            (grow, ChangeStatus::Modified, "a[1].txt"),
+            (add, ChangeStatus::Added, "a[1].txt"),
+        ]
+    );
+    assert_eq!(history[1].old_path.as_deref(), Some(Path::new("a[1].txt")));
+    assert_eq!(history[2].revision.subject, "grow");
+    assert!(history[2].revision.has_multiline_message);
+
+    let plain = HistoryOptions {
+        follow_renames: false,
+        ..HistoryOptions::default()
+    };
+    assert_eq!(file_history(&r.runner(), file, &plain).unwrap().len(), 2);
+    let from_old = HistoryOptions {
+        start: Some(grow),
+        max_count: Some(1),
+        ..HistoryOptions::default()
+    };
+    let old = file_history(&r.runner(), Path::new("a[1].txt"), &from_old).unwrap();
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].revision.id, grow);
+    assert!(
+        file_history(&r.runner(), Path::new("never"), &HistoryOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+    let token = CancelToken::new();
+    let mut reader =
+        FileHistory::open_with(&r.runner(), file, &HistoryOptions::default(), token).unwrap();
+    reader.cancel_token().cancel();
+    assert!(reader.any(|item| matches!(item, Err(GitError::Cancelled))));
+}
+
+#[test]
+fn file_history_lists_merges_that_changed_the_file() {
+    let mut r = Repo::new();
+    r.write("f", numbered(1..=20));
+    r.commit_all("base");
+    r.git(&["checkout", "-q", "-b", "side"]);
+    r.write("f", numbered(1..=20).replace("line 2\n", "side\n"));
+    r.commit_all("side");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("f", numbered(1..=20).replace("line 19\n", "main\n"));
+    r.commit_all("main");
+    r.git(&["merge", "-q", "--no-ff", "side", "-m", "both sides"]);
+    let both = r.head();
+    // A merge that brings only another file.
+    r.git(&["checkout", "-q", "-b", "other"]);
+    r.write("other", "o\n");
+    r.commit_all("other");
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["merge", "-q", "--no-ff", "other", "-m", "nothing of f"]);
+
+    let history = file_history(&r.runner(), Path::new("f"), &HistoryOptions::default()).unwrap();
+    let subjects: Vec<_> = history
+        .iter()
+        .map(|h| h.revision.subject.as_str())
+        .collect();
+    assert_eq!(history.len(), 4, "{subjects:?}");
+    assert!(!subjects.contains(&"nothing of f"));
+    let merge = history.iter().find(|h| h.revision.id == both).unwrap();
+    assert_eq!(merge.status, ChangeStatus::Modified);
+    assert_eq!(merge.path, Path::new("f"));
+}
+
+#[test]
+fn tree_listing_and_file_contents() {
+    let mut r = Repo::new();
+    r.write("readme", "hello\n");
+    r.write("src/ü dir/code [1].rs", "fn main() {}\n");
+    r.write("src/blob", b"\x89PNG\0\x01");
+    std::os::unix::fs::symlink("readme", r.path().join("link")).unwrap();
+    let id = r.commit_all("tree");
+    let cache = CommandCache::default();
+
+    let root = list_tree(&r.runner(), &cache, &id, Path::new("")).unwrap();
+    let got: Vec<_> = root
+        .iter()
+        .map(|e| (e.name.to_str().unwrap(), e.kind, e.size))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("link", EntryKind::Symlink, Some(6)),
+            ("readme", EntryKind::Blob, Some(6)),
+            ("src", EntryKind::Tree, None),
+        ]
+    );
+    let src = list_tree(&r.runner(), &cache, &id, Path::new("src/")).unwrap();
+    assert_eq!(src.len(), 2);
+    let dir = Path::new("src").join(&src[1].name);
+    let deep = list_tree(&r.runner(), &cache, &id, &dir).unwrap();
+    assert_eq!(deep[0].name, Path::new("code [1].rs"));
+    // From a runner in a subdirectory, paths are still relative to the root.
+    let below = r.runner().in_dir(r.path().join("src"));
+    let again = list_tree(&below, &CommandCache::default(), &id, Path::new("src")).unwrap();
+    assert_eq!(again, src);
+
+    let code = read_file(&r.runner(), &id, &dir.join(&deep[0].name)).unwrap();
+    assert_eq!(code, b"fn main() {}\n");
+    assert!(!is_binary(&code));
+    let blob = read_file(&r.runner(), &id, Path::new("src/blob")).unwrap();
+    assert_eq!(blob, b"\x89PNG\0\x01");
+    assert!(is_binary(&blob));
+    assert_eq!(read_blob(&r.runner(), &root[1].id).unwrap(), b"hello\n");
+    assert!(read_file(&r.runner(), &id, Path::new("src")).is_err());
+    assert!(list_tree(&r.runner(), &cache, &id, Path::new("nope")).is_err());
+}
+
+#[test]
+fn results_are_send() {
+    fn send<T: Send + 'static>() {}
+    send::<Vec<ChangedFile>>();
+    send::<FileDiff>();
+    send::<Blame>();
+    send::<Vec<FileRevision>>();
+    send::<FileHistory>();
+    send::<Vec<TreeEntry>>();
+}
+
+#[test]
+fn paths_that_are_not_utf8_or_need_quoting_round_trip() {
+    use std::os::unix::ffi::OsStrExt;
+    let latin1 = PathBuf::from(std::ffi::OsStr::from_bytes(b"caf\xe9 dir/na\xefve"));
+    let quoted = PathBuf::from("say \"hi\"\tnow\\then");
+    let mut r = Repo::new();
+    for name in [&latin1, &quoted] {
+        let full = r.path().join(name);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, "one\n").unwrap();
+    }
+    r.commit_all("add");
+    for name in [&latin1, &quoted] {
+        std::fs::write(r.path().join(name), "two\n").unwrap();
+    }
+    let edit = r.commit_all("edit");
+    let cache = CommandCache::default();
+    let files = changed_files(&r.runner(), &cache, &DiffSpec::new(edit)).unwrap();
+    assert_eq!(files.len(), 2);
+    for name in [&latin1, &quoted] {
+        assert!(files.iter().any(|f| &f.path == name), "{files:?}");
+        let diff = file_diff(
+            &r.runner(),
+            &cache,
+            &DiffSpec::new(edit),
+            name,
+            None,
+            &PatchOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(diff.files.len(), 1, "{}", diff.raw_text());
+        assert_eq!(diff.files[0].new_path.as_ref(), Some(name));
+        assert_eq!(diff.files[0].old_path.as_ref(), Some(name));
+        let blamed = blame(
+            &r.runner(),
+            &cache,
+            Some(&edit),
+            name,
+            &BlameOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(&blamed.lines[0].origin.path, name);
+        let history = file_history(&r.runner(), name, &HistoryOptions::default()).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(&history[0].path, name);
+        assert_eq!(read_file(&r.runner(), &edit, name).unwrap(), b"two\n");
+    }
+    let dir = latin1.parent().unwrap();
+    let entries = list_tree(&r.runner(), &cache, &edit, dir).unwrap();
+    assert_eq!(Some(entries[0].name.as_os_str()), latin1.file_name());
 }

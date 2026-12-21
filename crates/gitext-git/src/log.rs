@@ -280,7 +280,7 @@ fn parse_i64(s: &[u8]) -> Option<i64> {
 
 /// Splits a byte stream at NUL bytes without copying records
 /// (`StreamExtensions.SplitLogOutput`). The buffer grows for huge records.
-struct RecordSplitter {
+pub(crate) struct RecordSplitter {
     buf: Vec<u8>,
     /// Start of the unconsumed data.
     start: usize,
@@ -292,7 +292,13 @@ struct RecordSplitter {
 }
 
 impl RecordSplitter {
-    fn new() -> Self {
+    /// The bytes of a range returned by [`next_record`](Self::next_record), valid until the next
+    /// call.
+    pub(crate) fn record(&self, (start, end): (usize, usize)) -> &[u8] {
+        &self.buf[start..end]
+    }
+
+    pub(crate) fn new() -> Self {
         RecordSplitter {
             buf: vec![0; 64 * 1024],
             start: 0,
@@ -303,7 +309,10 @@ impl RecordSplitter {
     }
 
     /// The next record as a range of `self.buf`, or `None` at end of input.
-    fn next_record<R: Read>(&mut self, src: &mut R) -> std::io::Result<Option<(usize, usize)>> {
+    pub(crate) fn next_record<R: Read>(
+        &mut self,
+        src: &mut R,
+    ) -> std::io::Result<Option<(usize, usize)>> {
         loop {
             if let Some(i) = self.buf[self.scanned..self.end]
                 .iter()

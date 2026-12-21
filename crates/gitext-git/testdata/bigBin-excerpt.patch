@@ -1,0 +1,42 @@
+diff --git a/GitUI/Resources/Icons/Added.png b/GitUI/Resources/Icons/Added.png
+index 58f47afd90e9167cc10d2c5baf15ab367494e251..d51e2a6f92db58abd10c19976ea9e1ddd35c5a32 100644
+GIT binary patch
+delta 211
+zcmcb@^oePL1Sba@0|SG+hwjCRioW$p-tI08|3PrU-sO{l5}XAdk;M!QLM0%~crQ)9
+z0x0O{>EaloasKMWjl2vBJcl{@zkZ8L6FbJV$e`i6hSyWB1u82RJFHW>UT3)XM_eF-
+zF{hwJdw1f6^#>lA*Qb2lH%FAW>biJ8hunS%pkb;dt`Q|Ei6yC4$wd>-b4VHM8kp!B
+ln1>h{SeaT_nVJH*Rt5&s=T>!1{3wn?_Su0$W|Nf|jR3iHMw|cu
+
+delta 147
+zcmeywbcJbx1Scai0|SF<+x|%t6@8@xd_r9R|NqZ$fMK2mivduAG0EHAg`tC0)?;Fg
+zguIxii(?4K_2dK~aC7}?@4(?Zp^=fneh)Km&FbHmC*Bj6GSW3P&^0g%F*LL?G_o=^
+c*ETS+GB7w$%-uAZpAnbzM!n5;lN}h10MB14Q2+n{
+
+diff --git a/GitUI/Resources/Icons/Removed.png b/GitUI/Resources/Icons/Removed.png
+index 9f1a646eee4c2f193f3e50a7a7fb26ccd2f68e01..7486e8eaf3b67d81d74a1474956a51378c6ac27f 100644
+GIT binary patch
+delta 214
+zcmX@lbeCy@1Sba@0|SG+hwjCRioW$p-tI08|3PrU-sO{l5}XAdk;M!QLM0%~crQ)9
+z0w}2C>EaloaX$Ia|NsB%*^C&3EoZrPxrwo{v9&dK^{8ZS+W&ukjkKiu<B4oijC-ZH
+zMXOt1ego=LEpd$~Nl7e8wMs5Z1yT$~28PDE1}3@&<{?G~R;CtqR;H#vzLkN&^tn}C
+ZC^~ZUQ!>*kF?7H+JUej6Y_cq)5dfx9LQ((#
+
+delta 182
+zcmcc1be?H~1Scai0|SF<+x|%t6@8@xd_r9R|NnnLfg$i^;vAp^W0JSK3quF1tjEL}
+ziF!d#7sn8e>&XcR7{1y&Z~%4Mnlrt3n93#yGNZ&bq9i4;B-JXpC>2OC7#SEE=^7g7
+u8kmI`8d@0|S(%z^8yHy`7#t|(ZbH$Jo1c=IR*74~M!n5;Kn;`i81(@_f-;5x
+
+diff --git a/GitUI/Resources/Icons/originals/orig_Added.png b/GitUI/Resources/Icons/originals/orig_Added.png
+index 58f47afd90e9167cc10d2c5baf15ab367494e251..d51e2a6f92db58abd10c19976ea9e1ddd35c5a32 100644
+GIT binary patch
+delta 211
+zcmcb@^oePL1Sba@0|SG+hwjCRioW$p-tI08|3PrU-sO{l5}XAdk;M!QLM0%~crQ)9
+z0x0O{>EaloasKMWjl2vBJcl{@zkZ8L6FbJV$e`i6hSyWB1u82RJFHW>UT3)XM_eF-
+zF{hwJdw1f6^#>lA*Qb2lH%FAW>biJ8hunS%pkb;dt`Q|Ei6yC4$wd>-b4VHM8kp!B
+ln1>h{SeaT_nVJH*Rt5&s=T>!1{3wn?_Su0$W|Nf|jR3iHMw|cu
+
+delta 147
+zcmeywbcJbx1Scai0|SF<+x|%t6@8@xd_r9R|NqZ$fMK2mivduAG0EHAg`tC0)?;Fg
+zguIxii(?4K_2dK~aC7}?@4(?Zp^=fneh)Km&FbHmC*Bj6GSW3P&^0g%F*LL?G_o=^
+c*ETS+GB7w$%-uAZpAnbzM!n5;lN}h10MB14Q2+n{
+

@@ -16,6 +16,16 @@
 //! | Stream the history | [`LogReader`] (iterator), [`LogTask`] (thread + channel) | `RevisionReader.GetLog` |
 //! | One commit by id | [`read_revision`] | `RevisionReader.GetRevisionAsync` |
 //! | Object ids | [`ObjectId`] (SHA-1 only; SHA-256 repositories are not supported yet) | `ObjectId` |
+//! | Files a commit changed | [`changed_files`], [`DiffSpec`], [`ChangedFile`] | `RevisionDiffProvider`, `GetDiffFiles` |
+//! | The patch of a file | [`file_diff`], [`parse_patch`], [`FilePatch`] | `Patches/PatchProcessor.cs`, `DiffLineNumAnalyzer` |
+//! | Blame | [`blame`](fn@blame), [`parse_blame`], [`Blame`] | `GitModule.Blame/ParseGitBlame` |
+//! | History of a file | [`file_history`], [`FileHistory`] (iterator) | `FormFileHistory` |
+//! | Browse a commit's files | [`list_tree`], [`read_file`], [`is_binary`] | `Git/GitTreeParser.cs` |
+//!
+//! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
+//! history and tree functions block: call them off the UI thread. Their results are
+//! `Send`. Paths are [`PathBuf`](std::path::PathBuf)s relative to the work tree root with git's
+//! bytes unchanged; text content is decoded as UTF-8, lossily.
 //!
 //! # Typical use from a UI
 //!
@@ -45,27 +55,46 @@
 //!
 //! Stashes as revisions, git notes, reflog selector, autostash, `GetRevisionsFromRange/List`,
 //! revision filters (author, date, message, path), `--boundary`/`--parents`/`--first-parent`
-//! options, the encodings other than UTF-8 for commit data, `SSH_ASKPASS`/`DISPLAY`/`HOME`
+//! options, the encodings other than UTF-8 for commit data and file contents, hunks of combined
+//! (merge) diffs, diffs of the work tree and the index, `SSH_ASKPASS`/`DISPLAY`/`HOME`
 //! overrides and `TERM=msys` of `EnvironmentConfiguration` (Windows/network specific),
 //! `ExternalOperationException` logging (`CommandLog`).
 
+mod blame;
 mod cache;
+mod diff;
 mod discover;
 mod error;
+mod history;
 mod log;
 mod object_id;
+mod patch;
+mod path;
 mod refs;
 mod runner;
 mod settled;
+mod tree;
 
+pub use blame::{Blame, BlameCommit, BlameLine, BlameOptions, BlameOrigin, blame, parse_blame};
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
+pub use diff::{
+    ChangeStatus, ChangedFile, DiffBase, DiffSpec, EMPTY_TREE, changed_files, parse_changed_files,
+};
 pub use discover::{RepoInfo, discover};
 pub use error::{GitError, Result};
+pub use history::{FileHistory, FileRevision, HistoryOptions, file_history};
 pub use log::{
     LOG_FORMAT, LogEvent, LogOptions, LogReader, LogTask, Parser, Revision, SortOrder,
     read_revision,
 };
 pub use object_id::{ObjectId, ParseObjectIdError};
+pub use patch::{
+    FileDiff, FilePatch, Hunk, IgnoreWhitespace, Line, LineKind, PatchOptions, file_diff,
+    parse_patch,
+};
 pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
+pub use tree::{
+    BINARY_PROBE_LEN, EntryKind, TreeEntry, is_binary, list_tree, parse_tree, read_blob, read_file,
+};
