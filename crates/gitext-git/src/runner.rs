@@ -6,7 +6,7 @@
 //! client are kept; see the crate docs for what was left out.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -76,6 +76,8 @@ pub struct GitRunner {
     program: OsString,
     cwd: PathBuf,
     read_only: bool,
+    c_locale: bool,
+    env: Vec<(OsString, OsString)>,
 }
 
 impl GitRunner {
@@ -85,6 +87,8 @@ impl GitRunner {
             program: OsString::from("git"),
             cwd: cwd.into(),
             read_only: true,
+            c_locale: true,
+            env: Vec::new(),
         }
     }
 
@@ -98,6 +102,20 @@ impl GitRunner {
     /// that are allowed to refresh the index).
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// Sets an environment variable for every git process of this runner (e.g.
+    /// `GIT_AUTHOR_DATE`). Applied last, so it also overrides the variables set by the runner.
+    pub fn with_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// The same runner without `LC_ALL=C`, for commands that run the user's hooks (commit):
+    /// a hook written in a scripting language may fail on non-ASCII text in the C locale.
+    pub(crate) fn with_user_locale(mut self) -> Self {
+        self.c_locale = false;
         self
     }
 
@@ -123,11 +141,14 @@ impl GitRunner {
         cmd.current_dir(&self.cwd)
             .arg("--no-pager")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .env("LC_ALL", "C")
             .stdin(Stdio::null());
+        if self.c_locale {
+            cmd.env("LC_ALL", "C");
+        }
         if self.read_only {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         let mut shown = String::new();
         for a in args {
             let a = a.as_ref();
@@ -185,6 +206,62 @@ impl GitRunner {
                 stderr: output.stderr_lossy(),
             })
         }
+    }
+
+    /// [`run`](Self::run) with `input` written to git's stdin (`git apply -`,
+    /// `--pathspec-from-file=-`, `update-index --stdin`). A non-zero exit is not an error.
+    pub fn run_with_input<I, S>(&self, args: I, input: &[u8]) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let (mut cmd, _) = self.command(args);
+        self.feed(&mut cmd, input)
+    }
+
+    /// Like [`run_with_input`](Self::run_with_input) but turns a non-zero exit into
+    /// [`GitError::Failed`].
+    pub fn run_ok_with_input<I, S>(&self, args: I, input: &[u8]) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let (mut cmd, shown) = self.command(args);
+        let output = self.feed(&mut cmd, input)?;
+        if output.success() {
+            Ok(output)
+        } else {
+            Err(GitError::Failed {
+                args: shown,
+                code: output.code,
+                stderr: output.stderr_lossy(),
+            })
+        }
+    }
+
+    fn feed(&self, cmd: &mut Command, input: &[u8]) -> Result<Output> {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| self.spawn_error(e))?;
+        let stdin = child.stdin.take();
+        // Written from a second thread: git may fill its output pipes before it read everything.
+        let (written, out) = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.map_or(Ok(()), |mut s| s.write_all(input)));
+            let out = child.wait_with_output();
+            (writer.join(), out)
+        });
+        let out = out?;
+        match written {
+            Ok(Err(e)) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
+            // BrokenPipe: git stopped reading, its exit status says why.
+            _ => {}
+        }
+        Ok(Output {
+            code: out.status.code(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
     }
 
     /// [`run_ok`](Self::run_ok) that `token` can stop from another thread: git is killed and the

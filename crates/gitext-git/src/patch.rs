@@ -232,7 +232,7 @@ pub fn parse_patch(patch: &[u8]) -> Vec<FilePatch> {
 }
 
 /// [`parse_patch`] with the byte range of each entry.
-fn split_patch(patch: &[u8]) -> Vec<(FilePatch, std::ops::Range<usize>)> {
+pub(crate) fn split_patch(patch: &[u8]) -> Vec<(FilePatch, std::ops::Range<usize>)> {
     let mut lines = Lines {
         data: patch,
         pos: 0,
@@ -393,7 +393,7 @@ fn parse_file(first: &[u8], rest: &[u8], lines: &mut Lines<'_>) -> FilePatch {
         lines.next();
     }
 
-    while let Some(hunk) = parse_hunk(lines) {
+    while let Some(hunk) = parse_hunk(lines, &mut Vec::new()) {
         file.hunks.push(hunk);
     }
 
@@ -458,9 +458,35 @@ fn parse_hunk_header(line: &[u8]) -> Option<Hunk> {
     })
 }
 
+/// One file patch as raw bytes, for building partial patches ([`crate::partial`]). Line `l` of
+/// `hunks[h]` here is line `l` of `hunks[h]` in the parsed [`FilePatch`].
+pub(crate) struct RawFile<'a> {
+    /// The lines of [`FilePatch::header`].
+    pub header: Vec<&'a [u8]>,
+    /// Every hunk with its lines, prefix included, without `\n`.
+    pub hunks: Vec<(Hunk, Vec<&'a [u8]>)>,
+}
+
+/// Splits the first file patch of `patch` into raw lines.
+pub(crate) fn split_raw(patch: &[u8]) -> Option<RawFile<'_>> {
+    let (file, range) = split_patch(patch).into_iter().next()?;
+    let mut lines = Lines {
+        data: &patch[range],
+        pos: 0,
+    };
+    let header = (0..file.header.len()).map_while(|_| lines.next()).collect();
+    let mut hunks = Vec::new();
+    let mut raw = Vec::new();
+    while let Some(hunk) = parse_hunk(&mut lines, &mut raw) {
+        hunks.push((hunk, std::mem::take(&mut raw)));
+    }
+    Some(RawFile { header, hunks })
+}
+
 /// The next hunk, if the next line starts one. The line counts of the header decide where it
-/// ends, so content that looks like a header (and trailers of mails) cannot confuse it.
-fn parse_hunk(lines: &mut Lines<'_>) -> Option<Hunk> {
+/// ends, so content that looks like a header (and trailers of mails) cannot confuse it. The raw
+/// bytes of every line are appended to `raw`.
+fn parse_hunk<'a>(lines: &mut Lines<'a>, raw: &mut Vec<&'a [u8]>) -> Option<Hunk> {
     let mut hunk = parse_hunk_header(lines.peek()?)?;
     lines.next();
     let mut old = hunk.old_start;
@@ -480,6 +506,7 @@ fn parse_hunk(lines: &mut Lines<'_>) -> Option<Hunk> {
             _ => break,
         };
         lines.next();
+        raw.push(line);
         let mut entry = Line {
             kind,
             text: lossy(text),

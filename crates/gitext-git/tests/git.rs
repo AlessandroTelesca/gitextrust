@@ -14,6 +14,11 @@ use gitext_git::{
     file_diff, file_history, is_binary, list_tree, read_blob, read_file, read_revision,
 };
 
+#[path = "git/commit.rs"]
+mod commit;
+#[path = "git/staging.rs"]
+mod staging;
+
 /// A temporary repository. Commits get strictly increasing, fixed dates.
 struct Repo {
     dir: tempfile::TempDir,
