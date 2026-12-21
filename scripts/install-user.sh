@@ -50,7 +50,12 @@ if [ "$uninstall" = 1 ]; then
     exit 0
 fi
 
-: "${binary:=${CARGO_TARGET_DIR:-/home/claude/work/gitextrust-target}/x86_64-unknown-linux-gnu/release/gitextrust}"
+# Without an argument, take what scripts/release.sh built.
+if [ -z "$binary" ]; then
+    target_dir=$("$here/cargo.sh" target-dir) && [ -n "$target_dir" ] ||
+        { echo "$0: cannot find the cargo target directory: pass BINARY" >&2; exit 1; }
+    binary=$target_dir/x86_64-unknown-linux-gnu/release/gitextrust
+fi
 [ -f "$binary" ] || { echo "$0: no such binary: $binary (run scripts/release.sh or pass BINARY)" >&2; exit 1; }
 [ -f "$assets/$id.desktop" ] || { echo "$0: missing $assets/$id.desktop" >&2; exit 1; }
 

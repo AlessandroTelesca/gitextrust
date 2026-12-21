@@ -57,10 +57,17 @@ Uncapped builds froze this container twice. `scripts/cargo.sh` runs cargo as
 build/test/check/clippy/zigbuild/bench/run/doc. If a capped build is OOM-killed, report it and do
 not retry uncapped.
 
-All worktrees share one target directory, `/home/claude/work/gitextrust-target`
-(`CARGO_TARGET_DIR`). Cargo's build lock serialises concurrent builds from parallel workers, which
-is intended: run only one heavy build at a time. Disk is tight, so do not create extra target
-directories.
+### Target directory
+
+The scripts respect `CARGO_TARGET_DIR`. If it is unset and a directory named `gitextrust-target`
+exists next to the main checkout, `scripts/cargo.sh` uses that; otherwise cargo's own default
+applies (normally `target/` in the repository). `scripts/cargo.sh target-dir` prints the result.
+
+In the development container `/home/claude/work/gitextrust-target` exists, so all worktrees share
+it. Cargo's build lock serialises concurrent builds from parallel workers, which is intended: run
+only one heavy build at a time. Disk is tight, so do not create extra target directories. If that
+directory is ever removed (`cargo clean` does this), create it again with `mkdir`, or every worktree
+starts its own `target/`.
 
 ## Worktree flow
 

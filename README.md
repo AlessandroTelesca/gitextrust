@@ -37,10 +37,11 @@ This is an independent project. It is not affiliated with or endorsed by the Git
 - [ ] **Phase B:** diff viewer, blame and file history
 - [ ] **Phase C:** commit dialog with hunk and line staging
 - [ ] **Phase D:** branch actions
+- [ ] **Phase E:** remote actions: fetch, pull and push
 
 gitextrust cannot yet show diffs or change a repository. The menus and toolbar already follow Git
-Extensions, so you will see entries such as Commit, Pull and Push: they do nothing for now (greyed
-out, or marked "not implemented yet" in their tooltip).
+Extensions, so you will see entries such as Commit, Pull and Push. They do nothing yet: menu entries
+are greyed out, and toolbar buttons say "not implemented yet" in their tooltips.
 
 ## What works today
 
@@ -101,8 +102,6 @@ distributions (glibc 2.28 or newer), use the release script. It additionally nee
 Python 3 and a systemd user session:
 
 ```sh
-# the scripts' default directories are specific to the author's machine, so override them
-export CARGO_TARGET_DIR="$PWD/target" TMPDIR=/tmp
 scripts/release.sh
 scripts/install-user.sh
 ```
