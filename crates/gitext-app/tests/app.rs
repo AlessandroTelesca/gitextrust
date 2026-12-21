@@ -579,6 +579,61 @@ fn start_menu_opens_with_its_items_and_submenu() {
     let _ = std::fs::remove_dir_all(cfg);
 }
 
+/// Dropdowns are sized to their widest row: the separators must not widen them, yet reach their
+/// right edge, and a submenu has room to open beside its row.
+#[test]
+fn start_menu_is_sized_to_its_items() {
+    let cfg = temp_dir("menu-width-cfg");
+    std::fs::write(cfg.join("recent.txt"), "/tmp/Alpha-Repo\n").unwrap();
+    let mut h = harness(GitExtApp::with_options(options(Some(&cfg), None)));
+    h.run();
+    h.get_by_label("Start").click();
+    h.run();
+    h.run();
+    // Rows are justified, so a row is as wide as the inside of its dropdown.
+    let create = h
+        .get_by_role_and_label(Role::MenuItem, "Create new repository...")
+        .rect();
+    let exit = h.get_by_role_and_label(Role::MenuItem, "Exit").rect();
+    assert!(exit.width() < 320.0, "popup is {} px wide", exit.width());
+
+    // Both separators start at the caption column (28 px) and end 1 px short of the right edge.
+    let lines: Vec<[egui::Pos2; 2]> = h
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match clipped.shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].y == points[1].y
+                    && points[0].y > create.top()
+                    && points[0].y < exit.bottom()
+                    && points[0].x == create.left() + 28.0 =>
+            {
+                Some(points)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 2, "separators: {lines:?}");
+    for line in lines {
+        assert_eq!(line[1].x, exit.right() - 1.0);
+    }
+
+    h.get_by_role_and_label(Role::MenuItem, "Recent repositories")
+        .hover();
+    h.run();
+    h.run();
+    let parent = h
+        .get_by_role_and_label(Role::MenuItem, "Recent repositories")
+        .rect();
+    let clear = h.get_by_role_and_label(Role::MenuItem, "Clear list").rect();
+    assert!(
+        clear.left() >= parent.right(),
+        "the submenu covers the Start menu: {clear:?} vs {parent:?}"
+    );
+    let _ = std::fs::remove_dir_all(cfg);
+}
+
 /// The Dashboard search box filters the recent list by case-insensitive substring.
 #[test]
 fn dashboard_search_filters_the_recent_list() {
@@ -588,8 +643,16 @@ fn dashboard_search_filters_the_recent_list() {
     h.run();
     h.get_by_label("/tmp/Alpha-Repo");
     h.get_by_label("/tmp/beta-repo");
+    // GE's cue banner: painted while the box is empty and unfocused.
+    let banner = |h: &Harness<'_, GitExtApp>| {
+        h.output().shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(t) if t.galley.text() == "Search repositories...")
+        })
+    };
+    assert!(banner(&h));
     h.get_by_label("Search repositories").click();
     h.run();
+    assert!(!banner(&h));
     h.get_by_label("Search repositories").type_text("ALPHA");
     h.run();
     h.run();

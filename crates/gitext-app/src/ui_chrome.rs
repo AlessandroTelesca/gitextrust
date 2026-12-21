@@ -321,20 +321,19 @@ fn menu_item(
     menu_row(ui, icon, text, shortcut, enabled, false, false)
 }
 
-/// A dropdown separator: a 1 px `#BDBDBD` line from the caption column to the right edge.
+/// A dropdown separator: a 1 px `#BDBDBD` line from the caption column to 1 px short of the right
+/// edge (`Margin="28,0,1,0"`).
 fn menu_separator(ui: &mut Ui) {
-    // Full width, so `rect.right()` is the right edge of the dropdown and the line spans the
-    // caption column (`Margin="28,0,1,0"`), not the icon gutter.
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width().max(1.0), MENU_SEPARATOR_HEIGHT),
-        Sense::hover(),
-    );
+    // Allocate next to no width, or the separator would size the dropdown instead of its widest
+    // row. The line is painted beyond that rect, up to the dropdown's edge: egui measures a
+    // dropdown in an invisible first pass, so `max_rect` is the measured width once it shows.
+    let (rect, _) = ui.allocate_exact_size(vec2(1.0, MENU_SEPARATOR_HEIGHT), Sense::hover());
     if ui.is_rect_visible(rect) {
         let y = rect.center().y.floor() + 0.5;
         ui.painter().line_segment(
             [
                 pos2(rect.left() + MENU_TEXT_X, y),
-                pos2(rect.right() - 1.0, y),
+                pos2(ui.max_rect().right() - 1.0, y),
             ],
             Stroke::new(1.0, palette().toolbar_separator),
         );
@@ -1257,9 +1256,15 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     );
     let p = palette();
     ui.painter().rect_filled(search_rect, 0.0, p.window_bg);
-    let edit = widgets::text_box_frameless(&mut app.dashboard_search)
-        .id(Id::unique("dashboard_search"))
+    let search_id = Id::unique("dashboard_search");
+    let mut edit = widgets::text_box_frameless(&mut app.dashboard_search)
+        .id(search_id)
         .min_size(search_rect.size());
+    // A native cue banner, hidden while the box has focus (`UserRepositoriesList.axaml.cs:165-167`).
+    // egui paints hint text in the muted `GrayText` colour.
+    if !ui.memory(|m| m.has_focus(search_id)) {
+        edit = edit.hint_text("Search repositories...");
+    }
     let mut search_ui = ui.new_child(UiBuilder::new().max_rect(search_rect));
     let resp = search_ui.add(edit).accessible_name("Search repositories");
     let border = if resp.has_focus() {
