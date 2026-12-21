@@ -62,7 +62,7 @@ const TEXT_PAD: f32 = 2.0;
 const MARKER_WIDTH: f32 = 4.0;
 /// Space around an annotation label (`BlameAuthorMargin.cs:22`).
 const LABEL_PAD: f32 = 3.0;
-/// ASCII lines longer than this are only laid out where they are visible.
+/// Lines longer than this (in bytes) are only expanded and laid out where they are visible.
 const LONG_LINE: usize = 4000;
 
 /// What a line of a diff is.
@@ -395,32 +395,55 @@ pub(crate) fn columns(prefix: Option<char>, text: &str) -> usize {
         })
 }
 
-/// The line as painted (prefix, tabs expanded, no control characters), and `marks` (char ranges
-/// of `text`) moved to char ranges of the result.
-fn expand(prefix: Option<char>, text: &str, marks: &[Range<u32>]) -> (String, Vec<Range<usize>>) {
-    let mut out = String::with_capacity(text.len() + 1);
-    out.extend(prefix);
-    let mut col = usize::from(prefix.is_some());
-    // Column of every char boundary of `text`, only needed for marks.
+/// The line as painted (prefix, tabs expanded, no control characters), cut to the columns in
+/// `window`, and `marks` (char ranges of `text`) moved to char ranges of the result. Costs no more
+/// than the line up to the end of the window.
+fn expand(
+    prefix: Option<char>,
+    text: &str,
+    marks: &[Range<u32>],
+    window: Range<usize>,
+) -> (String, Vec<Range<usize>>) {
+    let mut out = String::with_capacity(window.len().min(text.len() + 1));
+    let mut col = 0;
+    let mut emit = |c: char, col: &mut usize| {
+        if window.contains(col) {
+            out.push(c);
+        }
+        *col += 1;
+    };
+    if let Some(prefix) = prefix {
+        emit(prefix, &mut col);
+    }
+    // Columns of the char boundaries of `text` from the window on, only needed for marks.
+    let mut skipped = 0;
     let mut starts = Vec::new();
     for c in text.chars() {
-        if !marks.is_empty() {
+        if col >= window.end {
+            break;
+        }
+        if col < window.start {
+            skipped += 1;
+        } else if !marks.is_empty() {
             starts.push(col);
         }
         match c {
             '\t' => {
-                let n = TAB_WIDTH - col % TAB_WIDTH;
-                out.extend(std::iter::repeat_n(' ', n));
-                col += n;
+                for _ in 0..TAB_WIDTH - col % TAB_WIDTH {
+                    emit(' ', &mut col);
+                }
             }
-            c => {
-                out.push(if c.is_control() { ' ' } else { c });
-                col += 1;
-            }
+            c => emit(if c.is_control() { ' ' } else { c }, &mut col),
         }
     }
     starts.push(col);
-    let at = |i: u32| starts[(i as usize).min(starts.len() - 1)];
+    let at = |i: u32| {
+        let col = match (i as usize).checked_sub(skipped) {
+            Some(i) => starts[i.min(starts.len() - 1)],
+            None => window.start,
+        };
+        col.clamp(window.start, window.end) - window.start
+    };
     let moved = marks.iter().map(|m| at(m.start)..at(m.end)).collect();
     (out, moved)
 }
@@ -1055,7 +1078,7 @@ fn paint(
         if selected {
             text_painter.rect_filled(rect, 0.0, p.text_selection_bg);
         }
-        let shown = paint_line(
+        let width = paint_line(
             &text_painter,
             m,
             &row,
@@ -1064,7 +1087,7 @@ fn paint(
             text_area,
             !selected,
         );
-        state.text_width = state.text_width.max(shown.width);
+        state.text_width = state.text_width.max(width);
 
         let node = ui.interact(
             rect.intersect(view),
@@ -1073,7 +1096,7 @@ fn paint(
         );
         node.widget_info(|| {
             // A minified file's line can be megabytes; the label is its start.
-            let label: String = shown.text.chars().take(LONG_LINE).collect();
+            let label = expand(row.prefix, row.text, &[], 0..LONG_LINE).0;
             WidgetInfo::selected(Role::ListItem, true, selected, label)
         });
     }
@@ -1134,11 +1157,6 @@ fn paint(
     }
 }
 
-struct Shown {
-    text: String,
-    width: f32,
-}
-
 fn paint_line(
     painter: &Painter,
     m: &Metrics,
@@ -1147,31 +1165,26 @@ fn paint_line(
     text_left: f32,
     text_area: Rect,
     with_marks: bool,
-) -> Shown {
+) -> f32 {
     let (marks, mark_bg) = row.marks;
     let marks = if with_marks { marks } else { &[] };
-    let (full, mut marks) = expand(row.prefix, row.text, marks);
 
-    // Only the visible columns of a very long line are laid out.
-    let mut x = text_left;
-    let mut slice = 0..full.len();
-    let long = full.len() > LONG_LINE && full.is_ascii();
-    if long {
+    // Only the visible columns of a very long line are expanded and laid out.
+    let long = row.text.len() > LONG_LINE;
+    let window = if long {
         let first = ((text_area.left() - text_left) / m.cell).floor().max(1.0) as usize - 1;
-        let first = first.min(full.len());
-        let count = (text_area.width() / m.cell).ceil() as usize + 4;
-        slice = first..(first + count).min(full.len());
-        x += first as f32 * m.cell;
-        for mark in &mut marks {
-            *mark = mark.start.clamp(slice.start, slice.end) - slice.start
-                ..mark.end.clamp(slice.start, slice.end) - slice.start;
-        }
-    }
-    let text = &full[slice.clone()];
+        first..first + (text_area.width() / m.cell).ceil() as usize + 4
+    } else {
+        0..usize::MAX
+    };
+    let first = window.start;
+    let x = text_left + first as f32 * m.cell;
+    let (text, marks) = expand(row.prefix, row.text, marks, window);
+    let text = text.as_str();
 
     let color = palette().text;
     let galley = match row.head {
-        Some((chars, head_color)) if slice.start == 0 => {
+        Some((chars, head_color)) if first == 0 => {
             let split = text
                 .char_indices()
                 .nth(chars)
@@ -1198,13 +1211,14 @@ fn paint_line(
         painter.rect_filled(rect, 0.0, mark_bg);
     }
     let y = rect.center().y - galley.size().y / 2.0;
-    let width = if long {
-        full.len() as f32 * m.cell
+    // The whole of a long line is measured in columns (`max_cols`); this covers wider glyphs.
+    let width = if text.is_empty() {
+        0.0
     } else {
-        galley.size().x
+        x - text_left + galley.size().x
     };
     painter.galley(pos2(x, y), galley, color);
-    Shown { text: full, width }
+    width
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1376,11 +1390,22 @@ mod tests {
 
     #[test]
     fn tabs_stop_every_four_columns_counted_with_the_prefix() {
-        let (text, marks) = expand(Some('+'), "\tx\ty", &[1..2, 3..4]);
+        let (text, marks) = expand(Some('+'), "\tx\ty", &[1..2, 3..4], 0..usize::MAX);
         assert_eq!(text, "+   x   y");
         assert_eq!(marks, [4..5, 8..9]);
         assert_eq!(columns(Some('+'), "\tx\ty"), 9);
         assert_eq!(hunk_range_chars("@@ -1 +1 @@ fn x()"), 11);
+    }
+
+    #[test]
+    fn a_window_cuts_the_line_and_the_marks() {
+        // Columns: é 0, the tab 1 to 3, b 4, c 5, d 6.
+        let marks = [0..3, 2..4, 4..5];
+        let (text, moved) = expand(None, "é\tbcd", &marks, 3..6);
+        assert_eq!(text, " bc");
+        assert_eq!(moved, [0..2, 1..3, 3..3]);
+        let (text, _) = expand(Some('+'), "ab", &[], 10..20);
+        assert_eq!(text, "");
     }
 
     #[test]
@@ -1741,6 +1766,38 @@ mod tests {
             })
             .expect("part of the long line");
         assert!(visible.0 <= 80.0 && visible.1 >= 600.0, "{visible:?}");
+    }
+
+    #[test]
+    fn a_huge_line_that_is_not_ascii_is_cut_to_what_is_visible() {
+        let mut diff = DiffBuilder::default();
+        diff.hunk("@@ -1 +1 @@", 1, 1)
+            .context(format!("é{}ü", "x".repeat(2 * 1024 * 1024)))
+            .context("short");
+        let start = std::time::Instant::now();
+        let mut harness = harness(diff.build());
+        let longest = |harness: &Harness<'_, Shown>| {
+            texts(harness)
+                .iter()
+                .map(|t| t.chars().count())
+                .max()
+                .unwrap()
+        };
+        assert!(longest(&harness) < 200, "{}", longest(&harness));
+        // Scrolled to the far end, the end of the line is painted.
+        harness.hover_at(line_rect(&harness, " short").center());
+        harness.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(-1.0e9, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        harness.run_steps(30);
+        assert!(texts(&harness).iter().any(|t| t.ends_with("xxxü")));
+        assert!(longest(&harness) < 200, "{}", longest(&harness));
+        let taken = start.elapsed();
+        assert!(taken.as_secs() < 20, "{taken:?}");
     }
 
     #[test]
