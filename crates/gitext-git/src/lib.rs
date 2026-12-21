@@ -75,7 +75,9 @@ mod runner;
 mod settled;
 mod tree;
 
-pub use blame::{Blame, BlameCommit, BlameLine, BlameOptions, BlameOrigin, blame, parse_blame};
+pub use blame::{
+    Blame, BlameCommit, BlameLine, BlameOptions, BlameOrigin, blame, blame_with, parse_blame,
+};
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
 pub use diff::{
     ChangeStatus, ChangedFile, DiffBase, DiffSpec, EMPTY_TREE, changed_files, parse_changed_files,

@@ -20,7 +20,8 @@ use crate::diff_tab::{DiffContent, DiffKey, DiffTab, FileList};
 use crate::tree_tab::{FileContent, Listing, TreeTab};
 use crate::windows::OpenRequest;
 
-/// Files and blobs above this size are only shown on request (GE's `MaxDiffFileSizeMb` = 5).
+/// Files and blobs above this size are only shown (or blamed) on request (GE's
+/// `MaxDiffFileSizeMb` = 5).
 pub(crate) const SIZE_LIMIT: u64 = 5 * 1024 * 1024;
 
 /// Width of the file list / tree pane (`RevisionDiffControl.axaml`: `ColumnDefinitions="300,6,*"`).
@@ -93,13 +94,14 @@ impl Loader {
     }
 
     /// Run `job` in the background unless `slot` is still busy (then ask again on a later frame).
+    /// `true` if it was started.
     pub(crate) fn request(
         &mut self,
         slot: Slot,
         job: impl FnOnce(&GitRunner, &CommandCache) -> Loaded + Send + 'static,
-    ) {
+    ) -> bool {
         if self.busy[slot as usize] {
-            return;
+            return false;
         }
         let runner = self.runner.clone();
         let cache = Arc::clone(&self.cache);
@@ -114,6 +116,7 @@ impl Loader {
                 wake();
             });
         self.busy[slot as usize] = spawned.is_ok();
+        spawned.is_ok()
     }
 }
 

@@ -18,7 +18,7 @@ use crate::cache::CommandCache;
 use crate::error::{GitError, Result};
 use crate::object_id::ObjectId;
 use crate::path;
-use crate::runner::GitRunner;
+use crate::runner::{CancelToken, GitRunner};
 
 /// The settings of the blame view. The default is Git Extensions' default: ignore whitespace,
 /// no move or copy detection.
@@ -127,6 +127,19 @@ pub fn blame(
     file: &Path,
     options: &BlameOptions,
 ) -> Result<Blame> {
+    blame_with(runner, cache, commit, file, options, CancelToken::new())
+}
+
+/// [`blame`] that `token` can stop from another thread: git is killed and the result is
+/// [`GitError::Cancelled`].
+pub fn blame_with(
+    runner: &GitRunner,
+    cache: &CommandCache,
+    commit: Option<&ObjectId>,
+    file: &Path,
+    options: &BlameOptions,
+    token: CancelToken,
+) -> Result<Blame> {
     let mut args: Vec<OsString> = [
         "-c",
         "core.quotepath=false",
@@ -153,9 +166,9 @@ pub fn blame(
     args.push("--".into());
     args.push(file.into());
     if commit.is_some() {
-        parse_blame(&runner.run_cached(cache, args)?.stdout)
+        parse_blame(&runner.run_cached_with(cache, args, token)?.stdout)
     } else {
-        parse_blame(&runner.run_ok(args)?.stdout)
+        parse_blame(&runner.run_ok_with(args, token)?.stdout)
     }
 }
 

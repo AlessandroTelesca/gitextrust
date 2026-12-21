@@ -1032,13 +1032,27 @@ fn diff_tab_lists_the_files_of_the_commit_and_shows_their_patches() {
     assert!(has(&h, Role::ListItem, "notes.txt"));
     assert!(!has(&h, Role::ListItem, "src/main.rs"));
 
-    // The root commit is compared with the empty tree.
-    h.get_by_label("Filter files").type_text("-nothing");
-    row(&h, "Start").click();
+    // The root commit is compared with the empty tree: everything in it is added.
+    h.get_by_label("Filter files").click();
     h.step();
-    wait_for(&mut h, "the root commit's list", |h| {
-        !has(h, Role::ListItem, "+remember") && !has(h, Role::Label, "Loading…")
-    });
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.step();
+    row(&h, "Start").click();
+    wait_for_label(&mut h, Role::ListItem, "+guide line 1");
+    for file in [
+        "docs/guide.md",
+        "src/util/helpers.rs",
+        "src/main.rs",
+        "logo.bin",
+        "README.md",
+    ] {
+        assert!(has(&h, Role::ListItem, file), "{file} is not listed");
+    }
+    assert!(!has(&h, Role::ListItem, "notes.txt"));
+    assert!(!has(&h, Role::ListItem, RENAMED));
+    click(&mut h, Role::ListItem, "src/main.rs");
+    wait_for_label(&mut h, Role::ListItem, "+    one();");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1129,6 +1143,21 @@ fn a_very_large_file_is_only_shown_on_request() {
         h.query_all_by_role_and_label(Role::ListItem, &line)
             .next()
             .is_some()
+    });
+
+    // Blame asks first as well.
+    pick_from_menu(&mut h, Role::TreeItem, "big.txt", "Blame");
+    let window_link = |h: &Harness<'_, GitExtApp>| {
+        h.query_by_role(Role::Window)
+            .is_some_and(|w| w.query_by_label_contains("Click to show anyway.").is_some())
+    };
+    wait_for(&mut h, "the size warning of blame", window_link);
+    assert!(in_window(&h, Role::ListItem, &line).is_none());
+    h.get_by_role(Role::Window)
+        .get_by_label_contains("Click to show anyway.")
+        .click();
+    wait_for(&mut h, "the blame", |h| {
+        in_window(h, Role::ListItem, &line).is_some()
     });
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1292,6 +1321,8 @@ fn blame_window_attributes_lines_and_steps_back_through_revisions() {
     h.step();
     wait_in_window(&mut h, Role::ListItem, "bravo");
     assert!(in_window(&h, Role::ListItem, "BRAVO").is_none());
+    // That revision is from before the rename, and the title says what is blamed.
+    assert_eq!(h.state().window_titles(), ["Blame (notes.txt)"]);
 
     // Escape closes the window; the main one stays.
     h.key_press(Key::Escape);
@@ -1445,5 +1476,141 @@ fn both_tabs_offer_history_and_blame_by_menu_and_hotkey() {
     wait_in_window(&mut h, Role::Row, "Rename notes");
     assert!(in_window(&h, Role::Tab, "Commit").is_some());
     assert!(in_window(&h, Role::Tab, "Diff").is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Whether a `git blame` runs in `dir`.
+fn git_blame_running(dir: &Path) -> bool {
+    std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+        let process = entry.path();
+        std::fs::read_link(process.join("cwd")).is_ok_and(|cwd| cwd == dir)
+            && std::fs::read(process.join("cmdline"))
+                .is_ok_and(|c| c.split(|&b| b == 0).any(|arg| arg == b"blame"))
+    })
+}
+
+/// A named pipe that blocks its readers until it is dropped, also when the test fails.
+struct Pipe(PathBuf);
+
+impl Pipe {
+    fn new(path: PathBuf) -> Self {
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        Self(path)
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        // Opening a pipe for reading and writing does not block. Readers that wait, or come
+        // before the name is gone, see the end of the file once this handle closes.
+        let writer = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&self.0);
+        let _ = std::fs::remove_file(&self.0);
+        drop(writer);
+    }
+}
+
+#[test]
+fn closing_the_blame_window_kills_git_blame() {
+    let (mut h, dir) = open_history_fixture("blame-cancel");
+    let dir = dir.canonicalize().unwrap();
+    click(&mut h, Role::Tab, "File tree");
+    wait_for_label(&mut h, Role::TreeItem, "other.txt");
+    // git reads the work tree's `.mailmap`: a pipe that nobody writes to keeps `git blame`
+    // running.
+    let pipe = Pipe::new(dir.join(".mailmap"));
+
+    pick_from_menu(&mut h, Role::TreeItem, "other.txt", "Blame");
+    wait_for(&mut h, "git blame to start", |_| git_blame_running(&dir));
+    h.key_press(Key::Escape);
+    h.step();
+    h.step();
+    assert!(h.state().window_titles().is_empty());
+    wait_for(&mut h, "git blame to be killed", |_| {
+        !git_blame_running(&dir)
+    });
+
+    // Lets go of anything else that waits for the pipe (the commit info of the window).
+    drop(pipe);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn history_opened_from_an_old_commit_selects_its_nearest_ancestor() {
+    let dir = temp_dir("history-ancestor");
+    let date = |n: usize| NOTES_DATES[n].0;
+    let run = |n: usize, args: &[&str]| {
+        git(&dir, date(n), args);
+    };
+    let commit = |n: usize, file: &str, content: &str, msg: &str| {
+        std::fs::write(dir.join(file), content).unwrap();
+        run(n, &["add", file]);
+        run(n, &["commit", "-q", "-m", msg]);
+    };
+    run(0, &["init", "-q", "-b", "main"]);
+    commit(0, "README.md", "one\n", "Add readme");
+    // Merged later: newer than "Add readme", but "Browse here" does not lead to it.
+    run(1, &["checkout", "-q", "-b", "side"]);
+    commit(1, "README.md", "one\nside\n", "Side edit");
+    // Never merged: not on HEAD.
+    run(1, &["checkout", "-q", "-b", "topic", "main"]);
+    commit(1, "README.md", "one\ntopic\n", "Topic edit");
+    commit(2, "topic.txt", "topic\n", "Topic other");
+    run(2, &["checkout", "-q", "main"]);
+    commit(2, "other.txt", "other\n", "Browse here");
+    run(3, &["merge", "-q", "--no-ff", "-m", "Merge side", "side"]);
+    commit(3, "README.md", "one\nside\nlater\n", "Later edit");
+
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1900.0, 900.0))
+        .build_eframe(|_cc| app);
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    click(&mut h, Role::Tab, "File tree");
+
+    let selected = |h: &Harness<'_, GitExtApp>, subject: &str| {
+        in_window(h, Role::Row, subject).is_some_and(|row| {
+            row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        })
+    };
+    let open_history = |h: &mut Harness<'_, GitExtApp>, from: &str| {
+        row(h, from).click();
+        h.step();
+        click(h, Role::TreeItem, "README.md");
+        h.key_press(Key::H);
+        h.step();
+        h.step();
+    };
+
+    // "Browse here" did not touch the file: the newest of its ancestors that did is selected,
+    // not the newest commit of the history.
+    open_history(&mut h, "Browse here");
+    wait_in_window(&mut h, Role::Row, "Add readme");
+    assert!(selected(&h, "Add readme"));
+    assert!(!selected(&h, "Later edit"));
+    assert!(!selected(&h, "Side edit"));
+    wait_in_window(&mut h, Role::ListItem, "+one");
+    in_window(&h, Role::Row, "Add readme").unwrap().click();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(h.state().window_titles().is_empty());
+
+    // A commit that is not on HEAD: the history starts there.
+    open_history(&mut h, "Topic other");
+    wait_in_window(&mut h, Role::Row, "Add readme");
+    assert!(selected(&h, "Topic edit"));
+    for subject in ["Later edit", "Side edit"] {
+        assert!(in_window(&h, Role::Row, subject).is_none(), "{subject}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

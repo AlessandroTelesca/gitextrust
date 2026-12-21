@@ -1,7 +1,9 @@
 //! The File history window (GE's `FormFileHistory`): the commits that touched a file, across
 //! renames, above the Commit, Diff, View and Blame pages of the selected one.
 //!
-//! The history streams in from `git log --follow`; closing the window kills git.
+//! The history streams in from `git log --follow`; closing the window kills git. It opens with
+//! the commit it was opened from selected, or else that commit's nearest ancestor that touched the
+//! file.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -40,7 +42,8 @@ const GAP: f32 = 6.0;
 
 /// What the reading thread sends.
 enum HistoryEvent {
-    Revision(Box<FileRevision>),
+    /// The next commit; `true` for the one to select when the window opens.
+    Revision(Box<FileRevision>, bool),
     Finished(Result<(), String>),
 }
 
@@ -76,7 +79,8 @@ pub(crate) struct HistoryWindow {
     entries: Vec<FileRevision>,
     state: State,
     selected: Option<usize>,
-    /// Commit to select when it arrives, until the user picks one.
+    /// Commit to select when it arrives, until the user picks one. While it is [`Self::from`],
+    /// its nearest ancestor in the history counts too.
     wanted: Option<ObjectId>,
     scroll: ListScroll,
     want_focus: bool,
@@ -91,18 +95,26 @@ pub(crate) struct HistoryWindow {
     pub(crate) blame: BlameView,
 }
 
+/// `git merge-base --is-ancestor`: `true` if `ancestor` is `of` or leads to it.
+fn is_ancestor(runner: &GitRunner, ancestor: ObjectId, of: &str) -> bool {
+    let args = [
+        "merge-base".to_owned(),
+        "--is-ancestor".to_owned(),
+        ancestor.to_hex(),
+        of.to_owned(),
+    ];
+    runner.run(args).is_ok_and(|out| out.success())
+}
+
 /// Where to read the history from. HEAD shows the commits after `from` too, but only if it leads
 /// back to `from` and still has the file under this name; otherwise start at `from`.
 fn history_start(runner: &GitRunner, from: ObjectId, path: &Path) -> Option<ObjectId> {
-    let succeeds = |args: &[OsString]| runner.run(args).is_ok_and(|out| out.success());
     let mut at_head = OsString::from("HEAD:");
     at_head.push(path);
-    let from_head = succeeds(&[
-        "merge-base".into(),
-        "--is-ancestor".into(),
-        from.to_hex().into(),
-        "HEAD".into(),
-    ]) && succeeds(&["cat-file".into(), "-e".into(), at_head]);
+    let from_head = is_ancestor(runner, from, "HEAD")
+        && runner
+            .run(["cat-file".into(), "-e".into(), at_head])
+            .is_ok_and(|out| out.success());
     (!from_head).then_some(from)
 }
 
@@ -160,6 +172,8 @@ impl HistoryWindow {
         let path = self.path.clone();
         let from = self.from;
         let follow_renames = self.path_kind != PathKind::Folder;
+        // After F5 the selected commit is wanted again, which is in the history itself.
+        let mut seek_ancestor = self.wanted == Some(from);
         let spawned = std::thread::Builder::new()
             .name("git-history".into())
             .spawn(move || {
@@ -169,10 +183,20 @@ impl HistoryWindow {
                     all_bodies: true,
                     ..HistoryOptions::default()
                 };
-                let read = || {
+                let mut read = || {
                     for entry in FileHistory::open_with(&runner, &path, &options, token.clone())? {
+                        let entry = entry?;
+                        // GE's `SetToBeSelectedFromParents`: the first entry that leads to
+                        // `from`. All of them do if the history starts there.
+                        let id = entry.revision.id;
+                        let nearest = seek_ancestor
+                            && (id == from
+                                || options.start.is_some()
+                                || is_ancestor(&runner, id, &from.to_hex()));
+                        seek_ancestor &= !nearest;
                         // The receiver is gone when the window was closed.
-                        if tx.send(HistoryEvent::Revision(Box::new(entry?))).is_err() {
+                        let event = HistoryEvent::Revision(Box::new(entry), nearest);
+                        if tx.send(event).is_err() {
                             break;
                         }
                         wake();
@@ -203,14 +227,15 @@ impl HistoryWindow {
     pub(crate) fn poll(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                HistoryEvent::Revision(mut entry) => {
+                HistoryEvent::Revision(mut entry, nearest) => {
                     if let Some(refs) = &self.refs {
                         entry.revision.refs = refs.refs_at(&entry.revision.id).to_vec();
                     }
                     if self.selected.is_none() {
                         self.selected = Some(self.entries.len());
                     }
-                    if self.wanted == Some(entry.revision.id) {
+                    if self.wanted == Some(entry.revision.id) || (nearest && self.wanted.is_some())
+                    {
                         self.wanted = None;
                         self.selected = Some(self.entries.len());
                         self.scroll.reveal = self.selected;

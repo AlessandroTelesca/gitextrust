@@ -187,6 +187,24 @@ impl GitRunner {
         }
     }
 
+    /// [`run_ok`](Self::run_ok) that `token` can stop from another thread: git is killed and the
+    /// result is [`GitError::Cancelled`]. Stderr is only reported on failure.
+    pub fn run_ok_with<I, S>(&self, args: I, token: CancelToken) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut stream = self.stream_with(args, token)?;
+        let mut stdout = Vec::new();
+        stream.read_to_end(&mut stdout)?;
+        stream.finish()?;
+        Ok(Output {
+            code: Some(0),
+            stdout,
+            stderr: Vec::new(),
+        })
+    }
+
     /// Runs a command whose output can never change (e.g. `log -1 <full sha>`), through `cache`.
     ///
     /// The cache key is the argument list only (not the working directory), so use one
@@ -197,12 +215,27 @@ impl GitRunner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.run_cached_with(cache, args, CancelToken::new())
+    }
+
+    /// [`run_cached`](Self::run_cached) that `token` can stop, like
+    /// [`run_ok_with`](Self::run_ok_with). A cached answer is returned even if it was cancelled.
+    pub fn run_cached_with<I, S>(
+        &self,
+        cache: &CommandCache,
+        args: I,
+        token: CancelToken,
+    ) -> Result<CachedOutput>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let args: Vec<S> = args.into_iter().collect();
         let key = CommandCache::key(args.iter().map(|a| a.as_ref()));
         if let Some(hit) = cache.get(&key) {
             return Ok(hit);
         }
-        let out = self.run_ok(args.iter().map(|a| a.as_ref()))?;
+        let out = self.run_ok_with(args.iter().map(|a| a.as_ref()), token)?;
         let cached = CachedOutput {
             stdout: out.stdout.into(),
             stderr: out.stderr.into(),

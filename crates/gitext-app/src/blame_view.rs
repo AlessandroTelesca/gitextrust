@@ -4,22 +4,25 @@
 //!
 //! The Blame window and the Blame tab of the File history window both use it; what "blame that
 //! revision" means is up to them ([`BlameCommand`]).
+//!
+//! Dropping the view (closing its window) kills a running `git blame`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{CentralPanel, FontId, Panel, Ui};
 use gitext_git::{
-    Blame, BlameCommit, BlameOptions, BlameOrigin, CommandCache, GitRunner, ObjectId, Revision,
-    blame, read_revision,
+    Blame, BlameCommit, BlameOptions, BlameOrigin, CancelToken, CommandCache, GitRunner, ObjectId,
+    Revision, blame_with, read_revision,
 };
 use gitext_ui::diff_view::{DiffViewState, ViewMessage, show_message};
 use gitext_ui::text_view::{Annotation, TextDocument, TextView};
 use gitext_ui::theme::{BLAME_AGE_COLORS, metrics};
 use gitext_ui::widgets;
 
-use crate::browse::{Loaded, Loader, Recent, Slot, display, note};
+use crate::browse::{Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note};
 use crate::commit_info::{self, SHORT_ID_LEN, full_message};
 use crate::fmt;
 use crate::ui_chrome::{context_menu, menu_item, menu_separator, submenu};
@@ -34,7 +37,7 @@ const MARGIN_SHARE: f32 = 0.55;
 const THREE_YEARS: i64 = 1096 * 86_400;
 
 /// Which blame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct BlameKey {
     pub(crate) commit: ObjectId,
     pub(crate) path: PathBuf,
@@ -80,6 +83,10 @@ pub(crate) enum BlameCommand {
 /// The state of one blame view.
 pub(crate) struct BlameView {
     contents: Recent<BlameKey, BlameContent>,
+    /// Files above the size limit that the user asked to blame.
+    forced: HashSet<BlameKey>,
+    /// Stops the blame that is running.
+    cancel: CancelToken,
     revisions: Recent<ObjectId, Result<Arc<Revision>, String>>,
     view: DiffViewState,
     shown: Option<BlameKey>,
@@ -95,6 +102,8 @@ impl Default for BlameView {
     fn default() -> Self {
         Self {
             contents: Recent::new(8),
+            forced: HashSet::new(),
+            cancel: CancelToken::new(),
             revisions: Recent::new(32),
             view: DiffViewState::default(),
             shown: None,
@@ -102,6 +111,12 @@ impl Default for BlameView {
             goto: None,
             menu_line: None,
         }
+    }
+}
+
+impl Drop for BlameView {
+    fn drop(&mut self) {
+        self.cancel.cancel();
     }
 }
 
@@ -201,16 +216,29 @@ impl BlameView {
         let doc = match self.contents.get(key) {
             Some(BlameContent::Document(doc)) => doc,
             Some(BlameContent::Message(message)) => {
-                show_message(ui, message);
+                let show_anyway = show_message(ui, message).clicked()
+                    && matches!(message, ViewMessage::TooLarge(_));
+                if show_anyway {
+                    self.contents.take(key);
+                    self.forced.insert(key.clone());
+                    ui.ctx().request_repaint();
+                }
                 return None;
             }
             None => {
                 note(ui, "Loading blame…");
                 let key = key.clone();
-                loader.request(Slot::Blame, move |runner, cache| {
-                    let content = load_blame(runner, cache, &key);
+                let force = self.forced.contains(&key);
+                let token = CancelToken::new();
+                let job_token = token.clone();
+                let started = loader.request(Slot::Blame, move |runner, cache| {
+                    let content = load_blame(runner, cache, &key, force, job_token);
                     Loaded::Blame(key, content)
                 });
+                // A busy slot keeps the token of the blame it is running.
+                if started {
+                    self.cancel = token;
+                }
                 return None;
             }
         };
@@ -347,9 +375,31 @@ fn age_bucket(time: i64, oldest: i64, now: i64) -> usize {
     (bucket as usize).min(BLAME_AGE_COLORS.len() - 1)
 }
 
-fn load_blame(runner: &GitRunner, cache: &CommandCache, key: &BlameKey) -> BlameContent {
+/// Size of the blamed file; `None` leaves the error to `git blame`.
+fn blob_size(runner: &GitRunner, cache: &CommandCache, key: &BlameKey) -> Option<u64> {
+    let mut object = OsString::from(format!("{}:", key.commit.to_hex()));
+    object.push(&key.path);
+    let args = ["cat-file".into(), "-s".into(), object];
+    let out = runner.run_cached(cache, args).ok()?;
+    std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
+}
+
+fn load_blame(
+    runner: &GitRunner,
+    cache: &CommandCache,
+    key: &BlameKey,
+    force: bool,
+    token: CancelToken,
+) -> BlameContent {
+    if !force
+        && let Some(size) = blob_size(runner, cache, key)
+        && size > SIZE_LIMIT
+    {
+        return BlameContent::Message(ViewMessage::TooLarge(size));
+    }
     let options = BlameOptions::default();
-    match blame(runner, cache, Some(&key.commit), &key.path, &options) {
+    let commit = Some(&key.commit);
+    match blame_with(runner, cache, commit, &key.path, &options, token) {
         Err(e) => BlameContent::Message(ViewMessage::Text(e.to_string())),
         Ok(blame) if blame.lines.iter().any(|l| l.text.contains('\0')) => {
             BlameContent::Message(ViewMessage::Binary(display(&key.path)))

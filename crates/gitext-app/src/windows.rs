@@ -5,7 +5,7 @@
 //! They belong to the app, not to the repository view, so they stay open when the main window
 //! shows another repository.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egui::{
@@ -84,6 +84,10 @@ impl BlameWindow {
     }
 }
 
+fn blame_title(path: &Path) -> String {
+    format!("Blame ({})", display(path))
+}
+
 /// One open window.
 struct FileWindow {
     title: String,
@@ -131,14 +135,16 @@ impl FileWindow {
                 Page::Blame(b) => b.show(ui, &mut self.loader),
                 Page::History(h) => h.show(ui, &mut self.loader),
             });
-        if let Page::History(h) = &self.page {
-            let title = h.title();
-            if title != self.title {
-                if native {
-                    ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
-                }
-                self.title = title;
+        // Both windows name what they show, which moves across renames.
+        let title = match &self.page {
+            Page::Blame(b) => blame_title(&b.key.path),
+            Page::History(h) => h.title(),
+        };
+        if title != self.title {
+            if native {
+                ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             }
+            self.title = title;
         }
         // GE's `EscapePressed += Close`. A text view with a selection takes the first Escape.
         if keys && !menu_open && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
@@ -196,7 +202,7 @@ impl Windows {
         let loader = Loader::new(runner.clone(), Arc::clone(&wake));
         let (title, size, page) = match request.kind {
             WindowKind::Blame => (
-                format!("Blame ({})", display(&request.path)),
+                blame_title(&request.path),
                 BLAME_SIZE,
                 Page::Blame(Box::new(BlameWindow {
                     key: BlameKey {
