@@ -35,8 +35,8 @@ use crate::theme::palette;
 pub struct Annotation {
     /// Painted on the first line of each block, i.e. each run of lines with the same `group`.
     pub label: String,
-    /// Lines of the same origin (commit) share a group. Neighbouring blocks get alternating
-    /// backgrounds, and pointing at a line highlights every line of its group.
+    /// Lines of the same origin (commit) share a group. A label starts each block, and pointing
+    /// at a line highlights every line of its group.
     pub group: u64,
     /// Colour of the strip at the left edge, e.g. one of [`crate::theme::BLAME_AGE_COLORS`].
     pub marker: Option<Color32>,
@@ -46,38 +46,21 @@ pub struct Annotation {
 #[derive(Debug)]
 pub(crate) struct Annotations {
     items: Vec<Annotation>,
-    /// Per line: does it belong to an odd block?
-    alternate: Vec<bool>,
     max_chars: usize,
 }
 
 impl Annotations {
     fn new(items: Vec<Annotation>) -> Self {
-        let mut odd = false;
-        let alternate = (0..items.len())
-            .map(|i| {
-                odd ^= i > 0 && items[i - 1].group != items[i].group;
-                odd
-            })
-            .collect();
         let max_chars = items
             .iter()
             .map(|a| a.label.chars().count())
             .max()
             .unwrap_or(0);
-        Self {
-            items,
-            alternate,
-            max_chars,
-        }
+        Self { items, max_chars }
     }
 
     pub(crate) fn get(&self, line: usize) -> Option<&Annotation> {
         self.items.get(line)
-    }
-
-    pub(crate) fn is_alternate(&self, line: usize) -> bool {
-        self.alternate.get(line).copied().unwrap_or(false)
     }
 
     pub(crate) fn starts_block(&self, line: usize) -> bool {
@@ -263,8 +246,6 @@ mod tests {
         assert_eq!(doc.lines(), ["one", "two", "\tthree", "four"]);
         assert_eq!(doc.copy_text(&BTreeSet::from([1, 2])), "two\n\tthree");
         let a = doc.annotations.as_ref().unwrap();
-        let odd: Vec<_> = (0..4).map(|l| a.is_alternate(l)).collect();
-        assert_eq!(odd, [false, false, true, false]);
         let starts: Vec<_> = (0..4).map(|l| a.starts_block(l)).collect();
         assert_eq!(starts, [true, false, true, true]);
         assert_eq!(a.max_chars(), 3);

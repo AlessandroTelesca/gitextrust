@@ -1099,16 +1099,18 @@ fn paint(
             } else {
                 info.number_fg
             };
-            let columns = f32::from(info.number_columns);
-            let column = (m.numbers - GUTTER_MARGIN) / columns;
+            // Left-aligned at the margin and at the middle of the rest
+            // (`DiffViewerLineNumberControl.GetTwoColumnGeometry`).
+            let column = (m.numbers - GUTTER_MARGIN) / f32::from(info.number_columns);
             let numbers = row.numbers.iter().take(usize::from(info.number_columns));
             for (i, number) in numbers.enumerate() {
                 if let Some(number) = number {
-                    // Right-aligned, one space before the next column.
-                    let right = rect.left() + GUTTER_MARGIN + (i + 1) as f32 * column - m.cell;
                     painter.text(
-                        pos2(right, rect.center().y),
-                        Align2::RIGHT_CENTER,
+                        pos2(
+                            rect.left() + GUTTER_MARGIN + i as f32 * column,
+                            rect.center().y,
+                        ),
+                        Align2::LEFT_CENTER,
                         number,
                         m.font.clone(),
                         color,
@@ -1222,8 +1224,6 @@ fn paint_annotation(
     };
     if hovered {
         painter.rect_filled(rect, 0.0, p.blame_highlight_bg);
-    } else if annotations.is_alternate(line) {
-        painter.rect_filled(rect, 0.0, p.blame_alt_bg);
     }
     if let Some(marker) = annotation.marker {
         let strip = Rect::from_x_y_ranges(rect.left()..=rect.left() + MARKER_WIDTH, rect.y_range());
@@ -1640,6 +1640,20 @@ mod tests {
         assert!((10..40).contains(&visible.len()), "{visible:?}");
         assert!(texts(&harness).len() < 120, "{}", texts(&harness).len());
         assert!(harness.query_by_label(" line 101").is_none());
+        // Numbers of different lengths start at the same x, in both columns.
+        let mut number_x: Vec<f32> = shapes(&harness)
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) if ["2", "12"].contains(&t.galley.text()) => Some(t.pos.x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(number_x.len(), 4, "old and new: {number_x:?}");
+        number_x.sort_by(f32::total_cmp);
+        number_x.dedup();
+        assert_eq!(number_x.len(), 2, "one x per column: {number_x:?}");
+        let gutter = fills(&harness, palette().gutter_bg)[0];
+        assert_eq!(number_x[0], gutter.left() + GUTTER_MARGIN);
 
         harness.state_mut().state.scroll_to_line(15_000);
         harness.run();

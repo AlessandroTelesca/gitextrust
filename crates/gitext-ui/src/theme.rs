@@ -304,9 +304,6 @@ pub struct Palette {
     /// All lines of the commit under the pointer (`GitExtensionsBlameHighlightBrush`, axaml:531;
     /// `UserControls/BlameControl.axaml.cs:437-490`).
     pub blame_highlight_bg: Color32,
-    /// Every other commit block of the annotation margin. GE has no alternation; this is the
-    /// classic "Control" grey (axaml:437).
-    pub blame_alt_bg: Color32,
 
     /// File status colours (axaml:173-176).
     pub status_added: Color32,
@@ -465,7 +462,6 @@ pub const LIGHT: Palette = Palette {
     line_number_selected_fg: rgb(0x000000),
     blame_author_fg: rgb(0x666666),
     blame_highlight_bg: rgb(0xE3E3E3),
-    blame_alt_bg: rgb(0xF0F0F0),
     status_added: rgb(0x00A800),
     status_modified: rgb(0xA8A800),
     status_removed: rgb(0xFF0000),
