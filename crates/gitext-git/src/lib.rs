@@ -24,6 +24,7 @@
 //! | Diffs of work tree and index | [`unstaged_diff`], [`staged_diff`] | `Commands.GetCurrentChanges` |
 //! | Stage, unstage, discard files | [`stage_paths`], [`unstage_paths`], [`reset_paths_worktree`] | `GitModule.StageFiles/UnstageFiles/ResetChanges` |
 //! | Stage single lines and hunks | [`stage_lines`], [`stage_hunk`], [`partial`] | `Patches/PatchManager.cs` |
+//! | Discard single lines | [`reset_lines_worktree`] | `PatchManager.GetResetWorkTreeLinesAsPatch` |
 //! | Commit and amend | [`commit`](fn@commit), [`last_commit_message`], [`commit_template`] | `Commands.Commit`, `CommitMessageManager`, `CommitTemplateManager` |
 //! | Browse a commit's files | [`list_tree`], [`read_file`], [`is_binary`] | `Git/GitTreeParser.cs` |
 //!
@@ -66,7 +67,7 @@
 //! Stashes as revisions, git notes, reflog selector, autostash, `GetRevisionsFromRange/List`,
 //! revision filters (author, date, message, path), `--boundary`/`--parents`/`--first-parent`
 //! options, the encodings other than UTF-8 for commit data and file contents, hunks of combined
-//! (merge) diffs, resetting selected lines in the work tree, GE's own commit templates (an
+//! (merge) diffs, resetting selected lines of staged changes, GE's own commit templates (an
 //! application setting), `SSH_ASKPASS`/`DISPLAY`/`HOME`
 //! overrides and `TERM=msys` of `EnvironmentConfiguration` (Windows/network specific),
 //! `ExternalOperationException` logging (`CommandLog`).
@@ -110,8 +111,8 @@ pub use log::{
 };
 pub use object_id::{ObjectId, ParseObjectIdError};
 pub use partial::{
-    PartialMode, apply_cached, build_partial_patch, stage_hunk, stage_lines, unstage_hunk,
-    unstage_lines,
+    PartialMode, apply_cached, build_partial_patch, reset_lines_worktree, stage_hunk, stage_lines,
+    unstage_hunk, unstage_lines,
 };
 pub use patch::{
     FileDiff, FilePatch, Hunk, IgnoreWhitespace, Line, LineKind, PatchOptions, file_diff,

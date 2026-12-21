@@ -586,6 +586,57 @@ pub fn message(ctx: &Context, title: &str, text: &str, icon: Icon) -> bool {
     ok || close
 }
 
+/// A question with its `buttons` (label, enabled) and optionally a check box. `None` while it is
+/// open, then `Some` with the index of the clicked button, or `Some(None)` if it was closed.
+/// Long texts scroll; long labels get a button per line.
+pub(crate) fn choose(
+    ctx: &Context,
+    title: &str,
+    text: &str,
+    icon: Icon,
+    check: Option<(&str, &mut bool)>,
+    buttons: &[(&str, bool)],
+) -> Option<Option<usize>> {
+    let stacked = buttons.iter().any(|(label, _)| label.len() > 16);
+    let mut picked = None;
+    let ((), close) = dialog(ctx, "choice_dialog", title, 420.0, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.add(icons::image(ui.ctx(), icon));
+            ui.add_space(6.0);
+            ScrollArea::vertical()
+                .max_height(260.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
+        });
+        if let Some((label, value)) = check {
+            ui.add_space(6.0);
+            ui.checkbox(value, label);
+        }
+        ui.add_space(10.0);
+        let mut button = |ui: &mut Ui, index: usize, width: f32| {
+            let (label, enabled) = buttons[index];
+            let size = vec2(width, metrics::DIALOG_BUTTON_HEIGHT);
+            let button = egui::Button::new(label).min_size(size);
+            if ui.add_enabled(enabled, button).clicked() {
+                picked = Some(index);
+            }
+        };
+        if stacked {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for index in 0..buttons.len() {
+                button(ui, index, ui.available_width());
+            }
+        } else {
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                for index in (0..buttons.len()).rev() {
+                    button(ui, index, metrics::DIALOG_BUTTON_MIN_WIDTH);
+                }
+            });
+        }
+    });
+    picked.map(Some).or_else(|| close.then_some(None))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

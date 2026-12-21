@@ -17,7 +17,9 @@
 //! | `browse` | shared state and background reads of the Diff and File tree tabs |
 //! | `diff_tab` | the Diff tab: changed files and their patches |
 //! | `tree_tab` | the File tree tab: the commit's tree and file contents |
-//! | `windows` | the Blame and File history windows (egui viewports) |
+//! | `windows` | the Blame, File history and Commit windows (egui viewports) |
+//! | `commit_window` | the state of the Commit dialog and its git commands |
+//! | `commit_view` | the layout of the Commit dialog |
 //! | `blame_view` | the blame of one file with the commit info above it |
 //! | `history_window` | the content of the File history window |
 //! | [`dialogs`] | open-repository folder browser, About, message box |
@@ -38,6 +40,8 @@ pub mod bench;
 mod blame_view;
 mod browse;
 pub mod commit_info;
+mod commit_view;
+mod commit_window;
 pub mod config;
 pub mod dialogs;
 mod diff_tab;
@@ -108,6 +112,7 @@ pub(crate) enum Action {
     Exit,
     About,
     ToggleLeftPanel,
+    OpenCommit,
     GoTo(gitext_git::ObjectId),
 }
 
@@ -130,7 +135,7 @@ pub struct GitExtApp {
     pending_open: Option<(PathBuf, bool)>,
     title: String,
     geometry: Option<WindowGeometry>,
-    /// The open blame and file history windows; they outlive the repository view.
+    /// The open blame, file history and commit windows; they outlive the repository view.
     windows: windows::Windows,
 }
 
@@ -229,7 +234,7 @@ impl GitExtApp {
         }
     }
 
-    /// The titles of the open blame and file history windows, oldest first.
+    /// The titles of the open blame, file history and commit windows, oldest first.
     pub fn window_titles(&self) -> Vec<String> {
         self.windows.titles()
     }
@@ -303,6 +308,11 @@ impl GitExtApp {
                 Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Action::About => self.dialog = Some(Dialog::About),
                 Action::ToggleLeftPanel => self.show_left_panel = !self.show_left_panel,
+                Action::OpenCommit => {
+                    if let Some(r) = &self.repo {
+                        self.windows.open_commit(ctx, &r.info);
+                    }
+                }
                 Action::GoTo(id) => {
                     if let Some(r) = &mut self.repo {
                         let wake_ctx = ctx.clone();
@@ -333,6 +343,9 @@ impl GitExtApp {
             if i.consume_key(Modifiers::NONE, Key::F5) && self.repo.is_some() {
                 actions.push(Action::Refresh);
             }
+            if i.consume_key(Modifiers::COMMAND, Key::Space) && self.repo.is_some() {
+                actions.push(Action::OpenCommit);
+            }
         });
     }
 
@@ -360,7 +373,11 @@ impl GitExtApp {
         if let Some((path, report)) = self.pending_open.take() {
             self.open_repo(&ctx, &path, report);
         }
+        let committed = self.windows.take_committed();
         if let Some(r) = &mut self.repo {
+            if committed.contains(&r.info.work_tree) {
+                r.reload_after_commit();
+            }
             r.pump();
         }
         self.select_head_initially(&ctx);
@@ -450,6 +467,7 @@ impl eframe::App for GitExtApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.windows.save_messages();
         self.save_geometry();
     }
 }

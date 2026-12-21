@@ -1,0 +1,1065 @@
+//! The state and behaviour of the Commit dialog (GE's `FormCommit`); [`crate::commit_view`] draws
+//! it.
+//!
+//! Every git command runs on a background thread. A write (stage, unstage, reset, commit) is
+//! followed on the same thread by a fresh read of the repository, and while one of them runs the
+//! dialog starts no other. Each read starts a new *generation*; the diff of the selected file is
+//! read for a generation, and lines are only staged from a diff of the current one.
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use gitext_git::{
+    ChangeStatus, CommitOptions, FileDiff, GitError, GitRunner, LineKind, PatchOptions,
+    StatusEntry, StatusOptions, commit, commit_template, last_commit_message, reset_lines_worktree,
+    reset_paths_worktree, stage_lines, stage_paths, staged_diff, status, unstage_lines,
+    unstage_paths, unstaged_diff,
+};
+use gitext_ui::Icon;
+use gitext_ui::diff_view::{DiffDocument, DiffViewState, ViewMessage};
+
+use crate::browse::{ListScroll, SIZE_LIMIT, display};
+use crate::diff_tab::{LineMap, build_document, compare_paths, filter_regex};
+
+/// Changed lines of a patch, as `(hunk, line)`.
+pub(crate) type Lines = Vec<(usize, usize)>;
+
+/// One of the two file lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Side {
+    /// Work tree against index.
+    Unstaged,
+    /// Index against HEAD.
+    Staged,
+}
+
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Self::Unstaged => Self::Staged,
+            Self::Staged => Self::Unstaged,
+        }
+    }
+
+    /// The change of `entry` on this side.
+    pub(crate) fn change(self, entry: &StatusEntry) -> Option<ChangeStatus> {
+        match self {
+            Self::Unstaged => entry.unstaged,
+            Self::Staged => entry.staged,
+        }
+    }
+
+    /// The source of a rename or copy, if this side's change is one.
+    pub(crate) fn old_path(self, entry: &StatusEntry) -> Option<&Path> {
+        matches!(
+            self.change(entry),
+            Some(ChangeStatus::Renamed { .. } | ChangeStatus::Copied { .. })
+        )
+        .then_some(entry.orig_path.as_deref())
+        .flatten()
+    }
+
+    /// The paths that stage, unstage or reset `entry`: with the source of a rename, but not of a
+    /// copy, whose source has changes of its own.
+    fn paths(self, entry: &StatusEntry) -> impl Iterator<Item = PathBuf> + '_ {
+        let source = self
+            .old_path(entry)
+            .filter(|_| matches!(self.change(entry), Some(ChangeStatus::Renamed { .. })));
+        source
+            .into_iter()
+            .chain(std::iter::once(entry.path.as_path()))
+            .map(Path::to_path_buf)
+    }
+
+    /// Whether resetting `entry` from this list would delete a file.
+    fn is_new(self, entry: &StatusEntry) -> bool {
+        entry.untracked
+            || matches!(
+                self.change(entry),
+                Some(ChangeStatus::Added | ChangeStatus::Renamed { .. })
+            )
+    }
+}
+
+/// Selection, filter and scroll position of one file list.
+#[derive(Default)]
+pub(crate) struct ListState {
+    pub(crate) filter: String,
+    pub(crate) selected: BTreeSet<PathBuf>,
+    /// The row last clicked or moved to: its diff is shown.
+    pub(crate) focused: Option<PathBuf>,
+    /// Where a shift-click or shift-arrow range starts.
+    anchor: Option<PathBuf>,
+    pub(crate) scroll: ListScroll,
+    /// Whether the list had the keyboard at the last frame.
+    pub(crate) had_focus: bool,
+}
+
+/// What one read of the repository returns.
+pub(crate) struct Snapshot {
+    status: Result<gitext_git::WorkTreeStatus, String>,
+    /// The message of HEAD; `None` on an unborn branch.
+    head_message: Option<String>,
+    /// `Name <email>`.
+    committer: String,
+    merging: bool,
+    rebasing: bool,
+}
+
+/// Read once, when the dialog opens.
+struct Opening {
+    /// What `MERGE_MSG` or else `COMMITMESSAGE` holds.
+    message: Option<String>,
+    template: Result<Option<String>, String>,
+    message_file: PathBuf,
+    merge_file: PathBuf,
+}
+
+/// The patch of one file of one list.
+pub(crate) struct Shown {
+    pub(crate) side: Side,
+    pub(crate) path: PathBuf,
+    generation: u64,
+    pub(crate) content: Content,
+}
+
+pub(crate) enum Content {
+    Document {
+        doc: DiffDocument,
+        map: LineMap,
+        diff: Arc<FileDiff>,
+        /// Single lines of it can be staged; otherwise only the whole file.
+        partial: bool,
+    },
+    Message(ViewMessage),
+}
+
+/// A command that changes the repository.
+enum Write {
+    Stage(Vec<PathBuf>),
+    Unstage(Vec<PathBuf>),
+    StageLines(Arc<FileDiff>, Lines),
+    UnstageLines(Arc<FileDiff>, Lines),
+    ResetLines(Arc<FileDiff>, Lines),
+    ResetFiles {
+        side: Side,
+        entries: Vec<StatusEntry>,
+        delete_new: bool,
+    },
+    Commit(CommitOptions),
+}
+
+/// How a [`Write`] ended.
+enum Written {
+    Done,
+    Committed,
+    /// A title and a text for a message box.
+    Problem(&'static str, String),
+}
+
+enum Event {
+    Read(Option<Box<Opening>>, Box<Snapshot>),
+    Written(Written, Box<Snapshot>),
+    Diff(Box<Shown>),
+}
+
+/// What is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Busy {
+    Reading,
+    Writing,
+    Committing,
+}
+
+/// A question or message in front of the dialog.
+pub(crate) enum Prompt {
+    Info {
+        title: &'static str,
+        text: String,
+        icon: Icon,
+    },
+    ConfirmAmend,
+    ConfirmEmptyMerge,
+    NothingStaged,
+    DetachedHead,
+    ResetLines {
+        diff: Arc<FileDiff>,
+        lines: Lines,
+    },
+    ResetFiles {
+        side: Side,
+        entries: Vec<StatusEntry>,
+        delete_new: bool,
+    },
+}
+
+/// Where the keyboard is wanted at the next frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Focus {
+    List(Side),
+    Message,
+}
+
+/// The state of one Commit dialog.
+pub(crate) struct CommitWindow {
+    runner: GitRunner,
+    work_tree: PathBuf,
+    /// Repaints this window.
+    wake: Arc<dyn Fn() + Send + Sync>,
+    /// Tells the main window that there is a new commit.
+    committed: Arc<dyn Fn() + Send + Sync>,
+    events: (Sender<Event>, Receiver<Event>),
+
+    pub(crate) busy: Option<Busy>,
+    pub(crate) snapshot: Option<Box<Snapshot>>,
+    /// The files of each list, sorted like GE's.
+    entries: [Vec<StatusEntry>; 2],
+    pub(crate) lists: [ListState; 2],
+    /// The list whose selection counts.
+    pub(crate) current: Side,
+    generation: u64,
+
+    pub(crate) shown: Option<Shown>,
+    reading_diff: bool,
+    /// Patches above the size limit that the user asked to see.
+    pub(crate) forced: HashSet<(Side, PathBuf)>,
+    pub(crate) view: DiffViewState,
+
+    pub(crate) message: String,
+    pub(crate) amend: bool,
+    /// The last commit's message, while it is in the editor because Amend was ticked.
+    prefill: Option<String>,
+    template: Option<String>,
+    /// `COMMITMESSAGE` and `MERGE_MSG`.
+    message_files: Option<(PathBuf, PathBuf)>,
+    /// Line and column of the text cursor, from 1.
+    pub(crate) cursor: (usize, usize),
+
+    pub(crate) prompt: Option<Prompt>,
+    pub(crate) focus: Option<Focus>,
+    /// "Stage and commit": commit once the files are staged.
+    then_commit: bool,
+    /// The dialog is done and asks to be closed.
+    pub(crate) done: bool,
+}
+
+/// `Name <email>` of who would commit.
+fn committer(runner: &GitRunner) -> String {
+    let ident = runner
+        .run_ok(["var", "GIT_COMMITTER_IDENT"])
+        .map(|out| out.stdout_lossy())
+        .unwrap_or_default();
+    ident
+        .rfind('>')
+        .map_or_else(String::new, |end| ident[..=end].to_owned())
+}
+
+/// Paths below the git directory, as absolute ones.
+fn git_paths<const N: usize>(runner: &GitRunner, names: [&str; N]) -> [PathBuf; N] {
+    let args = std::iter::once("rev-parse").chain(names.iter().flat_map(|n| ["--git-path", n]));
+    let out = runner
+        .run_ok(args)
+        .map(|out| out.stdout_lossy())
+        .unwrap_or_default();
+    let mut lines = out.lines();
+    names.map(|name| {
+        let line = lines.next().filter(|l| !l.is_empty());
+        runner
+            .cwd()
+            .join(line.map_or_else(|| format!(".git/{name}"), str::to_owned))
+    })
+}
+
+fn read_repository(runner: &GitRunner) -> Box<Snapshot> {
+    let status = status(runner, &StatusOptions::default()).map_err(|e| e.to_string());
+    let merging = runner
+        .run(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
+        .is_ok_and(|out| out.success());
+    let rebasing = git_paths(runner, ["rebase-merge", "rebase-apply"])
+        .iter()
+        .any(|p| p.is_dir());
+    Box::new(Snapshot {
+        status,
+        head_message: last_commit_message(runner).ok().flatten(),
+        committer: committer(runner),
+        merging,
+        rebasing,
+    })
+}
+
+fn read_opening(runner: &GitRunner) -> Box<Opening> {
+    let [message_file, merge_file] = git_paths(runner, ["COMMITMESSAGE", "MERGE_MSG"]);
+    let message = std::fs::read(&merge_file)
+        .or_else(|_| std::fs::read(&message_file))
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim_end().to_owned());
+    Box::new(Opening {
+        message,
+        template: commit_template(runner).map_err(|e| e.to_string()),
+        message_file,
+        merge_file,
+    })
+}
+
+/// What a failed write says: for git, what it and the hooks printed.
+fn error_text(error: GitError) -> String {
+    match error {
+        GitError::Failed { stderr, .. } if !stderr.is_empty() => stderr,
+        other => other.to_string(),
+    }
+}
+
+fn perform(runner: &GitRunner, write: Write) -> Written {
+    let (title, result) = match write {
+        Write::Stage(paths) => ("Stage", stage_paths(runner, &paths)),
+        Write::Unstage(paths) => ("Unstage", unstage_paths(runner, &paths)),
+        Write::StageLines(diff, lines) => (
+            "Stage selected lines",
+            stage_lines(runner, &diff, &lines).map(drop),
+        ),
+        Write::UnstageLines(diff, lines) => (
+            "Unstage selected lines",
+            unstage_lines(runner, &diff, &lines).map(drop),
+        ),
+        Write::ResetLines(diff, lines) => (
+            "Reset selected lines",
+            reset_lines_worktree(runner, &diff, &lines).map(drop),
+        ),
+        Write::ResetFiles {
+            side,
+            entries,
+            delete_new,
+        } => return reset_files(runner, side, &entries, delete_new),
+        Write::Commit(options) => {
+            return match commit(runner, &options) {
+                Ok(_) => Written::Committed,
+                Err(e) => Written::Problem("Commit failed", error_text(e)),
+            };
+        }
+    };
+    match result {
+        Ok(()) => Written::Done,
+        Err(e) => Written::Problem(title, error_text(e)),
+    }
+}
+
+/// GE's "Reset file changes": from the unstaged list back to the index, from the staged one back
+/// to HEAD. New files are only deleted if `delete_new` is set.
+fn reset_files(
+    runner: &GitRunner,
+    side: Side,
+    entries: &[StatusEntry],
+    delete_new: bool,
+) -> Written {
+    let paths: Vec<PathBuf> = entries.iter().flat_map(|e| side.paths(e)).collect();
+    let unstaged = match side {
+        Side::Staged => unstage_paths(runner, &paths),
+        Side::Unstaged => Ok(()),
+    };
+    let report = unstaged.and_then(|()| reset_paths_worktree(runner, &paths, delete_new));
+    let report = match report {
+        Ok(report) => report,
+        Err(e) => return Written::Problem("Reset changes", error_text(e)),
+    };
+    // New files that were to be kept are no surprise.
+    let kept =
+        |path: &Path| !delete_new && entries.iter().any(|e| e.path == path && side.is_new(e));
+    let skipped: Vec<String> = report
+        .skipped
+        .iter()
+        .filter(|p| !kept(p))
+        .map(display)
+        .collect();
+    if skipped.is_empty() {
+        Written::Done
+    } else {
+        let text = format!("These files were not reset:\n\n{}", skipped.join("\n"));
+        Written::Problem("Reset changes", text)
+    }
+}
+
+/// Read and lay out the patch of one file.
+fn load_diff(runner: &GitRunner, side: Side, entry: &StatusEntry, force: bool) -> Content {
+    let options = PatchOptions::default();
+    let diff = match side {
+        Side::Unstaged => unstaged_diff(runner, entry, &options),
+        Side::Staged => staged_diff(runner, entry, &options),
+    };
+    let size = |d: &FileDiff| d.raw.len() as u64;
+    match diff {
+        Err(e) => Content::Message(ViewMessage::Text(e.to_string())),
+        Ok(diff) if diff.files.is_empty() => Content::Message(ViewMessage::NoChanges),
+        Ok(diff) if !force && size(&diff) > SIZE_LIMIT => {
+            Content::Message(ViewMessage::TooLarge(size(&diff)))
+        }
+        Ok(diff) if diff.files.iter().all(|f| f.is_binary) => {
+            Content::Message(ViewMessage::Binary(display(&entry.path)))
+        }
+        Ok(diff) => {
+            let (doc, map) = build_document(&diff);
+            // A type change is two patches; those, submodules, conflicts and patches without
+            // hunks are whole files only.
+            let partial = entry.submodule.is_none()
+                && entry.conflict.is_none()
+                && matches!(&diff.files[..], [f] if !f.is_binary
+                    && !f.is_combined
+                    && !f.is_submodule()
+                    && !f.hunks.is_empty());
+            Content::Document {
+                doc,
+                map,
+                diff: Arc::new(diff),
+                partial,
+            }
+        }
+    }
+}
+
+impl CommitWindow {
+    pub(crate) fn new(
+        runner: GitRunner,
+        work_tree: &Path,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        committed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let mut window = Self {
+            runner,
+            work_tree: work_tree.to_path_buf(),
+            wake,
+            committed,
+            events: mpsc::channel(),
+            busy: Some(Busy::Reading),
+            snapshot: None,
+            entries: Default::default(),
+            lists: Default::default(),
+            current: Side::Unstaged,
+            generation: 0,
+            shown: None,
+            reading_diff: false,
+            forced: HashSet::new(),
+            view: DiffViewState::default(),
+            message: String::new(),
+            amend: false,
+            prefill: None,
+            template: None,
+            message_files: None,
+            cursor: (1, 1),
+            prompt: None,
+            focus: None,
+            then_commit: false,
+            done: false,
+        };
+        window.spawn(|runner| {
+            let opening = read_opening(runner);
+            Event::Read(Some(opening), read_repository(runner))
+        });
+        window
+    }
+
+    /// Run `job` on a thread and hand its result to [`Self::poll`].
+    fn spawn(&mut self, job: impl FnOnce(&GitRunner) -> Event + Send + 'static) {
+        let runner = self.runner.clone();
+        let tx = self.events.0.clone();
+        let wake = Arc::clone(&self.wake);
+        let spawned = std::thread::Builder::new()
+            .name("git-commit".into())
+            .spawn(move || {
+                // The receiver is gone when the window was closed.
+                let _ = tx.send(job(&runner));
+                wake();
+            });
+        if let Err(e) = spawned {
+            self.busy = None;
+            self.reading_diff = false;
+            self.inform("Error", e.to_string(), Icon::Warning);
+        }
+    }
+
+    pub(crate) fn inform(&mut self, title: &'static str, text: String, icon: Icon) {
+        self.prompt = Some(Prompt::Info { title, text, icon });
+    }
+
+    /// F5: read the repository again.
+    pub(crate) fn refresh(&mut self) {
+        if self.busy.is_none() {
+            self.busy = Some(Busy::Reading);
+            self.spawn(|runner| Event::Read(None, read_repository(runner)));
+        }
+    }
+
+    fn write(&mut self, write: Write) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(match write {
+            Write::Commit(_) => Busy::Committing,
+            _ => Busy::Writing,
+        });
+        // The main window hears of a commit even if this one is gone by then.
+        let committed = Arc::clone(&self.committed);
+        self.spawn(move |runner| {
+            let written = perform(runner, write);
+            if matches!(written, Written::Committed) {
+                committed();
+            }
+            Event::Written(written, read_repository(runner))
+        });
+    }
+
+    /// Take over finished reads and writes, then ask for the diff of the selected file.
+    pub(crate) fn poll(&mut self) {
+        while let Ok(event) = self.events.1.try_recv() {
+            match event {
+                Event::Read(opening, snapshot) => {
+                    self.busy = None;
+                    let first = self.snapshot.is_none();
+                    self.take_snapshot(snapshot);
+                    if let Some(opening) = opening {
+                        self.take_opening(*opening);
+                    }
+                    if first {
+                        self.focus = Some(if self.entries(self.current).is_empty() {
+                            Focus::Message
+                        } else {
+                            Focus::List(self.current)
+                        });
+                    }
+                }
+                Event::Written(written, snapshot) => {
+                    let was = self.busy.take();
+                    let staged_from = self.current;
+                    self.take_snapshot(snapshot);
+                    let then_commit = std::mem::take(&mut self.then_commit);
+                    match written {
+                        Written::Done => {
+                            // As GE: with nothing left to stage, on to the message.
+                            if was == Some(Busy::Writing)
+                                && staged_from == Side::Unstaged
+                                && self.entries(Side::Unstaged).is_empty()
+                                && !self.entries(Side::Staged).is_empty()
+                            {
+                                self.focus = Some(Focus::Message);
+                            }
+                            if then_commit && !self.entries(Side::Staged).is_empty() {
+                                self.check_and_commit();
+                            }
+                        }
+                        // GE's default, "Close dialog after each commit".
+                        Written::Committed => {
+                            self.message.clear();
+                            self.prefill = None;
+                            self.amend = false;
+                            self.message_files = None;
+                            self.done = true;
+                        }
+                        Written::Problem(title, text) => self.inform(title, text, Icon::Warning),
+                    }
+                }
+                Event::Diff(shown) => {
+                    self.reading_diff = false;
+                    if shown.generation == self.generation {
+                        // Keep the place in a file that was read again.
+                        let same = self
+                            .shown
+                            .as_ref()
+                            .is_some_and(|s| s.side == shown.side && s.path == shown.path);
+                        if same {
+                            self.view.scroll_to_top_line(self.view.first_visible_line());
+                        }
+                        self.shown = Some(*shown);
+                    }
+                }
+            }
+        }
+        self.request_diff();
+    }
+
+    fn take_opening(&mut self, opening: Opening) {
+        self.message_files = Some((opening.message_file, opening.merge_file));
+        match opening.template {
+            Ok(template) => self.template = template.filter(|t| !t.is_empty()),
+            Err(e) => self.inform("Template could not be loaded", e, Icon::Warning),
+        }
+        // Unless something was typed while git was read.
+        if self.message.is_empty()
+            && let Some(message) = opening
+                .message
+                .filter(|m| !m.is_empty())
+                .or_else(|| self.template.clone())
+        {
+            self.message = message;
+        }
+    }
+
+    /// Show a new state of the repository, keeping the selection where it was.
+    fn take_snapshot(&mut self, snapshot: Box<Snapshot>) {
+        self.generation += 1;
+        let mut entries: [Vec<StatusEntry>; 2] = Default::default();
+        if let Ok(status) = &snapshot.status {
+            entries[0] = status.unstaged_files().cloned().collect();
+            entries[1] = status.staged_files().cloned().collect();
+        }
+        for list in &mut entries {
+            list.sort_by(|a, b| compare_paths(&a.path, &b.path));
+        }
+        for side in [Side::Unstaged, Side::Staged] {
+            let i = side as usize;
+            let old = &self.entries[i];
+            let list = &mut self.lists[i];
+            let has = |path: &PathBuf| entries[i].iter().any(|e| &e.path == path);
+            list.selected.retain(has);
+            list.anchor = list.anchor.take().filter(|p| has(p));
+            if let Some(focused) = list.focused.take() {
+                // Gone: on to the file that took its place.
+                let at = old.iter().position(|e| e.path == focused).unwrap_or(0);
+                list.focused = if has(&focused) {
+                    Some(focused)
+                } else {
+                    let next = at.min(entries[i].len().saturating_sub(1));
+                    entries[i].get(next).map(|e| e.path.clone())
+                };
+            }
+        }
+        self.entries = entries;
+
+        if self.entries(self.current).is_empty() && !self.entries(self.current.other()).is_empty() {
+            let had_keyboard = self.lists[self.current as usize].had_focus;
+            self.current = self.current.other();
+            if had_keyboard {
+                self.focus = Some(Focus::List(self.current));
+            }
+        }
+        self.lists[self.current.other() as usize].selected.clear();
+        let first = self.entries(self.current).first().map(|e| e.path.clone());
+        let list = &mut self.lists[self.current as usize];
+        if list.focused.is_none() {
+            list.focused = first;
+        }
+        if list.selected.is_empty() {
+            list.selected.extend(list.focused.clone());
+            list.anchor = list.focused.clone();
+        }
+        list.scroll.reveal = list.focused.as_ref().and_then(|f| {
+            self.entries[self.current as usize]
+                .iter()
+                .position(|e| &e.path == f)
+        });
+        self.snapshot = Some(snapshot);
+    }
+
+    pub(crate) fn entries(&self, side: Side) -> &[StatusEntry] {
+        &self.entries[side as usize]
+    }
+
+    /// Indices of the files of `side` that pass its filter.
+    pub(crate) fn visible(&self, side: Side) -> Vec<usize> {
+        let entries = self.entries(side);
+        let Some(regex) = filter_regex(&self.lists[side as usize].filter) else {
+            return (0..entries.len()).collect();
+        };
+        let matches = |p: &Path| regex.is_match(&display(p));
+        (0..entries.len())
+            .filter(|&i| {
+                matches(&entries[i].path) || side.old_path(&entries[i]).is_some_and(matches)
+            })
+            .collect()
+    }
+
+    /// The selected files that the filter shows.
+    pub(crate) fn selected(&self, side: Side) -> Vec<&StatusEntry> {
+        let list = &self.lists[side as usize];
+        let entries = self.entries(side);
+        self.visible(side)
+            .into_iter()
+            .map(|i| &entries[i])
+            .filter(|e| list.selected.contains(&e.path))
+            .collect()
+    }
+
+    /// The file whose diff is wanted.
+    pub(crate) fn current_entry(&self) -> Option<&StatusEntry> {
+        let focused = self.lists[self.current as usize].focused.as_ref()?;
+        self.entries(self.current)
+            .iter()
+            .find(|e| &e.path == focused)
+    }
+
+    /// The patch of the selected file, even one that is being read again.
+    pub(crate) fn shows_current(&self) -> bool {
+        self.current_entry().is_some_and(|e| {
+            self.shown
+                .as_ref()
+                .is_some_and(|s| s.side == self.current && s.path == e.path)
+        })
+    }
+
+    fn request_diff(&mut self) {
+        // While a command runs, what it changes is not read.
+        if self.busy.is_some() || self.reading_diff {
+            return;
+        }
+        let Some(entry) = self.current_entry() else {
+            return;
+        };
+        if self.shows_current()
+            && self
+                .shown
+                .as_ref()
+                .is_some_and(|s| s.generation == self.generation)
+        {
+            return;
+        }
+        let (side, entry, generation) = (self.current, entry.clone(), self.generation);
+        let force = self.forced.contains(&(side, entry.path.clone()));
+        self.reading_diff = true;
+        self.spawn(move |runner| {
+            let content = load_diff(runner, side, &entry, force);
+            Event::Diff(Box::new(Shown {
+                side,
+                path: entry.path,
+                generation,
+                content,
+            }))
+        });
+    }
+
+    /// Show a patch above the size limit.
+    pub(crate) fn show_anyway(&mut self) {
+        if let Some(shown) = self.shown.take() {
+            self.forced.insert((shown.side, shown.path));
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Selection
+    // -----------------------------------------------------------------------------------------
+
+    /// The list of `side` got the keyboard or a click; the other one's selection goes away.
+    pub(crate) fn enter(&mut self, side: Side) {
+        self.current = side;
+        self.lists[side.other() as usize].selected.clear();
+        let first = self.visible(side).first().copied();
+        let first = first.map(|i| self.entries(side)[i].path.clone());
+        let list = &mut self.lists[side as usize];
+        if list.selected.is_empty() {
+            if list.focused.is_none() {
+                list.focused = first;
+            }
+            list.selected.extend(list.focused.clone());
+            list.anchor = list.focused.clone();
+        }
+    }
+
+    /// Make `path` the current row of `side`. `range` selects from the anchor to it (shift),
+    /// `toggle` adds or removes it (ctrl).
+    pub(crate) fn select(&mut self, side: Side, path: &Path, range: bool, toggle: bool) {
+        self.current = side;
+        self.lists[side.other() as usize].selected.clear();
+        let order: Vec<PathBuf> = self
+            .visible(side)
+            .into_iter()
+            .map(|i| self.entries(side)[i].path.clone())
+            .collect();
+        let list = &mut self.lists[side as usize];
+        let at = |p: &Path| order.iter().position(|o| o == p);
+        let anchor = list.anchor.as_deref().and_then(at);
+        if range && let (Some(from), Some(to)) = (anchor, at(path)) {
+            if !toggle {
+                list.selected.clear();
+            }
+            list.selected
+                .extend(order[from.min(to)..=from.max(to)].iter().cloned());
+        } else if toggle {
+            if !list.selected.remove(path) {
+                list.selected.insert(path.to_owned());
+            }
+            list.anchor = Some(path.to_owned());
+        } else {
+            list.selected = BTreeSet::from([path.to_owned()]);
+            list.anchor = Some(path.to_owned());
+        }
+        list.focused = Some(path.to_owned());
+    }
+
+    pub(crate) fn select_all(&mut self, side: Side) {
+        let all: BTreeSet<PathBuf> = self
+            .visible(side)
+            .into_iter()
+            .map(|i| self.entries(side)[i].path.clone())
+            .collect();
+        self.lists[side as usize].selected = all;
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Staging
+    // -----------------------------------------------------------------------------------------
+
+    fn move_files(&mut self, side: Side, entries: Vec<PathBuf>) {
+        if entries.is_empty() {
+            return;
+        }
+        self.write(match side {
+            Side::Unstaged => Write::Stage(entries),
+            Side::Staged => Write::Unstage(entries),
+        });
+    }
+
+    /// Stage (from the unstaged list) or unstage the selected files.
+    pub(crate) fn move_selected(&mut self, side: Side) {
+        let paths = self
+            .selected(side)
+            .into_iter()
+            .flat_map(|e| side.paths(e))
+            .collect();
+        self.move_files(side, paths);
+    }
+
+    /// "Stage all" and "Unstage all": every file the filter shows.
+    pub(crate) fn move_all(&mut self, side: Side) {
+        let entries = self.entries(side);
+        let paths = self
+            .visible(side)
+            .into_iter()
+            .flat_map(|i| side.paths(&entries[i]))
+            .collect();
+        self.move_files(side, paths);
+    }
+
+    /// The `(hunk, line)` of the changed lines selected in the diff, if single lines of the
+    /// shown file can be staged.
+    pub(crate) fn selected_changes(&self) -> Lines {
+        let Some(Content::Document {
+            map,
+            diff,
+            partial: true,
+            ..
+        }) = self.shown.as_ref().map(|s| &s.content)
+        else {
+            return Vec::new();
+        };
+        let changed = |&(h, l): &(usize, usize)| {
+            matches!(
+                diff.files[0].hunks[h].lines[l].kind,
+                LineKind::Added | LineKind::Removed
+            )
+        };
+        self.view
+            .selected_lines()
+            .iter()
+            .filter_map(|&row| map.get(row).copied().flatten())
+            .filter(changed)
+            .collect()
+    }
+
+    /// The shown patch and the selected changes, if an action on lines may run now.
+    fn line_action(&self, side: Side) -> Option<(Arc<FileDiff>, Lines)> {
+        let shown = self.shown.as_ref()?;
+        let current = shown.side == side
+            && self.current == side
+            && self.shows_current()
+            && shown.generation == self.generation;
+        let Content::Document { diff, .. } = &shown.content else {
+            return None;
+        };
+        let lines = self.selected_changes();
+        (current && self.busy.is_none() && !lines.is_empty()).then(|| (Arc::clone(diff), lines))
+    }
+
+    pub(crate) fn stage_selected_lines(&mut self) {
+        if let Some((diff, lines)) = self.line_action(Side::Unstaged) {
+            self.write(Write::StageLines(diff, lines));
+        }
+    }
+
+    pub(crate) fn unstage_selected_lines(&mut self) {
+        if let Some((diff, lines)) = self.line_action(Side::Staged) {
+            self.write(Write::UnstageLines(diff, lines));
+        }
+    }
+
+    /// Ask before discarding the selected lines of the work tree.
+    pub(crate) fn ask_reset_lines(&mut self) {
+        if let Some((diff, lines)) = self.line_action(Side::Unstaged) {
+            self.prompt = Some(Prompt::ResetLines { diff, lines });
+        }
+    }
+
+    pub(crate) fn reset_lines(&mut self, diff: Arc<FileDiff>, lines: Lines) {
+        self.write(Write::ResetLines(diff, lines));
+    }
+
+    /// Ask before discarding the changes of the selected files.
+    pub(crate) fn ask_reset_files(&mut self, side: Side) {
+        let entries: Vec<StatusEntry> = self.selected(side).into_iter().cloned().collect();
+        if !entries.is_empty() && self.busy.is_none() {
+            self.prompt = Some(Prompt::ResetFiles {
+                side,
+                entries,
+                delete_new: false,
+            });
+        }
+    }
+
+    /// Whether resetting `entries` would delete files.
+    pub(crate) fn has_new(side: Side, entries: &[StatusEntry]) -> bool {
+        entries.iter().any(|e| side.is_new(e))
+    }
+
+    pub(crate) fn reset_files(&mut self, side: Side, entries: Vec<StatusEntry>, delete_new: bool) {
+        self.write(Write::ResetFiles {
+            side,
+            entries,
+            delete_new,
+        });
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Committing
+    // -----------------------------------------------------------------------------------------
+
+    /// Whether there is a commit to amend.
+    pub(crate) fn can_amend(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|s| s.head_message.is_some())
+    }
+
+    /// The Amend box was clicked: an empty editor gets the last message, and is empty again when
+    /// the box is unticked with that message unchanged.
+    pub(crate) fn set_amend(&mut self, amend: bool) {
+        self.amend = amend;
+        if amend {
+            let last = self.snapshot.as_ref().and_then(|s| s.head_message.clone());
+            if self.message.is_empty()
+                && let Some(last) = last
+            {
+                self.message.clone_from(&last);
+                self.prefill = Some(last);
+            }
+        } else if self.prefill.take().as_ref() == Some(&self.message) {
+            self.message.clear();
+        }
+    }
+
+    /// The Commit button and Ctrl+Enter: GE's `CheckForStagedAndCommit`.
+    pub(crate) fn start_commit(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        if self.busy.is_some() || self.prompt.is_some() || snapshot.status.is_err() {
+            return;
+        }
+        if self.amend {
+            self.prompt = Some(Prompt::ConfirmAmend);
+        } else if !self.entries(Side::Staged).is_empty() {
+            self.check_and_commit();
+        } else if snapshot.merging {
+            self.prompt = Some(Prompt::ConfirmEmptyMerge);
+        } else {
+            self.prompt = Some(Prompt::NothingStaged);
+        }
+    }
+
+    /// "Stage and commit all unstaged files".
+    pub(crate) fn stage_all_and_commit(&mut self) {
+        self.move_all(Side::Unstaged);
+        self.then_commit = self.busy.is_some();
+        self.lists[Side::Unstaged as usize].filter.clear();
+    }
+
+    /// The staging area is settled: check what else stands in the way, then commit.
+    pub(crate) fn check_and_commit(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let Ok(status) = &snapshot.status else {
+            return;
+        };
+        let detached = status.branch.head.is_none() && !snapshot.rebasing;
+        if status.has_conflicts() {
+            let text = "There are unresolved merge conflicts, solve merge conflicts before \
+                        committing.";
+            self.inform("Merge conflicts", text.to_owned(), Icon::Warning);
+        } else if self.message.trim().is_empty() || Some(&self.message) == self.template.as_ref() {
+            let text = "Please enter commit message".to_owned();
+            self.inform("Commit message", text, Icon::Information);
+        } else if detached {
+            self.prompt = Some(Prompt::DetachedHead);
+        } else {
+            self.commit();
+        }
+    }
+
+    /// Commit, everything having been checked.
+    pub(crate) fn commit(&mut self) {
+        let options = CommitOptions {
+            message: self.message.clone(),
+            amend: self.amend,
+            allow_empty: self.entries(Side::Staged).is_empty(),
+            using_template: self.template.is_some(),
+            ..CommitOptions::default()
+        };
+        self.write(Write::Commit(options));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // The window
+    // -----------------------------------------------------------------------------------------
+
+    /// GE's `_formTitle`.
+    pub(crate) fn title(&self) -> String {
+        let path = self.work_tree.display();
+        let branch = self.snapshot.as_ref().and_then(|s| s.status.as_ref().ok());
+        match branch {
+            Some(status) => {
+                let branch = status.branch.head.as_deref().unwrap_or("(no branch)");
+                format!("Commit to {branch} ({path})")
+            }
+            None => format!("Commit ({path})"),
+        }
+    }
+
+    pub(crate) fn work_tree(&self) -> &Path {
+        &self.work_tree
+    }
+
+    pub(crate) fn committer(&self) -> &str {
+        self.snapshot.as_ref().map_or("", |s| &s.committer)
+    }
+
+    /// The two sides of GE's `main → origin/main` in the status bar: the branch checked out and
+    /// where it pushes to, if it is on one.
+    pub(crate) fn push_target(&self) -> Option<(&str, &str)> {
+        let status = self.snapshot.as_ref()?.status.as_ref().ok()?;
+        let upstream = status.branch.upstream.as_deref();
+        Some((
+            status.branch.head.as_deref()?,
+            upstream.unwrap_or("(remote not configured)"),
+        ))
+    }
+
+    /// Why the status could not be read.
+    pub(crate) fn status_error(&self) -> Option<&str> {
+        let status = &self.snapshot.as_ref()?.status;
+        status.as_ref().err().map(String::as_str)
+    }
+
+    /// The window goes away: keep the message for the next time, as GE does.
+    pub(crate) fn save_message(&self) {
+        let Some((message_file, merge_file)) = &self.message_files else {
+            return;
+        };
+        let merging = merge_file.exists();
+        let file = if merging { merge_file } else { message_file };
+        // The last commit's message that Amend put there is not a draft of the user's.
+        let amended = self.prefill.as_ref() == Some(&self.message);
+        let draft = !amended && !self.message.is_empty();
+        if draft && Some(&self.message) != self.template.as_ref() {
+            let _ = std::fs::write(file, &self.message);
+        } else if !merging {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}

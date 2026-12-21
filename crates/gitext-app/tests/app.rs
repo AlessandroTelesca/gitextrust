@@ -1763,3 +1763,578 @@ fn history_opened_from_an_old_commit_selects_its_nearest_ancestor() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The commit dialog
+// ---------------------------------------------------------------------------------------------
+
+const UNSTAGED: &str = "Unstaged changes";
+const STAGED: &str = "Staged changes";
+const COMMIT_DATE: &str = "2020-05-01 12:00:00 +0000";
+
+/// git in `dir` for the commit dialog tests.
+fn run(dir: &Path, args: &[&str]) -> String {
+    git(dir, COMMIT_DATE, args)
+}
+
+/// git's stdout as it is.
+fn run_raw(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git must be installed");
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// `git diff --cached` without the `index` lines (object ids).
+fn cached(dir: &Path) -> String {
+    run_raw(dir, &["diff", "--cached"])
+        .split_inclusive('\n')
+        .filter(|l| !l.starts_with("index "))
+        .collect()
+}
+
+fn staged_names(dir: &Path) -> Vec<String> {
+    run(dir, &["diff", "--cached", "--name-status"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// One commit with `a.txt`, `gone.txt` and `noeol.txt`. The app's git reads the user's
+/// configuration, so what matters is set in the repository.
+fn make_commit_repo(name: &str) -> PathBuf {
+    let dir = temp_dir(name);
+    run(&dir, &["init", "-q", "-b", "main"]);
+    for (key, value) in [
+        ("user.name", "Grace Hopper"),
+        ("user.email", "grace@example.com"),
+        ("core.autocrlf", "false"),
+        ("core.hooksPath", ".git/hooks"),
+        ("commit.gpgsign", "false"),
+        ("commit.template", ""),
+        ("commit.cleanup", "default"),
+    ] {
+        run(&dir, &["config", key, value]);
+    }
+    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(dir.join("gone.txt"), "bye\n").unwrap();
+    std::fs::write(dir.join("noeol.txt"), "a\nb").unwrap();
+    run(&dir, &["add", "-A"]);
+    run(&dir, &["commit", "-q", "-m", "Base"]);
+    dir
+}
+
+/// The app on `dir`, large enough for the dialog; short steps, so two clicks are a double click.
+fn open_app(dir: &Path) -> Harness<'static, GitExtApp> {
+    let app = GitExtApp::with_options(options(None, Some(dir)));
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1400.0, 900.0))
+        .with_step_dt(0.05)
+        .build_eframe(|_cc| app);
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    h
+}
+
+/// The labels of the files in one list of the dialog.
+fn files(h: &Harness<'_, GitExtApp>, list: &str) -> Vec<String> {
+    let Some(list) = h.query_by_role_and_label(Role::List, list) else {
+        return Vec::new();
+    };
+    list.query_all_by_role(Role::ListItem)
+        .map(|n| n.accesskit_node().label().unwrap_or_default())
+        .collect()
+}
+
+fn wait_files(h: &mut Harness<'_, GitExtApp>, unstaged: &[&str], staged: &[&str]) {
+    let what = format!("unstaged {unstaged:?} and staged {staged:?}");
+    wait_for(h, &what, |h| {
+        files(h, UNSTAGED) == unstaged && files(h, STAGED) == staged
+    });
+}
+
+/// Open the dialog with the toolbar button and wait for its lists.
+fn open_commit_dialog(h: &mut Harness<'_, GitExtApp>) {
+    h.get_by_role_and_label(Role::Button, "Commit").click();
+    h.step();
+    h.step();
+    wait_for_label(h, Role::List, UNSTAGED);
+    wait_for(h, "the status", |h| {
+        !has(h, Role::Label, "Loading…") && !files(h, UNSTAGED).is_empty()
+            || !files(h, STAGED).is_empty()
+    });
+}
+
+fn file<'a>(h: &'a Harness<'_, GitExtApp>, list: &'a str, name: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::List, list)
+        .get_by_role_and_label(Role::ListItem, name)
+}
+
+fn click_file(h: &mut Harness<'_, GitExtApp>, list: &str, name: &str) {
+    file(h, list, name).click();
+    h.step();
+    h.step();
+}
+
+fn double_click_file(h: &mut Harness<'_, GitExtApp>, list: &str, name: &str) {
+    // Far enough from an earlier click not to be its third.
+    for _ in 0..12 {
+        h.step();
+    }
+    file(h, list, name).click();
+    h.step();
+    file(h, list, name).click();
+    h.step();
+}
+
+fn diff_line<'a>(h: &'a Harness<'_, GitExtApp>, line: &'a str) -> Option<egui_kittest::Node<'a>> {
+    h.query_by_role_and_label(Role::Group, "Selected diff")?
+        .query_all_by_role_and_label(Role::ListItem, line)
+        .next()
+}
+
+/// Wait for the line in the diff and for the frame in which the diff is current, then click it.
+fn click_line(h: &mut Harness<'_, GitExtApp>, line: &str, modifiers: Modifiers) {
+    wait_for(h, line, |h| diff_line(h, line).is_some());
+    h.run();
+    diff_line(h, line).unwrap().click_modifiers(modifiers);
+    h.step();
+    h.step();
+}
+
+fn right_click_line(h: &mut Harness<'_, GitExtApp>, line: &str, item: &str) {
+    wait_for(h, line, |h| diff_line(h, line).is_some());
+    h.run();
+    diff_line(h, line).unwrap().click_secondary();
+    h.step();
+    h.step();
+    click(h, Role::MenuItem, item);
+}
+
+fn dialog_button<'a>(h: &'a Harness<'_, GitExtApp>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role(Role::Window)
+        .get_by_role_and_label(Role::Button, label)
+}
+
+fn message_box<'a>(h: &'a Harness<'_, GitExtApp>) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::MultilineTextInput, "Commit message")
+}
+
+fn message(h: &Harness<'_, GitExtApp>) -> String {
+    message_box(h).accesskit_node().value().unwrap_or_default()
+}
+
+fn type_message(h: &mut Harness<'_, GitExtApp>, text: &str) {
+    message_box(h).click();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    message_box(h).type_text(text);
+    h.run();
+}
+
+fn dialog_closed(h: &Harness<'_, GitExtApp>) -> bool {
+    h.state().window_titles().is_empty()
+}
+
+#[test]
+fn commit_dialog_opens_from_toolbar_menu_and_hotkey_and_lists_the_files() {
+    let dir = make_commit_repo("commit-open");
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    std::fs::remove_file(dir.join("gone.txt")).unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    std::fs::write(dir.join("noeol.txt"), "a\nc").unwrap();
+    run(&dir, &["add", "noeol.txt"]);
+    let mut h = open_app(&dir);
+
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "gone.txt", "new.txt"], &["noeol.txt"]);
+    let work_tree = h.state().repo().unwrap().work_tree();
+    let title = format!("Commit to main ({})", work_tree.display());
+    assert_eq!(h.state().window_titles(), std::slice::from_ref(&title));
+    h.get_by_label("Grace Hopper <grace@example.com>");
+    h.get_by_label("Staged 1/4");
+    // The first unstaged file is selected and its patch shown.
+    wait_for(&mut h, "its patch", |h| diff_line(h, "+TWO").is_some());
+
+    // Opening again does not make a second dialog.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+    h.run();
+    assert_eq!(h.state().window_titles().len(), 1);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(dialog_closed(&h));
+
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+    wait_files(&mut h, &["a.txt", "gone.txt", "new.txt"], &["noeol.txt"]);
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(dialog_closed(&h));
+
+    click(&mut h, Role::Button, "Commands");
+    click(&mut h, Role::MenuItem, "Commit...");
+    assert_eq!(h.state().window_titles(), [title]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn double_click_enter_and_the_buttons_stage_and_unstage_whole_files() {
+    let dir = make_commit_repo("commit-files");
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    std::fs::remove_file(dir.join("gone.txt")).unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "gone.txt", "new.txt"], &[]);
+
+    double_click_file(&mut h, UNSTAGED, "a.txt");
+    wait_files(&mut h, &["gone.txt", "new.txt"], &["a.txt"]);
+    assert_eq!(staged_names(&dir), ["M\ta.txt"]);
+    double_click_file(&mut h, STAGED, "a.txt");
+    wait_files(&mut h, &["a.txt", "gone.txt", "new.txt"], &[]);
+    assert_eq!(staged_names(&dir), [""; 0]);
+
+    // A deleted file, staged whole.
+    double_click_file(&mut h, UNSTAGED, "gone.txt");
+    wait_files(&mut h, &["a.txt", "new.txt"], &["gone.txt"]);
+    assert_eq!(staged_names(&dir), ["D\tgone.txt"]);
+
+    // Ctrl-click selects both, Enter stages them; with nothing left, on to the message.
+    click_file(&mut h, UNSTAGED, "a.txt");
+    file(&h, UNSTAGED, "new.txt").click_modifiers(Modifiers::COMMAND);
+    h.step();
+    h.step();
+    h.key_press(Key::Enter);
+    wait_files(&mut h, &[], &["a.txt", "gone.txt", "new.txt"]);
+    assert_eq!(
+        staged_names(&dir),
+        ["M\ta.txt", "D\tgone.txt", "A\tnew.txt"]
+    );
+    h.run();
+    assert!(message_box(&h).accesskit_node().is_focused());
+
+    dialog_button(&h, "Unstage all").click();
+    wait_files(&mut h, &["a.txt", "gone.txt", "new.txt"], &[]);
+    assert_eq!(staged_names(&dir), [""; 0]);
+    dialog_button(&h, "Stage all").click();
+    wait_files(&mut h, &[], &["a.txt", "gone.txt", "new.txt"]);
+
+    // Shift-arrow extends, U unstages.
+    click_file(&mut h, STAGED, "a.txt");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.step();
+    h.key_press(Key::U);
+    wait_files(&mut h, &["a.txt", "gone.txt"], &["new.txt"]);
+    assert_eq!(staged_names(&dir), ["A\tnew.txt"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn single_lines_are_staged_and_unstaged_from_the_diff() {
+    let dir = make_commit_repo("commit-lines");
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt"], &[]);
+    const HEADER: &str = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n";
+
+    right_click_line(&mut h, "+four", "Stage selected line(s)");
+    wait_files(&mut h, &["a.txt"], &["a.txt"]);
+    let four = "@@ -1,3 +1,4 @@\n one\n two\n three\n+four\n";
+    assert_eq!(cached(&dir), format!("{HEADER}{four}"));
+
+    // The diff was read again; S stages the line clicked in it.
+    wait_for(&mut h, "the new patch", |h| diff_line(h, " four").is_some());
+    click_line(&mut h, "+TWO", Modifiers::NONE);
+    h.key_press(Key::S);
+    let both = "@@ -1,3 +1,5 @@\n one\n two\n+TWO\n three\n+four\n";
+    wait_for(&mut h, "the second line in the index", |_| {
+        cached(&dir) == format!("{HEADER}{both}")
+    });
+
+    // Unstage one line.
+    click_file(&mut h, STAGED, "a.txt");
+    click_line(&mut h, "+four", Modifiers::NONE);
+    h.key_press(Key::U);
+    let two = "@@ -1,3 +1,4 @@\n one\n two\n+TWO\n three\n";
+    wait_for(&mut h, "the line out of the index", |_| {
+        cached(&dir) == format!("{HEADER}{two}")
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "one\nTWO\nthree\nfour\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lines_of_a_new_file_and_without_a_final_newline_are_staged() {
+    let dir = make_commit_repo("commit-new-noeol");
+    std::fs::write(dir.join("new.txt"), "1\n2\n3\n4\n").unwrap();
+    std::fs::write(dir.join("noeol.txt"), "a\nb\nc").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["new.txt", "noeol.txt"], &[]);
+
+    click_line(&mut h, "+2", Modifiers::NONE);
+    click_line(&mut h, "+3", Modifiers::SHIFT);
+    h.key_press(Key::S);
+    wait_files(&mut h, &["new.txt", "noeol.txt"], &["new.txt"]);
+    assert_eq!(
+        cached(&dir),
+        "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n\
+         +++ b/new.txt\n@@ -0,0 +1,2 @@\n+2\n+3\n"
+    );
+    run(&dir, &["reset", "-q"]);
+
+    // The appended line brings the line break of the one before with it.
+    click_file(&mut h, UNSTAGED, "noeol.txt");
+    click_line(&mut h, "+c", Modifiers::NONE);
+    h.key_press(Key::S);
+    wait_for(&mut h, "the line in the index", |_| {
+        !cached(&dir).is_empty()
+    });
+    assert_eq!(
+        cached(&dir),
+        "diff --git a/noeol.txt b/noeol.txt\n--- a/noeol.txt\n+++ b/noeol.txt\n\
+         @@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n\
+         \\ No newline at end of file\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reset_selected_lines_asks_and_then_changes_the_file() {
+    let dir = make_commit_repo("commit-reset-lines");
+    let text = "one\nTWO\nthree\nfour\n";
+    std::fs::write(dir.join("a.txt"), text).unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt"], &[]);
+    let read = || std::fs::read_to_string(dir.join("a.txt")).unwrap();
+    const QUESTION: &str = "Are you sure you want to reset the changes to the selected lines?";
+
+    click_line(&mut h, "+four", Modifiers::NONE);
+    h.key_press(Key::R);
+    wait_for_label(&mut h, Role::Label, QUESTION);
+    click(&mut h, Role::Button, "No");
+    h.run();
+    assert!(!has(&h, Role::Label, QUESTION));
+    assert_eq!(read(), text);
+
+    right_click_line(&mut h, "+four", "Reset selected line(s)");
+    wait_for_label(&mut h, Role::Label, QUESTION);
+    assert_eq!(read(), text);
+    click(&mut h, Role::Button, "Yes");
+    wait_for(&mut h, "the line to go", |_| read() == "one\nTWO\nthree\n");
+    wait_for(&mut h, "the new patch", |h| {
+        diff_line(h, "+TWO").is_some() && diff_line(h, "+four").is_none()
+    });
+    assert_eq!(cached(&dir), "");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn reset_file_changes_asks_and_keeps_new_files_unless_told_to_delete_them() {
+    let dir = make_commit_repo("commit-reset-files");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "new.txt"], &[]);
+    const DELETE: &str = "Also delete new files and/or directories";
+    let ask = |h: &mut Harness<'_, GitExtApp>| {
+        click_file(h, UNSTAGED, "a.txt");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.step();
+        file(h, UNSTAGED, "new.txt").click_secondary();
+        h.step();
+        h.step();
+        click(h, Role::MenuItem, "Reset file changes...");
+        wait_for_label(h, Role::CheckBox, DELETE);
+    };
+
+    ask(&mut h);
+    click(&mut h, Role::Button, "Cancel");
+    h.run();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "changed\n"
+    );
+
+    ask(&mut h);
+    click(&mut h, Role::Button, "Reset");
+    wait_files(&mut h, &["new.txt"], &[]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    assert!(dir.join("new.txt").exists());
+
+    click_file(&mut h, UNSTAGED, "new.txt");
+    h.key_press(Key::R);
+    wait_for_label(&mut h, Role::CheckBox, DELETE);
+    click(&mut h, Role::CheckBox, DELETE);
+    click(&mut h, Role::Button, "Reset");
+    wait_for(&mut h, "the file to go", |_| !dir.join("new.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn commit_and_amend_through_the_dialog() {
+    let dir = make_commit_repo("commit-amend");
+    let base = run(&dir, &["rev-parse", "HEAD"]);
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "new.txt"], &[]);
+    double_click_file(&mut h, UNSTAGED, "a.txt");
+    wait_files(&mut h, &["new.txt"], &["a.txt"]);
+
+    type_message(&mut h, "Change two");
+    dialog_button(&h, "Commit").click();
+    // The dialog closes and the grid shows the commit, which is selected.
+    wait_for(&mut h, "the new commit", |h| {
+        dialog_closed(h) && has(h, Role::ListItem, "Change two")
+    });
+    wait_until(&mut h, "the history", loaded);
+    h.run();
+    assert_eq!(run(&dir, &["log", "-1", "--format=%B"]), "Change two");
+    assert_eq!(run(&dir, &["rev-parse", "HEAD^"]), base);
+    assert_eq!(
+        run(&dir, &["diff", "--name-status", "HEAD^", "HEAD"]),
+        "M\ta.txt"
+    );
+    assert_eq!(run(&dir, &["status", "--porcelain"]), "?? new.txt");
+    let repo = h.state().repo().unwrap();
+    assert_eq!(repo.selected_revision().unwrap().subject, "Change two");
+
+    // Amend: the empty box gets the last message, and is empty again when unticked.
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["new.txt"], &[]);
+    assert_eq!(message(&h), "");
+    click(&mut h, Role::CheckBox, "Amend commit");
+    assert_eq!(message(&h), "Change two");
+    click(&mut h, Role::CheckBox, "Amend commit");
+    assert_eq!(message(&h), "");
+    click(&mut h, Role::CheckBox, "Amend commit");
+    dialog_button(&h, "Stage all").click();
+    wait_files(&mut h, &[], &["new.txt"]);
+    type_message(&mut h, "Change two, and a file");
+    dialog_button(&h, "Commit").click();
+    wait_for_label(&mut h, Role::Label, "Amend commit");
+    click(&mut h, Role::Button, "No");
+    assert_eq!(run(&dir, &["log", "-1", "--format=%s"]), "Change two");
+    dialog_button(&h, "Commit").click();
+    h.step();
+    h.step();
+    click(&mut h, Role::Button, "Yes");
+    wait_for(&mut h, "the amended commit", |h| {
+        dialog_closed(h) && has(h, Role::ListItem, "Change two, and a file")
+    });
+    assert_eq!(
+        run(&dir, &["log", "--format=%s"]),
+        "Change two, and a file\nBase"
+    );
+    assert_eq!(run(&dir, &["rev-parse", "HEAD^"]), base);
+    assert_eq!(
+        run(&dir, &["diff", "--name-status", "HEAD^", "HEAD"]),
+        "M\ta.txt\nA\tnew.txt"
+    );
+    assert!(!has(&h, Role::ListItem, "Change two"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failing_hook_shows_its_output_and_commits_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = make_commit_repo("commit-hook");
+    let base = run(&dir, &["rev-parse", "HEAD"]);
+    let hook = dir.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho 'no tabs allowed' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    run(&dir, &["add", "a.txt"]);
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &[], &["a.txt"]);
+
+    type_message(&mut h, "Refused");
+    dialog_button(&h, "Commit").click();
+    wait_for_label(&mut h, Role::Label, "no tabs allowed");
+    h.get_by_label("Commit failed");
+    click(&mut h, Role::Button, "OK");
+    h.run();
+    assert_eq!(run(&dir, &["rev-parse", "HEAD"]), base);
+    assert_eq!(staged_names(&dir), ["M\ta.txt"]);
+    // The dialog stays, with the message.
+    assert_eq!(h.state().window_titles().len(), 1);
+    assert_eq!(message(&h), "Refused");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ctrl_enter_commits_and_asks_about_what_is_missing() {
+    let dir = make_commit_repo("commit-ctrl-enter");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "new.txt"], &[]);
+    let commit = |h: &mut Harness<'_, GitExtApp>| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+        h.step();
+        h.step();
+    };
+
+    // Nothing staged: GE asks. Then there is no message yet.
+    commit(&mut h);
+    click(&mut h, Role::Button, "Cancel");
+    h.run();
+    assert_eq!(staged_names(&dir), [""; 0]);
+    commit(&mut h);
+    click(&mut h, Role::Button, "Stage and commit all unstaged files");
+    wait_for_label(&mut h, Role::Label, "Please enter commit message");
+    click(&mut h, Role::Button, "OK");
+    wait_files(&mut h, &[], &["a.txt", "new.txt"]);
+    assert_eq!(run(&dir, &["log", "--format=%s"]), "Base");
+
+    type_message(&mut h, "Subject");
+    h.key_press(Key::Enter);
+    h.run();
+    message_box(&h).type_text("Body");
+    h.run();
+    assert_eq!(message(&h), "Subject\nBody");
+    commit(&mut h);
+    wait_for(&mut h, "the commit", dialog_closed);
+    // GE keeps the second line empty.
+    assert_eq!(run(&dir, &["log", "-1", "--format=%B"]), "Subject\n\nBody");
+    assert_eq!(run(&dir, &["status", "--porcelain"]), "");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_typed_message_is_kept_for_the_next_time() {
+    let dir = make_commit_repo("commit-draft");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt"], &[]);
+    type_message(&mut h, "Half done");
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(dialog_closed(&h));
+    let file = dir.join(".git/COMMITMESSAGE");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "Half done");
+    open_commit_dialog(&mut h);
+    wait_for(&mut h, "the draft", |h| message(h) == "Half done");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1,4 +1,4 @@
-//! Staging and unstaging single lines and hunks.
+//! Staging, unstaging and discarding single lines and hunks.
 //!
 //! Port of `GitCommands/Patches/PatchManager.cs` (`GetSelectedLinesAsPatch`,
 //! `GetSelectedLinesAsNewPatch`, `SubChunk.ToIndexPatch`, `Chunk.ParseChunk`,
@@ -322,7 +322,14 @@ pub fn build_partial_patch(
 /// then.
 pub fn apply_cached(runner: &GitRunner, patch: &[u8], reverse: bool) -> Result<()> {
     let zero = !has_context(&parse_patch(patch));
-    apply(runner, patch, reverse, zero)
+    apply(runner, patch, ApplyTo::Index, reverse, zero)
+}
+
+/// What `git apply` changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ApplyTo {
+    Index,
+    WorkTree,
 }
 
 fn has_context(files: &[FilePatch]) -> bool {
@@ -332,14 +339,22 @@ fn has_context(files: &[FilePatch]) -> bool {
         .any(|h| h.lines.iter().any(|l| l.kind == LineKind::Context))
 }
 
-fn apply(runner: &GitRunner, patch: &[u8], reverse: bool, unidiff_zero: bool) -> Result<()> {
+fn apply(
+    runner: &GitRunner,
+    patch: &[u8],
+    to: ApplyTo,
+    reverse: bool,
+    unidiff_zero: bool,
+) -> Result<()> {
     let mut args = vec![
         "-c",
         "apply.ignoreWhitespace=no",
         "apply",
-        "--cached",
         "--whitespace=nowarn",
     ];
+    if to == ApplyTo::Index {
+        args.push("--cached");
+    }
     if reverse {
         args.push("--reverse");
     }
@@ -366,7 +381,13 @@ fn apply_lines(
     // Decided by the source: unselected lines turned into context do not make a diff without
     // context one with it.
     let zero = !has_context(&diff.files);
-    apply(runner, &patch, mode == PartialMode::Unstage, zero)?;
+    apply(
+        runner,
+        &patch,
+        ApplyTo::Index,
+        mode == PartialMode::Unstage,
+        zero,
+    )?;
     Ok(true)
 }
 
@@ -398,6 +419,25 @@ pub fn unstage_lines(
     selected: &[(usize, usize)],
 ) -> Result<bool> {
     apply_lines(runner, diff, selected, PartialMode::Unstage)
+}
+
+/// Discards the selected lines of an [`unstaged_diff`](crate::unstaged_diff) in the work tree
+/// (GE's "Reset selected lines", `PatchManager.GetResetWorkTreeLinesAsPatch`); the index is not
+/// touched. The patch is the one that would unstage these lines, applied in reverse to the file:
+/// selected added lines are removed, selected removed lines come back. **This cannot be undone.**
+/// `Ok(false)` if the selection holds no change; an error, and no change, if the file no longer
+/// matches the diff.
+pub fn reset_lines_worktree(
+    runner: &GitRunner,
+    diff: &FileDiff,
+    selected: &[(usize, usize)],
+) -> Result<bool> {
+    let Some(patch) = build_partial_patch(&diff.raw, selected, PartialMode::Unstage)? else {
+        return Ok(false);
+    };
+    let zero = !has_context(&diff.files);
+    apply(runner, &patch, ApplyTo::WorkTree, true, zero)?;
+    Ok(true)
 }
 
 /// Stages hunk number `hunk` of an [`unstaged_diff`](crate::unstaged_diff).

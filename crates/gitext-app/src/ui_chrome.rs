@@ -1,7 +1,7 @@
 //! Menu bar, toolbar, tab strip and the start page of the main window.
 //!
 //! Menu items and toolbar buttons follow `FormBrowse.axaml` and the `Menus/*ToolStripMenuItem.axaml`
-//! files. Everything that needs later phases (commit, pull, push, ...) is shown but inert.
+//! files. Everything that needs later phases (pull, push, ...) is shown but inert.
 //!
 //! Paths in comments are relative to `src/app/GitUI.Avalonia/` of the C# port.
 
@@ -414,7 +414,7 @@ pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Actio
                 bar_menu(ui, "Repository", |ui| {
                     repository_menu(ui, has_repo, actions);
                 });
-                bar_menu(ui, "Commands", commands_menu);
+                bar_menu(ui, "Commands", |ui| commands_menu(ui, has_repo, actions));
                 bar_menu(ui, "Plugins", |ui| {
                     stub_entries(ui, &[(Some(Icon::Settings), "Plugins settings...")]);
                 });
@@ -521,11 +521,21 @@ fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
     }
 }
 
-fn commands_menu(ui: &mut Ui) {
+fn commands_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
+    let commit = menu_item(
+        ui,
+        Some(Icon::CommitClean),
+        "Commit...",
+        Some("Ctrl+Space"),
+        has_repo,
+    );
+    if commit.clicked() {
+        actions.push(Action::OpenCommit);
+        ui.close();
+    }
     stub_entries(
         ui,
         &[
-            (Some(Icon::CommitClean), "Commit..."),
             (None, "Undo last commit..."),
             (Some(Icon::Pull), "Pull/Fetch..."),
             (Some(Icon::Push), "Push..."),
@@ -836,7 +846,10 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         ui.add_enabled_ui(has_repo, |ui| {
             split_button(ui, Icon::Pull, None, &not_yet("Pull"));
             widgets::toolbar_button(ui, Icon::Push, &not_yet("Push"));
-            widgets::toolbar_button_text(ui, Icon::CommitClean, "Commit", &not_yet("Commit"));
+            let tooltip = "Commit (Ctrl+Space)";
+            if widgets::toolbar_button_text(ui, Icon::CommitClean, "Commit", tooltip).clicked() {
+                actions.push(Action::OpenCommit);
+            }
             split_button(ui, Icon::Stash, None, &not_yet("Manage stashes"));
         });
         widgets::toolbar_separator(ui);

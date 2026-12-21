@@ -1,4 +1,5 @@
-//! The Blame and File history windows (GE's `FormBlame` and `FormFileHistory`).
+//! The Blame, File history and Commit windows (GE's `FormBlame`, `FormFileHistory` and
+//! `FormCommit`).
 //!
 //! Each is an egui viewport with its own state and background reads: a native window in the app,
 //! an `egui::Window` inside the main one where the backend has no viewports (the headless tests).
@@ -17,6 +18,8 @@ use gitext_ui::widgets;
 
 use crate::blame_view::{BlameCommand, BlameKey, BlameView};
 use crate::browse::{Loaded, Loader, display};
+use crate::commit_view;
+use crate::commit_window::{Busy, CommitWindow};
 use crate::history_window::HistoryWindow;
 use crate::{APP_ID, WINDOW_ICON};
 
@@ -26,6 +29,9 @@ const BLAME_SIZE: [f32; 2] = [784.0, 762.0];
 /// not, and the Blame tab needs the room.
 const HISTORY_SIZE: [f32; 2] = [923.0, 700.0];
 const MIN_SIZE: [f32; 2] = [480.0, 320.0];
+/// `FormCommit.axaml`: `Width="918" Height="644" MinWidth="600" MinHeight="297"`.
+const COMMIT_SIZE: [f32; 2] = [918.0, 644.0];
+const COMMIT_MIN_SIZE: [f32; 2] = [600.0, 297.0];
 
 /// Which window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +63,7 @@ pub(crate) struct OpenRequest {
 enum Page {
     Blame(Box<BlameWindow>),
     History(Box<HistoryWindow>),
+    Commit(Box<CommitWindow>),
 }
 
 struct BlameWindow {
@@ -92,6 +99,7 @@ fn blame_title(path: &Path) -> String {
 struct FileWindow {
     title: String,
     size: [f32; 2],
+    min_size: [f32; 2],
     loader: Loader,
     page: Page,
     closed: bool,
@@ -107,10 +115,14 @@ impl FileWindow {
                     Loaded::Blame(..) | Loaded::Revision(..) => h.blame.store(loaded),
                     other => h.store(other),
                 },
+                // It reads for itself.
+                Page::Commit(_) => {}
             }
         }
-        if let Page::History(h) = &mut self.page {
-            h.poll();
+        match &mut self.page {
+            Page::History(h) => h.poll(),
+            Page::Commit(c) => c.poll(),
+            Page::Blame(_) => {}
         }
     }
 
@@ -122,23 +134,33 @@ impl FileWindow {
         let keys = native || ctx.top_layer_id() == Some(ui.layer_id());
         // Escape closes an open menu first, not the window behind it.
         let menu_open = Popup::is_any_open(&ctx);
-        if native && ui.input(|i| i.viewport().close_requested()) {
+        // A commit in progress keeps its window.
+        let busy =
+            matches!(&self.page, Page::Commit(c) if c.busy.is_some_and(|b| b == Busy::Committing));
+        if native && !busy && ui.input(|i| i.viewport().close_requested()) {
             self.closed = true;
         }
         if keys && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
             self.reload();
             ctx.request_repaint();
         }
+        // The commit dialog draws up to the edges of its window.
+        let frame = match self.page {
+            Page::Commit(_) => egui::Frame::NONE,
+            _ => widgets::content_frame(),
+        };
         CentralPanel::default()
-            .frame(widgets::content_frame())
+            .frame(frame)
             .show(ui, |ui| match &mut self.page {
                 Page::Blame(b) => b.show(ui, &mut self.loader),
                 Page::History(h) => h.show(ui, &mut self.loader),
+                Page::Commit(c) => commit_view::show(ui, c, keys),
             });
-        // Both windows name what they show, which moves across renames.
+        // Each window names what it shows, which moves across renames.
         let title = match &self.page {
             Page::Blame(b) => blame_title(&b.key.path),
             Page::History(h) => h.title(),
+            Page::Commit(c) => c.title(),
         };
         if title != self.title {
             if native {
@@ -147,8 +169,18 @@ impl FileWindow {
             self.title = title;
         }
         // GE's `EscapePressed += Close`. A text view with a selection takes the first Escape.
-        if keys && !menu_open && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if keys
+            && !menu_open
+            && !busy
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
             self.closed = true;
+        }
+        if let Page::Commit(c) = &mut self.page {
+            self.closed |= c.done;
+            if self.closed {
+                c.save_message();
+            }
         }
         if self.closed {
             // The root stops showing the viewport, which destroys the window.
@@ -160,6 +192,7 @@ impl FileWindow {
         match &mut self.page {
             Page::Blame(b) => b.view.clear(),
             Page::History(h) => h.reload(),
+            Page::Commit(c) => c.refresh(),
         }
     }
 }
@@ -175,6 +208,8 @@ pub(crate) struct Windows {
     /// Windows ever opened, for unique viewport ids.
     opened: u64,
     icon: Option<Arc<IconData>>,
+    /// Work trees a commit dialog committed in, for the main window to read again.
+    committed: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl Windows {
@@ -186,18 +221,7 @@ impl Windows {
         refs: Option<Arc<RefsSnapshot>>,
         request: OpenRequest,
     ) {
-        self.opened += 1;
-        let id = ViewportId::from_hash_of(("gitext-file-window", self.opened));
-        let wake: Arc<dyn Fn() + Send + Sync> = {
-            let ctx = ctx.clone();
-            Arc::new(move || {
-                ctx.request_repaint_of(id);
-                // An embedded window is drawn by the root.
-                if ctx.embed_viewports() {
-                    ctx.request_repaint_of(ViewportId::ROOT);
-                }
-            })
-        };
+        let (id, wake) = self.new_viewport(ctx);
         let runner = info.runner();
         let loader = Loader::new(runner.clone(), Arc::clone(&wake));
         let (title, size, page) = match request.kind {
@@ -221,9 +245,86 @@ impl Windows {
                 )
             }
         };
+        self.push(ctx, id, title, size, MIN_SIZE, loader, page);
+    }
+
+    /// Open the commit dialog of the repository `info`, or bring the open one to the front.
+    pub(crate) fn open_commit(&mut self, ctx: &Context, info: &RepoInfo) {
+        let open = self.open.iter().find(|(_, w)| {
+            let w = lock(w);
+            !w.closed && matches!(&w.page, Page::Commit(c) if c.work_tree() == info.work_tree)
+        });
+        if let Some((id, _)) = open {
+            ctx.send_viewport_cmd_to(*id, ViewportCommand::Focus);
+            return;
+        }
+        let (id, wake) = self.new_viewport(ctx);
+        let committed: Arc<dyn Fn() + Send + Sync> = {
+            let (ctx, committed) = (ctx.clone(), Arc::clone(&self.committed));
+            let work_tree = info.work_tree.clone();
+            Arc::new(move || {
+                let mut list = committed.lock().unwrap_or_else(PoisonError::into_inner);
+                list.push(work_tree.clone());
+                ctx.request_repaint_of(ViewportId::ROOT);
+            })
+        };
+        let runner = info.runner();
+        let loader = Loader::new(runner.clone(), Arc::clone(&wake));
+        let commit = CommitWindow::new(runner, &info.work_tree, wake, committed);
+        let title = commit.title();
+        let page = Page::Commit(Box::new(commit));
+        self.push(ctx, id, title, COMMIT_SIZE, COMMIT_MIN_SIZE, loader, page);
+    }
+
+    /// The work trees with a new commit since the last call.
+    pub(crate) fn take_committed(&mut self) -> Vec<PathBuf> {
+        std::mem::take(
+            &mut self
+                .committed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
+    /// The app exits: keep what was typed.
+    pub(crate) fn save_messages(&self) {
+        for (_, window) in &self.open {
+            if let Page::Commit(c) = &lock(window).page {
+                c.save_message();
+            }
+        }
+    }
+
+    /// The id of the next window and how its threads ask for a repaint.
+    fn new_viewport(&mut self, ctx: &Context) -> (ViewportId, Arc<dyn Fn() + Send + Sync>) {
+        self.opened += 1;
+        let id = ViewportId::from_hash_of(("gitext-file-window", self.opened));
+        let ctx = ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            ctx.request_repaint_of(id);
+            // An embedded window is drawn by the root.
+            if ctx.embed_viewports() {
+                ctx.request_repaint_of(ViewportId::ROOT);
+            }
+        });
+        (id, wake)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        ctx: &Context,
+        id: ViewportId,
+        title: String,
+        size: [f32; 2],
+        min_size: [f32; 2],
+        loader: Loader,
+        page: Page,
+    ) {
         let window = FileWindow {
             title,
             size,
+            min_size,
             loader,
             page,
             closed: false,
@@ -245,15 +346,15 @@ impl Windows {
                 .map(Arc::new);
         }
         for (id, window) in &self.open {
-            let (title, size) = {
+            let (title, size, min_size) = {
                 let w = lock(window);
-                (w.title.clone(), w.size)
+                (w.title.clone(), w.size, w.min_size)
             };
             let mut builder = ViewportBuilder::default()
                 .with_title(title)
                 .with_app_id(APP_ID)
                 .with_inner_size(size)
-                .with_min_inner_size(MIN_SIZE);
+                .with_min_inner_size(min_size);
             if let Some(icon) = &self.icon {
                 builder = builder.with_icon(Arc::clone(icon));
             }

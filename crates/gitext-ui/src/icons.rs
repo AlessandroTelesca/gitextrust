@@ -105,6 +105,10 @@ icons! {
     Blame => "blame", "Blame";
     FileHistory => "file_history", "File history";
     ViewFile => "view_file", "View file";
+    Stage => "stage", "Stage files (commit dialog)";
+    Unstage => "unstage", "Unstage files (commit dialog)";
+    StageAll => "stage_all", "Stage all files";
+    UnstageAll => "unstage_all", "Unstage all files";
 }
 
 /// Decode an icon's PNG into an egui image (RGBA, straight alpha).

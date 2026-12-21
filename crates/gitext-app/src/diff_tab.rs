@@ -29,7 +29,7 @@ use crate::ui_chrome::{context_menu, menu_item};
 use crate::windows::{OpenRequest, PathKind, WindowKind};
 
 /// Height of one file row (a 16 px icon and 1 px above and below).
-const ROW_HEIGHT: f32 = 18.0;
+pub(crate) const ROW_HEIGHT: f32 = 18.0;
 /// Left edge of the icon and of the text within a row.
 const ICON_X: f32 = 3.0;
 const TEXT_X: f32 = ICON_X + metrics::ICON_SIZE + 4.0;
@@ -129,7 +129,7 @@ impl DiffTab {
 }
 
 /// What the file filter `text` matches; `None` lets everything through.
-fn filter_regex(text: &str) -> Option<Regex> {
+pub(crate) fn filter_regex(text: &str) -> Option<Regex> {
     if text.is_empty() {
         return None;
     }
@@ -178,7 +178,7 @@ fn load_files(
 
 /// GE's `PathFirstComparer` for a flat list: by directory, a subdirectory before the files next
 /// to it (so files in the root come last), then by name.
-fn compare_paths(a: &Path, b: &Path) -> Ordering {
+pub(crate) fn compare_paths(a: &Path, b: &Path) -> Ordering {
     // Case-insensitive, lower case first on a tie.
     let text = |a: &str, b: &str| {
         a.to_lowercase()
@@ -221,10 +221,10 @@ fn status_icon(file: &ChangedFile) -> Icon {
 }
 
 /// The text of a file row: `path`, or `new (old)` for a rename or copy.
-fn row_label(file: &ChangedFile) -> String {
-    match &file.old_path {
-        Some(old) => format!("{} ({})", display(&file.path), display(old)),
-        None => display(&file.path),
+fn row_label(path: &Path, old_path: Option<&Path>) -> String {
+    match old_path {
+        Some(old) => format!("{} ({})", display(path), display(old)),
+        None => display(path),
     }
 }
 
@@ -353,7 +353,12 @@ fn file_list(
                 let i = visible[row];
                 let selected = current == Some(i);
                 let file = &files[i];
-                let response = file_row(ui, list_id, file, selected, focused);
+                let row = FileRow {
+                    path: &file.path,
+                    old_path: file.old_path.as_deref(),
+                    icon: status_icon(file),
+                };
+                let response = file_row(ui, list_id, &row, selected, focused);
                 // A right click selects too, so the menu acts on what is highlighted.
                 if response.clicked() || response.secondary_clicked() {
                     clicked = Some(i);
@@ -383,12 +388,25 @@ fn file_list(
     open
 }
 
-/// One row.
-fn file_row(ui: &mut Ui, list: Id, file: &ChangedFile, selected: bool, focused: bool) -> Response {
+/// What a row of a file list shows.
+pub(crate) struct FileRow<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) old_path: Option<&'a Path>,
+    pub(crate) icon: Icon,
+}
+
+/// One row, [`ROW_HEIGHT`] high.
+pub(crate) fn file_row(
+    ui: &mut Ui,
+    list: Id,
+    file: &FileRow<'_>,
+    selected: bool,
+    focused: bool,
+) -> Response {
     let p = palette();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
-    let label = row_label(file);
-    let response = ui.interact(rect, list.with(("row", &file.path)), Sense::CLICK);
+    let label = row_label(file.path, file.old_path);
+    let response = ui.interact(rect, list.with(("row", file.path)), Sense::CLICK);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, label.clone()));
 
     let (mut text, mut decoration) = (p.text, p.text_muted);
@@ -405,7 +423,7 @@ fn file_row(ui: &mut Ui, list: Id, file: &ChangedFile, selected: bool, focused: 
         pos2(rect.left() + ICON_X, rect.top() + 1.0),
         vec2(metrics::ICON_SIZE, metrics::ICON_SIZE),
     );
-    icons::image(ui.ctx(), status_icon(file)).paint_at(ui, icon);
+    icons::image(ui.ctx(), file.icon).paint_at(ui, icon);
 
     let font = FontId::proportional(metrics::UI_FONT_SIZE);
     let dir = match file.path.parent() {
@@ -413,7 +431,7 @@ fn file_row(ui: &mut Ui, list: Id, file: &ChangedFile, selected: bool, focused: 
         _ => String::new(),
     };
     let name = file.path.file_name().map(display).unwrap_or_default();
-    let old = file.old_path.as_ref().map(display);
+    let old = file.old_path.map(display);
     let job = |dir: &str, old: Option<&str>| {
         let mut job = LayoutJob::default();
         let format = |color| TextFormat::simple(font.clone(), color);
@@ -546,27 +564,34 @@ fn load_diff(runner: &GitRunner, cache: &CommandCache, key: &DiffKey, force: boo
         Ok(diff) if diff.files.iter().all(|f| f.is_binary) => {
             DiffContent::Message(ViewMessage::Binary(display(&key.path)))
         }
-        Ok(diff) => DiffContent::Document(build_document(&diff)),
+        Ok(diff) => DiffContent::Document(build_document(&diff).0),
     }
 }
 
+/// For every line of a [`DiffDocument`], where it came from: `(hunk, line)` of the first file of
+/// the patch, which is what staging lines takes. Header lines came from nowhere.
+pub(crate) type LineMap = Vec<Option<(usize, usize)>>;
+
 /// The patch as the viewer's lines. Without hunks (a pure rename or a mode change) the header
 /// lines are all there is, shown as information.
-fn build_document(diff: &FileDiff) -> DiffDocument {
+pub(crate) fn build_document(diff: &FileDiff) -> (DiffDocument, LineMap) {
     let mut builder = DiffBuilder::default();
+    // One entry per call to the builder, which adds one line each.
+    let mut map = LineMap::new();
     let range = |start: u32, len: u32| match len {
         1 => start.to_string(),
         _ => format!("{start},{len}"),
     };
-    for patch in &diff.files {
+    for (file, patch) in diff.files.iter().enumerate() {
         for line in &patch.header {
             if patch.hunks.is_empty() {
                 builder.info(line.as_str());
             } else {
                 builder.file_header(line.as_str());
             }
+            map.push(None);
         }
-        for hunk in &patch.hunks {
+        for (h, hunk) in patch.hunks.iter().enumerate() {
             let mut header = format!(
                 "@@ -{} +{} @@",
                 range(hunk.old_start, hunk.old_len),
@@ -577,8 +602,10 @@ fn build_document(diff: &FileDiff) -> DiffDocument {
                 header.push_str(hunk.section_header.trim_start());
             }
             builder.hunk(header, hunk.old_start, hunk.new_start);
-            for line in &hunk.lines {
+            map.push(None);
+            for (l, line) in hunk.lines.iter().enumerate() {
                 let text = line.text.as_str();
+                map.push((file == 0).then_some((h, l)));
                 match line.kind {
                     LineKind::Context => builder.context(text),
                     LineKind::Added => builder.added(text),
@@ -588,7 +615,7 @@ fn build_document(diff: &FileDiff) -> DiffDocument {
             }
         }
     }
-    builder.build()
+    (builder.build(), map)
 }
 
 #[cfg(test)]

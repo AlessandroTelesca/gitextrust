@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use gitext_git::{
     ChangeStatus, ConflictKind, FileDiff, GitError, GitRunner, LineKind, PartialMode, PatchOptions,
-    StatusEntry, StatusOptions, WorkTreeStatus, build_partial_patch, reset_paths_worktree,
-    stage_hunk, stage_lines, stage_paths, staged_diff, status, unstage_hunk, unstage_lines,
-    unstage_paths, unstaged_diff,
+    StatusEntry, StatusOptions, WorkTreeStatus, build_partial_patch, reset_lines_worktree,
+    reset_paths_worktree, stage_hunk, stage_lines, stage_paths, staged_diff, status, unstage_hunk,
+    unstage_lines, unstage_paths, unstaged_diff,
 };
 
 use super::{Repo, git_cmd};
@@ -1040,4 +1040,89 @@ fn ge_appending_lines_ending_without_newline() {
     w.stage("append.txt", &["+c"]);
     assert_eq!(w.index("append.txt"), "a\nb\nc\n");
     assert_eq!(w.read("append.txt"), "a\nb\nc\nd");
+}
+
+/// Resets **every** subset of the changed lines in the work tree and compares the file; the
+/// index, here with other staged changes, must not move.
+fn every_reset(old: &str, new: &str, context_lines: u32) {
+    let mut w = Work::new();
+    w.add_commit("f", "committed\n");
+    w.write("f", old);
+    w.repo.git(&["add", "f"]);
+    let options = PatchOptions {
+        context_lines,
+        ..PatchOptions::default()
+    };
+    w.write("f", new);
+    let diff = unstaged_diff(&w.runner, &w.entry("f"), &options).unwrap();
+    let changed: Vec<(usize, usize)> = diff.files[0]
+        .hunks
+        .iter()
+        .enumerate()
+        .flat_map(|(h, hunk)| {
+            hunk.lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| matches!(l.kind, LineKind::Added | LineKind::Removed))
+                .map(move |(l, _)| (h, l))
+        })
+        .collect();
+    assert!(changed.len() <= 8, "too many lines: {}", changed.len());
+    for bits in 1..1u32 << changed.len() {
+        let selected: Vec<_> = changed
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| bits & (1 << i) != 0)
+            .map(|(_, &line)| line)
+            .collect();
+        w.write("f", new);
+        let what = format!("{old:?} -> {new:?}, {selected:?}");
+        let done = reset_lines_worktree(&w.runner, &diff, &selected);
+        assert!(done.unwrap_or_else(|e| panic!("{e}: {what}")), "{what}");
+        assert_eq!(
+            w.read("f"),
+            expected(new, &diff, &selected, PartialMode::Unstage),
+            "{what}"
+        );
+        assert_eq!(w.index("f"), old, "{what}");
+    }
+}
+
+#[test]
+fn every_reset_of_selected_lines_in_the_work_tree() {
+    for (old, new) in [
+        ("a\nb", "a\nB"),
+        ("a\nb\n", "a\nB"),
+        ("a\nb", "a\nb\nc\n"),
+        ("a\nb\nc", "x\ny\nc"),
+        ("a\r\nb", "a\r\nB\r\n"),
+        ("x\ny\nz\n", "1\n2\n3\n"),
+    ] {
+        every_reset(old, new, 3);
+    }
+    every_reset("a\nb\nc\nd\ne\n", "b\nc\nX\nd\ne\nf\n", 0);
+}
+
+#[test]
+fn reset_selected_lines_of_new_and_deleted_files() {
+    let mut w = Work::new();
+    w.add_commit("gone", "a\nb\nc\n");
+    std::fs::remove_file(w.path_of("gone")).unwrap();
+    let diff = w.unstaged("gone");
+    assert!(reset_lines_worktree(&w.runner, &diff, &select(&diff, &["-b"])).unwrap());
+    assert_eq!(w.read("gone"), "b\n");
+    assert_eq!(w.index("gone"), "a\nb\nc\n");
+
+    w.write("new", "1\n2\n3\n");
+    let diff = w.unstaged("new");
+    assert!(reset_lines_worktree(&w.runner, &diff, &select(&diff, &["+2"])).unwrap());
+    assert_eq!(w.read("new"), "1\n3\n");
+    assert!(!w.in_index("new"));
+
+    // Nothing selected does nothing; a diff that no longer fits changes nothing.
+    assert!(!reset_lines_worktree(&w.runner, &diff, &[]).unwrap());
+    w.write("new", "other\n");
+    let selected = select(&diff, &["+1"]);
+    assert!(reset_lines_worktree(&w.runner, &diff, &selected).is_err());
+    assert_eq!(w.read("new"), "other\n");
 }
