@@ -9,13 +9,14 @@ use egui::containers::menu::{
     MenuButton, MenuConfig, MenuState, SubMenu, SubMenuButton, menu_style,
 };
 use egui::{
-    Align, Align2, Color32, FontFamily, FontId, Layout, Margin, Panel, PanelState, Rect, Response,
-    RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui, UiBuilder, Vec2, WidgetInfo, pos2,
-    vec2,
+    Align, Align2, Color32, FontFamily, FontId, Id, Layout, Margin, Panel, PanelState, Rect,
+    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui, UiBuilder, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
+use crate::left_panel::{SEARCH_BORDER, SEARCH_BORDER_FOCUS, SEARCH_BORDER_HOVER};
 use crate::repo::{LoadState, RepoView};
 use crate::{Action, GitExtApp, commit_info, grid, left_panel};
 
@@ -100,6 +101,9 @@ const DASH_HEADING: Color32 = rgb(0x003399);
 /// Fixed width of the left strip (`ColumnDefinitions="7.142857*,213,85.71428*,7.142857*"`).
 const DASH_STRIP_WIDTH: f32 = 213.0;
 const DASH_LOGO_HEIGHT: f32 = 68.0;
+/// `pnlHeader Height="73"` and the search box column (`ColumnDefinitions="445"`).
+const DASH_LIST_HEADER_HEIGHT: f32 = 73.0;
+const DASH_SEARCH_WIDTH: f32 = 445.0;
 /// Height of the Contribute block: 20 top padding, caption, four links of 22 + 8, 30 bottom padding.
 const DASH_CONTRIBUTE_HEIGHT: f32 = 20.0 + 24.0 + 4.0 * 30.0 + 30.0;
 const DASH_REPO_URL: &str = "https://github.com/AlessandroTelesca/gitextrust";
@@ -142,6 +146,8 @@ fn bar_style(style: &mut Style) {
 /// padding, the border is the 1 px `#808080` window stroke.
 fn popup_style(style: &mut Style) {
     menu_style(style);
+    // `GitExtensionsMenuRenderedBackgroundBrush` (#FDFDFD), not the white window fill.
+    style.visuals.window_fill = palette().menu_popup_bg;
     style.spacing.item_spacing = Vec2::ZERO;
     style.spacing.menu_margin = Margin {
         left: 0,
@@ -317,7 +323,12 @@ fn menu_item(
 
 /// A dropdown separator: a 1 px `#BDBDBD` line from the caption column to the right edge.
 fn menu_separator(ui: &mut Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(1.0, MENU_SEPARATOR_HEIGHT), Sense::hover());
+    // Full width, so `rect.right()` is the right edge of the dropdown and the line spans the
+    // caption column (`Margin="28,0,1,0"`), not the icon gutter.
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width().max(1.0), MENU_SEPARATOR_HEIGHT),
+        Sense::hover(),
+    );
     if ui.is_rect_visible(rect) {
         let y = rect.center().y.floor() + 0.5;
         ui.painter().line_segment(
@@ -1152,7 +1163,7 @@ fn recent_row(ui: &mut Ui, text: &str) -> Response {
 
 /// The start page shown while no repository is open, laid out like GE's Dashboard: a 213 px
 /// branded strip (logo, Start links, Contribute links) and the recent repositories next to it.
-fn start_page(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
+fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let area = ui.available_rect_before_wrap();
     ui.allocate_rect(area, Sense::hover());
     // `ColumnDefinitions="7.142857*,213,85.71428*,7.142857*"`.
@@ -1217,30 +1228,82 @@ fn start_page(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
         },
     );
 
-    // Recent repositories.
+    // Recent repositories. `UserRepositoriesList.axaml`: a 73 px header (`Padding="20,0,20,11"`,
+    // title bottom-aligned), then a body (`Padding="20,18,20,3"`) with the 445 px search box
+    // (`Margin="3"`, 23 high) in a 45 px row above the list.
+    let header = Rect::from_min_size(list.min, vec2(list.width(), DASH_LIST_HEADER_HEIGHT));
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(Rect::from_min_max(
-                list.min + vec2(20.0, 16.0),
-                list.max - vec2(20.0, 0.0),
+                header.min + vec2(20.0, 0.0),
+                header.max - vec2(20.0, 11.0),
             ))
-            .layout(Layout::top_down(Align::Min)),
+            .layout(Layout::left_to_right(Align::Max)),
         |ui| {
             ui.label(
                 RichText::new("Recent repositories")
                     .size(22.0)
                     .color(DASH_HEADING),
             );
-            ui.add_space(14.0);
+        },
+    );
+    let body_top = header.bottom() + 18.0;
+    let search_rect = Rect::from_min_size(
+        pos2(list.left() + 20.0 + 3.0, body_top + 3.0),
+        vec2(
+            (DASH_SEARCH_WIDTH - 6.0).min((list.width() - 46.0).max(0.0)),
+            metrics::TEXT_BOX_HEIGHT,
+        ),
+    );
+    let p = palette();
+    ui.painter().rect_filled(search_rect, 0.0, p.window_bg);
+    let edit = widgets::text_box_frameless(&mut app.dashboard_search)
+        .id(Id::unique("dashboard_search"))
+        .min_size(search_rect.size());
+    let mut search_ui = ui.new_child(UiBuilder::new().max_rect(search_rect));
+    let resp = search_ui.add(edit).accessible_name("Search repositories");
+    let border = if resp.has_focus() {
+        SEARCH_BORDER_FOCUS
+    } else if resp.hovered() {
+        SEARCH_BORDER_HOVER
+    } else {
+        SEARCH_BORDER
+    };
+    ui.painter().rect_stroke(
+        search_rect,
+        0.0,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+
+    let needle = app.dashboard_search.trim().to_lowercase();
+    let shown: Vec<&std::path::PathBuf> = app
+        .recent
+        .paths()
+        .iter()
+        .filter(|path| {
+            needle.is_empty() || path.display().to_string().to_lowercase().contains(&needle)
+        })
+        .collect();
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(list.left() + 20.0, body_top + 45.0 + 3.0),
+                list.max - vec2(20.0, 3.0),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+        |ui| {
             if app.recent.paths().is_empty() {
                 ui.label(RichText::new("No recent repositories").color(palette().text_muted));
+            } else if shown.is_empty() {
+                ui.label(RichText::new("No matching repositories").color(palette().text_muted));
             }
             widgets::scroll_area(
                 ui,
                 egui::ScrollArea::vertical().auto_shrink([false, false]),
                 |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for path in app.recent.paths() {
+                    for path in shown {
                         if recent_row(ui, &path.display().to_string()).clicked() {
                             actions.push(Action::OpenPath(path.clone()));
                         }

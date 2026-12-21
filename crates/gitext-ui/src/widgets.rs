@@ -5,9 +5,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use egui::{
-    Align, Color32, FontFamily, FontId, Frame, InnerResponse, Layout, Margin, Mesh, Painter, Panel,
-    Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Style, Ui, UiBuilder, Vec2,
-    WidgetInfo,
+    Align, Align2, Color32, FontFamily, FontId, Frame, InnerResponse, Layout, Margin, Mesh,
+    Painter, Panel, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Style,
+    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo,
     epaint::Vertex,
     pos2,
     scroll_area::ScrollAreaOutput,
@@ -231,6 +231,35 @@ pub fn splitter_panel<R>(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Text boxes
+// ---------------------------------------------------------------------------------------------
+
+/// Inner margin of a GE `TextBox` (`Padding="3,1"`, `GitExtensionsVisualParity.axaml` ~795).
+pub const TEXT_BOX_MARGIN: Margin = Margin {
+    left: 3,
+    right: 3,
+    top: 1,
+    bottom: 1,
+};
+
+/// A single-line text box like GE's: 3 px left/right and 1 px top/bottom padding, text centred
+/// vertically. `margin` only applies while egui draws the frame; with a custom `.frame(..)` use
+/// [`text_box_frameless`].
+pub fn text_box(text: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .margin(TEXT_BOX_MARGIN)
+        .align(Align2::LEFT_CENTER)
+}
+
+/// A frameless [`text_box`]: egui ignores `.margin(..)` when `.frame(..)` is set, so the padding
+/// has to be the frame's own inner margin. The caller paints the box background and border.
+pub fn text_box_frameless(text: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .frame(Frame::NONE.inner_margin(TEXT_BOX_MARGIN))
+        .align(Align2::LEFT_CENTER)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Scroll areas
 // ---------------------------------------------------------------------------------------------
 
@@ -278,8 +307,24 @@ pub fn scroll_area<R>(
         ui.set_style(inner);
         add_contents(ui)
     });
+    paint_scroll_corner(ui, &saved, &out);
     ui.set_style(saved);
     out
+}
+
+/// Fill the square where the vertical and the horizontal bar meet with the track colour: egui
+/// leaves it unpainted, so the window background (white) shows through, GE paints it `#F0F0F0`.
+fn paint_scroll_corner<R>(ui: &Ui, style: &Style, out: &ScrollAreaOutput<R>) {
+    let both = out.content_size.x > out.inner_rect.width() + 0.5
+        && out.content_size.y > out.inner_rect.height() + 0.5;
+    if both {
+        let corner = Rect::from_min_size(
+            out.inner_rect.right_bottom(),
+            Vec2::splat(style.spacing.scroll.allocated_width()),
+        );
+        ui.painter()
+            .rect_filled(corner, 0.0, palette().scrollbar_track);
+    }
 }
 
 /// [`scroll_area`] for [`ScrollArea::show_rows`] (virtualised lists of fixed-height rows).
@@ -297,6 +342,7 @@ pub fn scroll_area_rows<R>(
         ui.set_style(inner);
         add_rows(ui, range)
     });
+    paint_scroll_corner(ui, &saved, &out);
     ui.set_style(saved);
     out
 }
@@ -928,6 +974,61 @@ pub fn ref_label_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Frame the text of a 23 px box is painted at: (box rect, galley rect).
+    fn text_box_geometry(frameless: bool) -> (Rect, Rect) {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::theme::apply(&ctx);
+        let mut text = String::from("Hello");
+        let mut boxr = Rect::NOTHING;
+        let mut out = None;
+        // Two frames: fonts are available from the second one on.
+        for _ in 0..2 {
+            let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let want = vec2(200.0, metrics::TEXT_BOX_HEIGHT);
+                let r = if frameless {
+                    let rect = Rect::from_min_size(ui.cursor().min, want);
+                    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+                    child.add(text_box_frameless(&mut text).min_size(want))
+                } else {
+                    ui.add_sized(want, text_box(&mut text))
+                };
+                boxr = r.rect;
+            });
+            full.textures_delta.clear();
+            out = Some(full);
+        }
+        let galley = out
+            .unwrap()
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                Shape::Text(t) => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .expect("a text shape");
+        (boxr, galley)
+    }
+
+    #[test]
+    fn text_boxes_centre_text_vertically_and_keep_the_left_padding() {
+        for frameless in [false, true] {
+            let (b, g) = text_box_geometry(frameless);
+            let above = g.top() - b.top();
+            let below = b.bottom() - g.bottom();
+            assert!(
+                (above - below).abs() <= 2.0,
+                "frameless={frameless}: {above} above, {below} below, box {b:?}, text {g:?}"
+            );
+            let inset = g.left() - b.left();
+            assert!(
+                (3.0..=5.0).contains(&inset),
+                "frameless={frameless}: left inset {inset}"
+            );
+        }
+    }
+
     use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]

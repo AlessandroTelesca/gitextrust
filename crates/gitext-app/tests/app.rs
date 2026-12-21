@@ -578,3 +578,22 @@ fn start_menu_opens_with_its_items_and_submenu() {
     assert!(h.state().message_text().is_none());
     let _ = std::fs::remove_dir_all(cfg);
 }
+
+/// The Dashboard search box filters the recent list by case-insensitive substring.
+#[test]
+fn dashboard_search_filters_the_recent_list() {
+    let cfg = temp_dir("dash-search-cfg");
+    std::fs::write(cfg.join("recent.txt"), "/tmp/Alpha-Repo\n/tmp/beta-repo\n").unwrap();
+    let mut h = harness(GitExtApp::with_options(options(Some(&cfg), None)));
+    h.run();
+    h.get_by_label("/tmp/Alpha-Repo");
+    h.get_by_label("/tmp/beta-repo");
+    h.get_by_label("Search repositories").click();
+    h.run();
+    h.get_by_label("Search repositories").type_text("ALPHA");
+    h.run();
+    h.run();
+    h.get_by_label("/tmp/Alpha-Repo");
+    assert!(h.query_by_label("/tmp/beta-repo").is_none());
+    let _ = std::fs::remove_dir_all(cfg);
+}

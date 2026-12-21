@@ -101,6 +101,8 @@ pub struct GitExtApp {
     grid: GridState,
     dialog: Option<Dialog>,
     show_left_panel: bool,
+    /// Text of the Dashboard's repository search box (filters the recent list).
+    dashboard_search: String,
     styled: bool,
     pending_open: Option<(PathBuf, bool)>,
     title: String,
@@ -159,6 +161,7 @@ impl GitExtApp {
             grid: GridState::default(),
             dialog: None,
             show_left_panel: true,
+            dashboard_search: String::new(),
             styled: false,
             pending_open,
             title: APP_TITLE.to_owned(),

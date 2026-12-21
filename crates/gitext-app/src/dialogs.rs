@@ -3,7 +3,7 @@
 //! GE dialogs are separate OS windows with a caption bar, a 1 px frame and no dimming of the main
 //! window. egui has no OS windows here, so [`dialog`] draws a modal with a caption strip (title and
 //! close button), a 1 px `#808080` frame (the Windows window frame colour) and a soft shadow; the
-//! backdrop dim is almost invisible. The body is on the classic "Control" grey, which is the
+//! backdrop is transparent (it only blocks input). The body is on the classic "Control" grey, which is the
 //! `Window` background of `Styles/GitExtensionsVisualParity.axaml:771` (`GitExtensionsControlBackgroundBrush`).
 //!
 //! There is no native file dialog (no GTK, no portal). The open dialog follows
@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 
 use egui::{
     Align, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Modal, Popup,
-    PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, TextEdit, Ui, UiBuilder,
-    pos2, vec2,
+    PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, Ui, UiBuilder, pos2,
+    vec2,
 };
 use gitext_git::{RepoInfo, discover};
 use gitext_ui::theme::{metrics, palette};
-use gitext_ui::{Icon, icons};
+use gitext_ui::{Icon, icons, widgets};
 
 /// Frame of a GE dialog window (the OS window border).
 const DIALOG_BORDER: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
@@ -119,7 +119,7 @@ fn dialog<T>(
     let mut close_button = false;
     let modal = Modal::new(Id::unique(id))
         .frame(frame)
-        .backdrop_color(Color32::from_black_alpha(12))
+        .backdrop_color(Color32::TRANSPARENT)
         .show(ctx, |ui| {
             ui.set_width(width);
             close_button = caption(ui, title);
@@ -298,16 +298,19 @@ impl OpenDialog {
                     |ui| ui.label("Directory:"),
                 )
                 .inner;
-            let text_w = (ui.available_width()
-                - COMBO_ARROW_WIDTH
-                - UP_BUTTON_WIDTH
-                - BROWSE_BUTTON_WIDTH
-                - 4.0 * 3.0)
-                .max(120.0);
+            // One bordered control like GE's `ComboBox`: the arrow sits inside the field, at its
+            // right edge, so the text keeps clear of it with a larger right margin.
+            let field_w =
+                (ui.available_width() - UP_BUTTON_WIDTH - BROWSE_BUTTON_WIDTH - 3.0 * 3.0)
+                    .max(120.0 + COMBO_ARROW_WIDTH);
+            let mut margin = widgets::TEXT_BOX_MARGIN;
+            margin.right += COMBO_ARROW_WIDTH as i8;
             let field = ui
                 .add_sized(
-                    vec2(text_w, metrics::TEXT_BOX_HEIGHT),
-                    TextEdit::singleline(&mut self.text).id(Id::unique("open_dialog_path")),
+                    vec2(field_w, metrics::TEXT_BOX_HEIGHT),
+                    widgets::text_box(&mut self.text)
+                        .margin(margin)
+                        .id(Id::unique("open_dialog_path")),
                 )
                 .labelled_by(caption.id);
             if std::mem::take(&mut self.focus_field) {
@@ -317,7 +320,7 @@ impl OpenDialog {
                 self.error = None;
             }
             enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            self.combo_arrow(ui, text_w + COMBO_ARROW_WIDTH);
+            self.combo_arrow(ui, field.rect);
             let up = ui.add_sized(
                 vec2(UP_BUTTON_WIDTH, metrics::DIALOG_BUTTON_HEIGHT),
                 egui::Button::image(icons::image(ui.ctx(), Icon::ArrowUp)),
@@ -372,26 +375,20 @@ impl OpenDialog {
         });
     }
 
-    /// The drop-down arrow of the combo box, listing the recent folders.
-    fn combo_arrow(&mut self, ui: &mut Ui, popup_width: f32) {
-        let (rect, resp) = ui.allocate_exact_size(
-            vec2(COMBO_ARROW_WIDTH, metrics::TEXT_BOX_HEIGHT),
-            Sense::click(),
+    /// The drop-down arrow of the combo box, listing the recent folders. It is drawn inside
+    /// `field` (the text box), at its right edge, without a border of its own.
+    fn combo_arrow(&mut self, ui: &mut Ui, field: Rect) {
+        let popup_width = field.width();
+        let rect = Rect::from_min_max(
+            pos2(field.right() - COMBO_ARROW_WIDTH, field.top() + 1.0),
+            pos2(field.right() - 1.0, field.bottom() - 1.0),
         );
+        let resp = ui.interact(rect, Id::unique("open_dialog_combo_arrow"), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Recent folders"));
         let p = palette();
-        let fill = if resp.hovered() {
-            p.button_hover_bg
-        } else {
-            p.button_bg
-        };
-        ui.painter().rect_filled(rect, 0.0, fill);
-        ui.painter().rect_stroke(
-            rect,
-            0.0,
-            Stroke::new(1.0, p.control_border),
-            egui::StrokeKind::Inside,
-        );
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 0.0, p.button_hover_bg);
+        }
         let c = rect.center();
         ui.painter().add(egui::Shape::convex_polygon(
             vec![
@@ -404,6 +401,7 @@ impl OpenDialog {
         ));
         let mut pick = None;
         Popup::from_toggle_button_response(&resp)
+            .anchor(field)
             .close_behavior(PopupCloseBehavior::CloseOnClick)
             .width(popup_width)
             .show(|ui| {

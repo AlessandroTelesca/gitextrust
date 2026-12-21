@@ -9,9 +9,8 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 use egui::{
-    Color32, EventFilter, FontFamily, FontId, Frame, Id, Key, Margin, Modifiers, Pos2, Rect, Role,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2,
-    vec2,
+    Color32, EventFilter, FontFamily, FontId, Id, Key, Modifiers, Pos2, Rect, Role, ScrollArea,
+    Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use gitext_git::{GitRef, ObjectId};
 use gitext_ui::theme::{metrics, palette};
@@ -52,9 +51,9 @@ const HIDE_INACTIVE_SELECTION: bool = true;
 const SEARCH_MATCH_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xE1);
 /// `SearchBoxBorderDefaultColor` (`Color.LightGray`), `...HoveredColor` (`SystemColors.Highlight`),
 /// `...FocusedColor` (`SystemColors.HotTrack`).
-const SEARCH_BORDER: Color32 = Color32::from_rgb(0xD3, 0xD3, 0xD3);
-const SEARCH_BORDER_HOVER: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
-const SEARCH_BORDER_FOCUS: Color32 = Color32::from_rgb(0x00, 0x66, 0xCC);
+pub(crate) const SEARCH_BORDER: Color32 = Color32::from_rgb(0xD3, 0xD3, 0xD3);
+pub(crate) const SEARCH_BORDER_HOVER: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
+pub(crate) const SEARCH_BORDER_FOCUS: Color32 = Color32::from_rgb(0x00, 0x66, 0xCC);
 
 /// The three sections phase A has.
 #[derive(Clone, Copy, PartialEq)]
@@ -507,10 +506,10 @@ fn search_row(ui: &mut Ui, st: &mut TreeState, view: &RepoView, go: &mut Option<
 
     let edit_id = ui.scope_id().with("repo_tree_search");
     ui.painter().rect_filled(box_rect, 0.0, p.window_bg);
-    let edit = TextEdit::singleline(&mut st.search)
+    // `Padding="3,1"`, text centred; the padding must be the frame's inner margin because egui
+    // ignores `.margin(..)` once `.frame(..)` is set.
+    let edit = widgets::text_box_frameless(&mut st.search)
         .id(edit_id)
-        .frame(Frame::NONE)
-        .margin(Margin::symmetric(3, 0))
         .min_size(box_rect.size());
     // A child ui: `Ui::put` would move the cursor back up to the bottom of the box.
     let mut box_ui = ui.new_child(UiBuilder::new().max_rect(box_rect));

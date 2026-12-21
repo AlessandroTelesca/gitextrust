@@ -160,6 +160,44 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
     let same_date = rev.author_time == rev.commit_time;
     let children = view.children_of(&rev.id);
     let value_x = caption_width(ui);
+    // `CommitInfo.axaml:42-46`: the grid is `HorizontalAlignment="Left"`, so the message panel is
+    // only as wide as the wider of the header and the (wrapped) message.
+    let font = FontId::proportional(metrics::UI_FONT_SIZE);
+    let painter = ui.painter().clone();
+    let measure = |text: &str, wrap: f32| {
+        painter
+            .layout(text.to_owned(), font.clone(), Color32::BLACK, wrap)
+            .size()
+            .x
+    };
+    let mut value_w = measure(&person(&rev.author, &rev.author_email), f32::INFINITY)
+        .max(measure(&rev.id.to_hex(), f32::INFINITY))
+        .max(measure(
+            &fmt::relative_and_full(now, rev.author_time),
+            f32::INFINITY,
+        ));
+    if !same_author {
+        value_w = value_w.max(measure(
+            &person(&rev.committer, &rev.committer_email),
+            f32::INFINITY,
+        ));
+    }
+    if !same_date {
+        value_w = value_w.max(measure(
+            &fmt::relative_and_full(now, rev.commit_time),
+            f32::INFINITY,
+        ));
+    }
+    for ids in [&children, &rev.parents] {
+        // Abbreviated ids with a 4 px gap each (`header_row` item spacing).
+        let w: f32 = ids
+            .iter()
+            .map(|id| measure(&id.short(SHORT_ID_LEN), f32::INFINITY) + 4.0)
+            .sum();
+        value_w = value_w.max(w);
+    }
+    let header_w =
+        f32::from(HEADER_MARGIN.left) + value_x + value_w.ceil() + f32::from(HEADER_MARGIN.right);
 
     let area = egui::ScrollArea::vertical()
         .id_salt("commit_info_scroll")
@@ -210,7 +248,10 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
                 });
             }
         });
-        let inner_width = (ui.available_width() - 2.0 * f32::from(MESSAGE_PADDING)).max(0.0);
+        let pad = 2.0 * f32::from(MESSAGE_PADDING);
+        let max_inner = (ui.available_width() - pad).max(0.0);
+        let message_w = measure(&message, max_inner).ceil();
+        let inner_width = (header_w - pad).max(message_w).min(max_inner);
         Frame::NONE
             .fill(MESSAGE_BG)
             .inner_margin(Margin::same(MESSAGE_PADDING))
