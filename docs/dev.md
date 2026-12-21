@@ -29,6 +29,26 @@ Always use these, never call `cargo` directly.
 | `scripts/elf_needed.py BIN` | Lists `DT_NEEDED` and the highest `GLIBC_` version; fails if a non-glibc library is needed or the version exceeds 2.28. Run with `python3 -I`. |
 | `scripts/new-worktree.sh <name>` | New worktree and branch (see below). |
 | `scripts/remove-worktree.sh <name>` | Removes the worktree and deletes the branch, refusing if unmerged. |
+| `scripts/install-user.sh [BINARY]` | Installs or updates binary, launcher entry and icons for the current user (see below). |
+
+## Install on a desktop
+
+`scripts/install-user.sh [BINARY]` needs no root and can be run again to update. `BINARY` defaults
+to the output of `scripts/release.sh`. It writes:
+
+- `~/.local/bin/gitextrust`
+- `~/.local/share/applications/io.github.alessandrotelesca.gitextrust.desktop`, with `Exec`
+  rewritten to the absolute binary path
+- `~/.local/share/icons/hicolor/{48x48,128x128,256x256,scalable}/apps/io.github.alessandrotelesca.gitextrust.*`
+
+`scripts/install-user.sh --uninstall` removes those files; settings in `~/.config/gitextrust` stay.
+
+To install on another machine, copy the binary plus `scripts/install-user.sh` and `packaging/`
+(keeping that layout) into a temporary directory there and run
+`scripts/install-user.sh ./gitextrust`.
+
+The id `io.github.alessandrotelesca.gitextrust` is the desktop file's basename, its
+`StartupWMClass` and `Icon`, and `APP_ID` in `crates/gitext-app/src/lib.rs`; keep them equal.
 
 ### Memory cap (mandatory)
 

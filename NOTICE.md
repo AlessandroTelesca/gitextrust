@@ -10,6 +10,13 @@ The C# source being ported lives in `reference/` and keeps its original notices.
 
 ## Third-party assets
 
+### Application icon
+
+The launcher and window icon is the Git Extensions logo, copied unchanged from the Git Extensions
+repository (`setup/assets/Logo/`, via the Avalonia port), GPL-3.0, copyright the Git Extensions
+contributors. The files are in `packaging/linux/icons/hicolor/` under the application id:
+`git-extensions-logo-48px.png`, `-128px.png`, `-256px.png` and `git-extensions-logo.svg`.
+
 ### Icons
 
 The 16x16 icons in `crates/gitext-ui/assets/icons/` are copied unchanged from the Avalonia port

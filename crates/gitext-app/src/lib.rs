@@ -54,6 +54,15 @@ use repo::{LoadState, RepoView};
 /// Window title when no repository is open.
 pub const APP_TITLE: &str = "gitextrust";
 
+/// Wayland `app_id` / X11 `WM_CLASS`. It must equal the basename and `StartupWMClass` of
+/// `packaging/linux/<APP_ID>.desktop`, or the desktop does not group the window under its launcher.
+pub const APP_ID: &str = "io.github.alessandrotelesca.gitextrust";
+
+/// The window icon (used by X11; Wayland takes the icon from the desktop entry).
+const WINDOW_ICON: &[u8] = include_bytes!(
+    "../../../packaging/linux/icons/hicolor/256x256/apps/io.github.alessandrotelesca.gitextrust.png"
+);
+
 /// What to do on start-up and where to keep settings.
 #[derive(Clone, Debug, Default)]
 pub struct AppOptions {
@@ -412,9 +421,12 @@ pub fn run(options: AppOptions) -> eframe::Result {
     let (w, h) = metrics::BROWSE_WINDOW_SIZE;
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
-        .with_app_id(APP_TITLE)
+        .with_app_id(APP_ID)
         .with_inner_size([w, h])
         .with_min_inner_size([480.0, 320.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(WINDOW_ICON) {
+        viewport = viewport.with_icon(icon);
+    }
     if let Some(g) = options.config_dir.as_ref().and_then(WindowGeometry::load) {
         viewport = viewport.with_inner_size(g.size);
         if let Some(pos) = g.pos {

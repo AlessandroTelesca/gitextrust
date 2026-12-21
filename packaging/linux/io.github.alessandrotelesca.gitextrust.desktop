@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=GitExtRust
+GenericName=Git Client
+Comment=Browse Git repositories (Rust rewrite of Git Extensions)
+Exec=gitextrust %f
+Icon=io.github.alessandrotelesca.gitextrust
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;gitextensions;gitext;repository;
+StartupWMClass=io.github.alessandrotelesca.gitextrust
+MimeType=inode/directory;
