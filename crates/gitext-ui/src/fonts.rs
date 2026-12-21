@@ -4,8 +4,9 @@
 //! The Avalonia port ships the same files and uses them as its defaults when no font is configured
 //! (`Compat/AvaloniaFontSettings.cs:18-22`, `GitUI.Avalonia.csproj:217`).
 //!
-//! egui's built-in fonts stay behind them as fallbacks, so emoji and symbols that Selawik lacks
-//! still render.
+//! egui's built-in fonts stay behind them in every family as fallbacks, so emoji and symbols that
+//! Selawik and Cascadia Mono lack still render. The emoji fonts (`NotoEmoji-Regular`,
+//! `emoji-icon-font`) need egui's `monochrome_emoji_fonts` feature.
 
 use std::sync::Arc;
 
@@ -99,6 +100,22 @@ mod tests {
     }
 
     #[test]
+    fn every_family_falls_back_to_the_emoji_fonts() {
+        let fonts = definitions();
+        for family in [
+            FontFamily::Monospace,
+            FontFamily::Proportional,
+            bold_family(),
+        ] {
+            let names = &fonts.families[&family];
+            for emoji in ["NotoEmoji-Regular", "emoji-icon-font"] {
+                let at = names.iter().position(|n| n == emoji);
+                assert!(at.is_some_and(|i| i > 0), "{family:?}: {names:?}");
+            }
+        }
+    }
+
+    #[test]
     fn bundled_fonts_are_truetype() {
         for bytes in [SELAWIK_REGULAR, SELAWIK_BOLD, CASCADIA_MONO_REGULAR] {
             assert_eq!(&bytes[..4], &[0, 1, 0, 0], "not a TrueType file");
@@ -165,5 +182,21 @@ mod kittest_tests {
             })
         };
         assert!((w("iiiiii") - w("WWWWWW")).abs() < 0.01);
+        // Emoji as READMEs use them have a glyph in the code views too.
+        for emoji in [
+            '\u{1F4CD}',
+            '\u{1F3AE}',
+            '\u{1F3C6}',
+            '\u{1F4F1}',
+            '\u{1F3A8}',
+        ] {
+            for family in [FontFamily::Monospace, FontFamily::Proportional] {
+                let font = FontId::new(12.0, family.clone());
+                assert!(
+                    ctx.fonts_mut(|f| f.has_glyph(&font, emoji)),
+                    "{emoji:?} in {family:?}"
+                );
+            }
+        }
     }
 }

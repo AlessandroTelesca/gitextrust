@@ -123,6 +123,10 @@ Both fonts are licensed under the SIL Open Font License, Version 1.1
 The files are the ones the Avalonia port already bundles
 (`src/app/GitUI.Avalonia/Resources/Fonts/`).
 
+The binary also embeds the fallback fonts of egui's `epaint_default_fonts` crate, whose licence
+texts ship with that crate: Hack, Ubuntu Light, egui-icons, Noto Emoji (SIL OFL 1.1) and
+emoji-icon-font (MIT).
+
 ### Rust crate dependencies
 
 TODO (to be filled in by a later step): list of crates and their licenses.
