@@ -238,7 +238,9 @@ pub struct Palette {
     /// Text of commits that are not relatives of the selection (axaml:349) and their body (axaml:355).
     pub grid_text_non_relative: Color32,
     pub grid_body_text_non_relative: Color32,
-    /// Colour of the "text selection" highlight in commit/diff text (`Selection` in `invariant.css`).
+    /// Colour of the "text selection" highlight in commit/diff text (`Selection` in `invariant.css`,
+    /// `GitExtensionsSelectionBackgroundBrush`, axaml:329-330). Also the selected lines of the diff
+    /// and text views.
     pub text_selection_bg: Color32,
 
     // --- graph
@@ -255,20 +257,57 @@ pub struct Palette {
     pub ref_label_bg: Color32,
 
     // --- diff and file status
-    /// Added line background (`AnsiTerminalGreenBackNormal`, `invariant.css:82`).
+    /// Added line background (`GitExtensionsDiffAddedBrush`, axaml:520;
+    /// `AnsiTerminalGreenBackNormal`, `invariant.css:82`).
     pub diff_added_bg: Color32,
-    /// Added word/intra-line background (`AnsiTerminalGreenBackBold`).
+    /// The parts of an added line that are identical in its removed counterpart: GE dims them, so
+    /// the changed words keep [`Self::diff_added_bg`] (`GitExtensionsDiffAddedDimBrush`,
+    /// axaml:522; `Editor/Diff/DiffBackgroundRenderer.cs:56-62`).
+    pub diff_added_dim_bg: Color32,
+    /// Bold added background (`AnsiTerminalGreenBackBold`, `invariant.css:84`). Not used by GE's
+    /// default (patch) view, which dims the unchanged parts instead.
     pub diff_added_word_bg: Color32,
     /// Added text (`AnsiTerminalGreenForeNormal`).
     pub diff_added_fg: Color32,
-    /// Removed line background (`AnsiTerminalRedBackNormal`).
+    /// Removed line background (`GitExtensionsDiffRemovedBrush`, axaml:519;
+    /// `AnsiTerminalRedBackNormal`, `invariant.css:75`).
     pub diff_removed_bg: Color32,
-    /// Removed word background (`AnsiTerminalRedBackBold`).
+    /// Unchanged parts of a changed removed line (`GitExtensionsDiffRemovedDimBrush`, axaml:521).
+    pub diff_removed_dim_bg: Color32,
+    /// Bold removed background (`AnsiTerminalRedBackBold`, `invariant.css:78`), see
+    /// [`Self::diff_added_word_bg`].
     pub diff_removed_word_bg: Color32,
     /// Removed text (`AnsiTerminalRedForeNormal`).
     pub diff_removed_fg: Color32,
-    /// Hunk/section header background (`DiffSection`, `invariant.css:64`).
+    /// Hunk/section header background in the line-number gutter (`GitExtensionsDiffSectionBrush`,
+    /// axaml:518; `DiffSection`, `invariant.css:64`).
     pub diff_section_bg: Color32,
+    /// Text of the `@@ .. @@` part of a hunk header: git's `color.diff.frag` cyan, which GE shows
+    /// with its default `UseGitColoring` (`AnsiTerminalCyanForeNormal`, `invariant.css:101`).
+    pub diff_hunk_header_fg: Color32,
+    /// Background of a hunk header in the text area: the plain editor background, since GE's git
+    /// colouring only sets the header's text colour (`Editor/Diff/AnsiEscapeUtilities.cs:570`;
+    /// `GitExtensionsDiffEditorBackgroundBrush`, axaml:513).
+    pub diff_hunk_header_bg: Color32,
+    /// Line-number gutter of the diff view (`GitExtensionsDiffLineNumberBackgroundBrush`,
+    /// axaml:515).
+    pub gutter_bg: Color32,
+    /// Line numbers (`GitExtensionsDiffLineNumberBrush`, axaml:516).
+    pub line_number_fg: Color32,
+    /// Line number of the current and of selected lines
+    /// (`GitExtensionsDiffLineNumberSelectedBrush`, axaml:517).
+    pub line_number_selected_fg: Color32,
+
+    // --- blame
+    /// Author/date text of the annotation margin (`GitExtensionsBlameAuthorBrush`, axaml:532).
+    pub blame_author_fg: Color32,
+    /// All lines of the commit under the pointer (`GitExtensionsBlameHighlightBrush`, axaml:531;
+    /// `UserControls/BlameControl.axaml.cs:437-490`).
+    pub blame_highlight_bg: Color32,
+    /// Every other commit block of the annotation margin. GE has no alternation; this is the
+    /// classic "Control" grey (axaml:437).
+    pub blame_alt_bg: Color32,
+
     /// File status colours (axaml:173-176).
     pub status_added: Color32,
     pub status_modified: Color32,
@@ -294,6 +333,18 @@ pub const LANE_COLORS: [Color32; 7] = [
 pub fn lane_color(slot: usize) -> Color32 {
     LANE_COLORS[slot % LANE_COLORS.len()]
 }
+
+/// Age markers of blame lines, oldest first (`GitExtensionsBlameAge0Brush`..`6`, axaml:533-539;
+/// `UserControls/BlameControl.axaml.cs:734-747`).
+pub const BLAME_AGE_COLORS: [Color32; 7] = [
+    rgb(0xF7FCF5),
+    rgb(0xC7E9C0),
+    rgb(0xA1D99B),
+    rgb(0x74C476),
+    rgb(0x41AB5D),
+    rgb(0x238B45),
+    rgb(0x00441B),
+];
 
 /// What a ref label stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -399,12 +450,22 @@ pub const LIGHT: Palette = Palette {
     ref_label_bg: rgb(0xFFFFFF),
 
     diff_added_bg: rgb(0xC8FFC8),
+    diff_added_dim_bg: rgb(0xF1FFF1),
     diff_added_word_bg: rgb(0x87FF87),
     diff_added_fg: rgb(0x189100),
     diff_removed_bg: rgb(0xFFC8C8),
+    diff_removed_dim_bg: rgb(0xFFF1F1),
     diff_removed_word_bg: rgb(0xFFA5A5),
     diff_removed_fg: rgb(0xD3000B),
     diff_section_bg: rgb(0xE6E6E6),
+    diff_hunk_header_fg: rgb(0x00A89A),
+    diff_hunk_header_bg: rgb(0xFFFFFF),
+    gutter_bg: rgb(0xEBEBEB),
+    line_number_fg: rgb(0x666666),
+    line_number_selected_fg: rgb(0x000000),
+    blame_author_fg: rgb(0x666666),
+    blame_highlight_bg: rgb(0xE3E3E3),
+    blame_alt_bg: rgb(0xF0F0F0),
     status_added: rgb(0x00A800),
     status_modified: rgb(0xA8A800),
     status_removed: rgb(0xFF0000),
