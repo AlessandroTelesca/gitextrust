@@ -13,27 +13,36 @@
 # Usage (on nobara):   hs-shots.sh run            full capture sequence, then tear down
 #                      hs-shots.sh up             start sway only (state in $SCRATCH/hs.env)
 #                      hs-shots.sh app [PATH]     start gitextrust (kills a previous one)
-#                      hs-shots.sh shot NAME      window-only grab -> $SHOTS/NAME.png
+#                      hs-shots.sh shot NAME [WINDOW]   window-only grab -> $SHOTS/NAME.png
 #                      hs-shots.sh full NAME      whole-output grab
 #                      hs-shots.sh key ...        wtype args (Shift_L warm-up added)
 #                      hs-shots.sh rep KEY N      press KEY N times, 250 ms apart
-#                      hs-shots.sh click X Y      click, window-relative
+#                      hs-shots.sh click X Y [WINDOW]   focus the window, click, window-relative
+#                      hs-shots.sh info           list the windows: index, size, title
 #                      hs-shots.sh down           tear everything down
-# Env: GX_BIN (default ~/.local/bin/gitextrust), GX_REPO, SCRATCH (~/.cache/gitextrust-hs),
+# WINDOW: an index from `info` (0, the default, is the main window; then in the order they opened)
+# or a part of the title, e.g. "File History" or "Blame". All windows share the app_id.
+# Env: GX_HS_NAME (instance name, default gx-hs: runs with different names do not collide),
+#      GX_BIN (default ~/.local/bin/gitextrust), GX_REPO, SCRATCH (~/.cache/gitextrust-$GX_HS_NAME),
 #      SHOTS (default $SCRATCH/shots), VPTR_SRC (dir with hs-vptr.c + hs-vptr-protocol.xml),
 #      GX_CLICK_START / GX_CLICK_HELP / GX_CLICK_ABOUT: "x y" window-relative click points.
 set -u
-SCRATCH="${SCRATCH:-$HOME/.cache/gitextrust-hs}"
+GX_HS_NAME="${GX_HS_NAME:-gx-hs}"
+# It names directories that get removed: no slashes, no dots.
+[[ "$GX_HS_NAME" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "[hs-shots] ERROR: bad GX_HS_NAME: $GX_HS_NAME" >&2; exit 2; }
+SCRATCH="${SCRATCH:-$HOME/.cache/gitextrust-$GX_HS_NAME}"
 SHOTS="${SHOTS:-$SCRATCH/shots}"
 GX_BIN="${GX_BIN:-$HOME/.local/bin/gitextrust}"
 GX_REPO="${GX_REPO:-$HOME/GIT/stGeoARgen}"
 VPTR_SRC="${VPTR_SRC:-$HOME/GIT/simple-screensharing/client/scripts}"
-RT="/run/user/$(id -u)/gx-hs"
+RT="/run/user/$(id -u)/$GX_HS_NAME"
 ENVF="$SCRATCH/hs.env"
 PIDS="$SCRATCH/hs.pids"
 log() { echo "[hs-shots] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 mkdir -p "$SCRATCH" "$SHOTS"
+# Without a terminal on stdin, rm never asks.
+remove_dirs() { local d; for d in "$@"; do [ -d "$d" ] && rm -r -- "$d" </dev/null; done; return 0; }
 
 rig_env() {   # point every tool at the PRIVATE desktop
   export XDG_RUNTIME_DIR="$RT" SWAYSOCK="$RT/sway.sock" WINIT_UNIX_BACKEND=wayland
@@ -51,7 +60,7 @@ kill_group() {   # kill_group NAME: only the process group we started (pgid == s
 }
 down() {
   [[ -f "$PIDS" ]] && for n in app vptr sway; do kill_group $n; done
-  : >"$PIDS" 2>/dev/null; rm -rf "$RT"; return 0
+  : >"$PIDS" 2>/dev/null; remove_dirs "$RT"; return 0
 }
 wait_for() { local s="$1"; shift; for ((i=0;i<s*5;i++)); do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
 
@@ -86,9 +95,20 @@ CONF
   log "sway up: $(swaymsg -t get_outputs | jq -r '.[0] | "\(.name) \(.current_mode.width)x\(.current_mode.height)"')"
 }
 
-win_json() { swaymsg -t get_tree | jq -c --argjson p "$1" '[.. | objects | select((.type?=="con" or .type?=="floating_con") and .pid?==$p)] | first // empty'; }
-win_rect() { local j; j="$(win_json "$(pid_of app)")"; [[ -n "$j" ]] || return 1
+# The app's windows, in the order they were opened (sway numbers containers upwards).
+wins_json() { swaymsg -t get_tree | jq -c --argjson p "$1" '[.. | objects | select((.type?=="con" or .type?=="floating_con") and .pid?==$p)] | sort_by(.id)'; }
+# win_json PID [WINDOW]: one of them, by index or by a part of its title (default: the first).
+win_json() {
+  wins_json "$1" | jq -c --arg w "${2:-0}" 'if ($w | test("^[0-9]+$")) then .[$w | tonumber] // empty
+    else first(.[] | select((.name // "") | contains($w))) // empty end'
+}
+win_rect() { local j; j="$(win_json "$(pid_of app)" "${1:-}")"; [[ -n "$j" ]] || return 1
   jq -r '"\(.rect.x + .window_rect.x) \(.rect.y + .window_rect.y) \(.window_rect.width) \(.window_rect.height)"' <<<"$j"; }
+# Raise and focus a window, so that nothing covers it and keys reach it.
+focus() {
+  local j; j="$(win_json "$(pid_of app)" "$1")"; [[ -n "$j" ]] || die "no window '$1'"
+  swaymsg "[con_id=$(jq -r .id <<<"$j")] focus" >/dev/null; sleep 0.3
+}
 
 app() {   # app [PATH]: start gitextrust (cwd = $SCRATCH so no repo is auto-detected)
   rig_env; kill_group app; sed -i '/^app /d' "$PIDS"
@@ -100,23 +120,27 @@ app() {   # app [PATH]: start gitextrust (cwd = $SCRATCH so no repo is auto-dete
   log "window up after $(echo "$(date +%s.%N) - $t0" | bc) s: $(win_rect)"
   sleep 2
 }
-grab() { rig_env; local r; r="$(win_rect)" || die "no window"; read -r x y w h <<<"$r"; grim -g "$x,$y ${w}x${h}" "$SHOTS/$1.png"; log "shot $1 (${w}x${h})"; }
+grab() {   # grab NAME [WINDOW]
+  rig_env; [[ -z "${2:-}" ]] || focus "$2"
+  local r x y w h; r="$(win_rect "${2:-}")" || die "no window '${2:-0}'"; read -r x y w h <<<"$r"
+  grim -g "$x,$y ${w}x${h}" "$SHOTS/$1.png"; log "shot $1 (${w}x${h})"; }
 fullgrab() { rig_env; grim -o HEADLESS-1 "$SHOTS/$1.png"; log "full $1"; }
 key() { rig_env; wtype -k Shift_L -s 300 "$@"; sleep 1.2; }
 rep() {   # rep KEY N: N presses of KEY, 250 ms apart (egui coalesces keys sent in one frame)
   rig_env; local a=(-k Shift_L -s 300) i; for ((i=0;i<$2;i++)); do a+=(-k "$1" -s 250); done
   wtype "${a[@]}"; sleep 1.2; }
-click() {   # click X Y (window-relative)
-  rig_env; local x y w h; read -r x y w h <<<"$(win_rect)"
+click() {   # click X Y [WINDOW] (window-relative)
+  rig_env; [[ -z "${3:-}" ]] || focus "$3"
+  local r x y w h; r="$(win_rect "${3:-}")" || die "no window '${3:-0}'"; read -r x y w h <<<"$r"
   swaymsg "seat - cursor set $((x+$1)) $((y+$2))" >/dev/null; sleep 0.3
   swaymsg "seat - cursor press button1" >/dev/null; sleep 0.1
   swaymsg "seat - cursor release button1" >/dev/null; sleep 1.2
 }
-tree_info() { rig_env; win_json "$(pid_of app)" | jq -r '"app_id=\(.app_id) name=\(.name) window_rect=\(.window_rect.width)x\(.window_rect.height) floating=\(.type)"'; }
+tree_info() { rig_env; wins_json "$(pid_of app)" | jq -r 'to_entries[] | "\(.key): app_id=\(.value.app_id) name=\(.value.name) window_rect=\(.value.window_rect.width)x\(.value.window_rect.height) floating=\(.value.type)"'; }
 
 run() {
   trap down EXIT INT TERM
-  rm -rf "$SCRATCH/config" "$SCRATCH/data" "$SCRATCH/cache"   # fresh app state: empty recent list
+  remove_dirs "$SCRATCH/config" "$SCRATCH/data" "$SCRATCH/cache"   # fresh app state: empty recent list
   up; rig_env
   app;                         grab 01-start-page; tree_info >"$SHOTS/window-info.txt"
   app "$GX_REPO"
@@ -137,11 +161,11 @@ case "${1:-run}" in
   run) run ;;
   up) up ;;
   app) shift; app "$@" ;;
-  shot) grab "$2" ;;
+  shot) grab "$2" "${3:-}" ;;
   full) fullgrab "$2" ;;
   key) shift; key "$@" ;;
   rep) rep "$2" "$3" ;;
-  click) click "$2" "$3" ;;
+  click) click "$2" "$3" "${4:-}" ;;
   info) tree_info ;;
   down) down ;;
   *) die "unknown command $1" ;;
