@@ -38,6 +38,8 @@ const OPEN_DIALOG_WIDTH: f32 = 615.0;
 const UP_BUTTON_WIDTH: f32 = 26.0;
 const BROWSE_BUTTON_WIDTH: f32 = 135.0;
 const COMBO_ARROW_WIDTH: f32 = 18.0;
+/// Height of a drop-down item (`ComboBoxItem`, `GitExtensionsVisualParity.axaml:952-961`).
+const COMBO_ITEM_HEIGHT: f32 = 15.0;
 
 /// Project home page, shown in the About dialog.
 pub const REPOSITORY_URL: &str = "https://github.com/AlessandroTelesca/gitextrust";
@@ -400,13 +402,23 @@ impl OpenDialog {
             Stroke::NONE,
         ));
         let mut pick = None;
+        // The drop-down of GE's combo box (`GitExtensionsVisualParity.axaml:133-152`): as wide as
+        // the control, white, a 1 px window-text border and no padding. `Popup::width` alone does
+        // not do that: the popup shrinks to its contents, so they have to claim the width.
         Popup::from_toggle_button_response(&resp)
             .anchor(field)
             .close_behavior(PopupCloseBehavior::CloseOnClick)
             .width(popup_width)
+            .frame(
+                Frame::NONE
+                    .fill(p.window_bg)
+                    .stroke(Stroke::new(1.0, p.text)),
+            )
             .show(|ui| {
+                ui.set_width(popup_width - 2.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for path in &self.recent {
-                    if ui.selectable_label(path == &self.text, path).clicked() {
+                    if combo_item(ui, path, path == &self.text).clicked() {
                         pick = Some(path.clone());
                     }
                 }
@@ -462,6 +474,36 @@ fn slash(p: &Path) -> String {
         s.push('/');
     }
     s
+}
+
+/// One row of the combo box drop-down. Hovered and selected rows are filled across the whole
+/// width in the system highlight colours (`GitExtensionsVisualParity.axaml:966-976`); the text is
+/// inset like the text of the field, and clipped when it is too long.
+fn combo_item(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), COMBO_ITEM_HEIGHT),
+        Sense::click(),
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, text)
+    });
+    let p = palette();
+    let color = if selected || resp.hovered() {
+        ui.painter().rect_filled(rect, 0.0, p.accent);
+        p.text_on_selection
+    } else {
+        p.text
+    };
+    // The popup's 1 px border is part of the field's left text inset.
+    let inset = f32::from(widgets::TEXT_BOX_MARGIN.left) - 1.0;
+    ui.painter().with_clip_rect(rect).text(
+        pos2(rect.left() + inset, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(metrics::UI_FONT_SIZE),
+        color,
+    );
+    resp
 }
 
 fn folder_row(ui: &mut Ui, name: &str, icon: Icon, bold: bool) -> egui::Response {

@@ -51,9 +51,9 @@ const HIDE_INACTIVE_SELECTION: bool = true;
 const SEARCH_MATCH_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xE1);
 /// `SearchBoxBorderDefaultColor` (`Color.LightGray`), `...HoveredColor` (`SystemColors.Highlight`),
 /// `...FocusedColor` (`SystemColors.HotTrack`).
-pub(crate) const SEARCH_BORDER: Color32 = Color32::from_rgb(0xD3, 0xD3, 0xD3);
-pub(crate) const SEARCH_BORDER_HOVER: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
-pub(crate) const SEARCH_BORDER_FOCUS: Color32 = Color32::from_rgb(0x00, 0x66, 0xCC);
+const SEARCH_BORDER: Color32 = Color32::from_rgb(0xD3, 0xD3, 0xD3);
+const SEARCH_BORDER_HOVER: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
+const SEARCH_BORDER_FOCUS: Color32 = Color32::from_rgb(0x00, 0x66, 0xCC);
 
 /// The three sections phase A has.
 #[derive(Clone, Copy, PartialEq)]

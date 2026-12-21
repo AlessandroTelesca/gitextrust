@@ -9,14 +9,13 @@ use egui::containers::menu::{
     MenuButton, MenuConfig, MenuState, SubMenu, SubMenuButton, menu_style,
 };
 use egui::{
-    Align, Align2, Color32, FontFamily, FontId, Id, Layout, Margin, Panel, PanelState, Rect,
+    Align, Align2, Color32, FontFamily, FontId, Frame, Id, Layout, Margin, Panel, PanelState, Rect,
     Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui, UiBuilder, Vec2,
     WidgetInfo, pos2, vec2,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
-use crate::left_panel::{SEARCH_BORDER, SEARCH_BORDER_FOCUS, SEARCH_BORDER_HOVER};
 use crate::repo::{LoadState, RepoView};
 use crate::{Action, GitExtApp, commit_info, grid, left_panel};
 
@@ -104,6 +103,16 @@ const DASH_LOGO_HEIGHT: f32 = 68.0;
 /// `pnlHeader Height="73"` and the search box column (`ColumnDefinitions="445"`).
 const DASH_LIST_HEADER_HEIGHT: f32 = 73.0;
 const DASH_SEARCH_WIDTH: f32 = 445.0;
+/// The native search input of the Dashboard (`GitExtensionsNativeSearchInputTheme`,
+/// `GitExtensionsVisualParity.axaml:167-230`): a light rim, a white inner rim and an underline
+/// that grows from 1 px to 2 px with the focus; square corners, no hover state, text inset 2 px.
+const DASH_SEARCH_RIM: Color32 = rgb(0xECECEC);
+const DASH_SEARCH_INNER_RIM: Color32 = rgb(0xFFFFFF);
+const DASH_SEARCH_UNDERLINE: Color32 = rgb(0x838383);
+const DASH_SEARCH_UNDERLINE_FOCUS: Color32 = rgb(0x0067C0);
+const DASH_SEARCH_INSET: i8 = 2;
+/// Left inset of the icon in a recent repository row.
+const RECENT_ICON_INSET: f32 = 8.0;
 /// Height of the Contribute block: 20 top padding, caption, four links of 22 + 8, 30 bottom padding.
 const DASH_CONTRIBUTE_HEIGHT: f32 = 20.0 + 24.0 + 4.0 * 30.0 + 30.0;
 const DASH_REPO_URL: &str = "https://github.com/AlessandroTelesca/gitextrust";
@@ -1147,7 +1156,7 @@ fn recent_row(ui: &mut Ui, text: &str) -> Response {
         painter.image(
             icons::texture(ui.ctx(), Icon::RecentRepos).id(),
             Rect::from_min_size(
-                pos2(rect.left() + 8.0, rect.center().y - 8.0),
+                pos2(rect.left() + RECENT_ICON_INSET, rect.center().y - 8.0),
                 Vec2::splat(metrics::ICON_SIZE),
             ),
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
@@ -1260,6 +1269,7 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     ui.painter().rect_filled(search_rect, 0.0, p.window_bg);
     let search_id = Id::unique("dashboard_search");
     let mut edit = widgets::text_box_frameless(&mut app.dashboard_search)
+        .frame(Frame::NONE.inner_margin(Margin::same(DASH_SEARCH_INSET)))
         .id(search_id)
         .min_size(search_rect.size());
     // A native cue banner, hidden while the box has focus (`UserRepositoriesList.axaml.cs:165-167`).
@@ -1269,18 +1279,25 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     }
     let mut search_ui = ui.new_child(UiBuilder::new().max_rect(search_rect));
     let resp = search_ui.add(edit).accessible_name("Search repositories");
-    let border = if resp.has_focus() {
-        SEARCH_BORDER_FOCUS
-    } else if resp.hovered() {
-        SEARCH_BORDER_HOVER
+    for (rect, rim) in [
+        (search_rect, DASH_SEARCH_RIM),
+        (search_rect.shrink(1.0), DASH_SEARCH_INNER_RIM),
+    ] {
+        ui.painter()
+            .rect_stroke(rect, 0.0, Stroke::new(1.0, rim), StrokeKind::Inside);
+    }
+    let (underline, height) = if resp.has_focus() {
+        (DASH_SEARCH_UNDERLINE_FOCUS, 2.0)
     } else {
-        SEARCH_BORDER
+        (DASH_SEARCH_UNDERLINE, 1.0)
     };
-    ui.painter().rect_stroke(
-        search_rect,
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            pos2(search_rect.left(), search_rect.bottom() - height),
+            search_rect.max,
+        ),
         0.0,
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
+        underline,
     );
 
     let needle = app.dashboard_search.trim().to_lowercase();
@@ -1300,10 +1317,19 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
             ))
             .layout(Layout::top_down(Align::Min)),
         |ui| {
-            if app.recent.paths().is_empty() {
-                ui.label(RichText::new("No recent repositories").color(palette().text_muted));
+            let empty = if app.recent.paths().is_empty() {
+                Some("No recent repositories")
             } else if shown.is_empty() {
-                ui.label(RichText::new("No matching repositories").color(palette().text_muted));
+                Some("No matching repositories")
+            } else {
+                None
+            };
+            // GE has no such label; it lines up with the icons of the list entries.
+            if let Some(empty) = empty {
+                ui.horizontal(|ui| {
+                    ui.add_space(RECENT_ICON_INSET);
+                    ui.label(RichText::new(empty).color(palette().text_muted));
+                });
             }
             widgets::scroll_area(
                 ui,
