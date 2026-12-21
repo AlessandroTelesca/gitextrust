@@ -240,8 +240,10 @@ fn menu_row(
     } else {
         Sense::hover()
     };
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(width.max(MENU_MIN_WIDTH), MENU_ROW_HEIGHT), sense);
+    // Allocate the content's width, which is what sizes the dropdown, but paint across the
+    // justified response rect: highlight, shortcut and arrow belong to the dropdown's right edge.
+    let response = ui.allocate_response(vec2(width.max(MENU_MIN_WIDTH), MENU_ROW_HEIGHT), sense);
+    let rect = response.rect;
     response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, text));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();

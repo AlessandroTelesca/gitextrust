@@ -634,6 +634,106 @@ fn start_menu_is_sized_to_its_items() {
     let _ = std::fs::remove_dir_all(cfg);
 }
 
+/// Rows narrower than their dropdown still put the hover highlight, the shortcut and the submenu
+/// arrow at the dropdown's right edge.
+#[test]
+fn menu_rows_paint_to_the_dropdown_edge() {
+    let (mut h, dir) = open_fixture("menu-edge");
+    h.get_by_label("Repository").click();
+    h.run();
+    h.run();
+    // Rows are justified, so a row is as wide as the inside of its dropdown.
+    let refresh = h.get_by_role_and_label(Role::MenuItem, "Refresh").rect();
+    let maintenance = h
+        .get_by_role_and_label(Role::MenuItem, "Git maintenance")
+        .rect();
+    // "File Explorer  Ctrl+Shift+O" makes the dropdown wider than the 180 px minimum.
+    assert!(refresh.width() > 182.0, "popup is {} px", refresh.width());
+    h.get_by_role_and_label(Role::MenuItem, "Refresh").hover();
+    h.run();
+    h.run();
+    assert_eq!(highlight_right(&h, refresh), refresh.right() - 1.0);
+
+    let shortcut = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) if t.galley.text() == "F5" => Some(t.pos.x + t.galley.size().x),
+            _ => None,
+        })
+        .expect("the F5 shortcut is painted");
+    let gap = refresh.right() - shortcut;
+    assert!((gap - 10.0).abs() < 1.0, "shortcut ends {gap} px short");
+
+    let arrow = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Path(path)
+                if path
+                    .points
+                    .iter()
+                    .all(|p| maintenance.y_range().contains(p.y)) =>
+            {
+                Some(clipped.shape.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .expect("the submenu arrow is painted");
+    let gap = maintenance.right() - arrow.center().x;
+    assert!((gap - 13.0).abs() < 2.0, "arrow centre is {gap} px short");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Same in a submenu sized by a long recent path: a short row's highlight spans it.
+#[test]
+fn submenu_highlight_spans_a_wide_dropdown() {
+    let cfg = temp_dir("menu-edge-cfg");
+    std::fs::write(
+        cfg.join("recent.txt"),
+        "/tmp/a-rather-long-directory-name/another-long-one/Alpha-Repo\n",
+    )
+    .unwrap();
+    let mut h = harness(GitExtApp::with_options(options(Some(&cfg), None)));
+    h.run();
+    h.get_by_label("Start").click();
+    h.run();
+    h.run();
+    h.get_by_role_and_label(Role::MenuItem, "Recent repositories")
+        .hover();
+    h.run();
+    h.run();
+    h.get_by_role_and_label(Role::MenuItem, "Clear list")
+        .hover();
+    h.run();
+    h.run();
+    let clear = h.get_by_role_and_label(Role::MenuItem, "Clear list").rect();
+    assert!(clear.width() > 250.0, "popup is {} px", clear.width());
+    assert_eq!(highlight_right(&h, clear), clear.right() - 1.0);
+    let _ = std::fs::remove_dir_all(cfg);
+}
+
+/// Right edge of the selection fill painted in the menu row `row`.
+fn highlight_right(h: &Harness<'_, GitExtApp>, row: egui::Rect) -> f32 {
+    let fill = gitext_ui::theme::palette().menu_selected_bg;
+    h.output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(r)
+                if r.fill == fill
+                    && r.rect.y_range() == row.y_range()
+                    && r.rect.left() == row.left() + 2.0 =>
+            {
+                Some(r.rect.right())
+            }
+            _ => None,
+        })
+        .expect("the row is highlighted")
+}
+
 /// The Dashboard search box filters the recent list by case-insensitive substring.
 #[test]
 fn dashboard_search_filters_the_recent_list() {
