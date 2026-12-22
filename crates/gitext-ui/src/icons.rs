@@ -58,6 +58,8 @@ icons! {
     CommitMixed => "commit_mixed", "Commit button, staged and unstaged changes";
     CommitUntracked => "commit_untracked", "Commit button, only untracked files";
     CommitUnknown => "commit_unknown", "Commit button, status unknown";
+    CommitDirtySubmodules => "commit_dirty_submodules", "Commit button, only dirty submodules";
+    ResetWorkingDirChanges => "reset_changes", "Reset changes of the work tree or index";
     Pull => "pull", "Pull";
     PullMerge => "pull_merge", "Pull (merge)";
     PullRebase => "pull_rebase", "Pull (rebase)";
@@ -92,6 +94,8 @@ icons! {
     FileExplorer => "file_explorer", "Browse in file explorer";
     Worktree => "worktree", "Worktrees";
     Submodules => "submodules", "Submodules";
+    SubmoduleDirty => "submodule_dirty", "Submodule with changes of its own";
+    SubmoduleRevisionDown => "submodule_revision_down", "Submodule at another commit";
     Warning => "warning", "Warning";
     Information => "information", "Information";
     ArrowUp => "arrow_up", "Arrow up (commits ahead)";

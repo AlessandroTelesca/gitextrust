@@ -3,6 +3,7 @@
 //! Port of `GitCommands/Git/GitTreeParser.cs` and the `ls-tree` / `show <commit>:<path>` calls of
 //! `GitModule`. A directory is listed on its own (no `-r`), so a file tree can load lazily.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -122,6 +123,77 @@ pub fn list_tree(
     Ok(parse_tree(&runner.run_cached(cache, args)?.stdout))
 }
 
+/// The entries of the directory `dir` as the index has them (GE's `GitModule.GetTree` of the
+/// artificial commits: `ls-files --stage`); an empty `dir` is the root. A directory has no id
+/// (all zeroes) and nothing has a size. Not cached: the index changes.
+pub fn list_index(runner: &GitRunner, dir: &Path) -> Result<Vec<TreeEntry>> {
+    let mut args: Vec<OsString> = [
+        "--literal-pathspecs",
+        "ls-files",
+        "-z",
+        "--full-name",
+        "--stage",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    if !dir.as_os_str().is_empty() {
+        args.push("--".into());
+        args.push(dir.into());
+    }
+    Ok(parse_index(&runner.run_ok(args)?.stdout, dir))
+}
+
+/// Parses `<mode> <id> <stage>\t<path>` records sorted by path into the entries of `dir`.
+fn parse_index(output: &[u8], dir: &Path) -> Vec<TreeEntry> {
+    let mut entries: Vec<TreeEntry> = Vec::new();
+    let mut folders = HashSet::new();
+    for record in output.split(|&b| b == 0) {
+        let Some(tab) = record.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let mut fields = record[..tab].split(|&b| b == b' ');
+        let mode = fields.next().and_then(parse_mode);
+        let id = fields.next().and_then(ObjectId::from_hex);
+        let (Some(mode), Some(id)) = (mode, id) else {
+            continue;
+        };
+        let full = path::from_bytes(&record[tab + 1..]);
+        let Ok(rest) = full.strip_prefix(dir) else {
+            continue;
+        };
+        let mut parts = rest.components();
+        let Some(name) = parts.next() else { continue };
+        let name = PathBuf::from(name.as_os_str());
+        if parts.next().is_some() {
+            if folders.insert(name.clone()) {
+                entries.push(TreeEntry {
+                    mode: 0o040000,
+                    kind: EntryKind::Tree,
+                    id: ObjectId::from_bytes([0; 20]),
+                    size: None,
+                    name,
+                });
+            }
+        // A conflicted file has one record per stage, next to each other.
+        } else if entries.last().is_none_or(|e| e.name != name) {
+            let kind = match mode {
+                MODE_SUBMODULE => EntryKind::Commit,
+                0o120000 => EntryKind::Symlink,
+                _ => EntryKind::Blob,
+            };
+            entries.push(TreeEntry {
+                mode,
+                kind,
+                id,
+                size: None,
+                name,
+            });
+        }
+    }
+    entries
+}
+
 /// The contents of `file` in `commit`, byte for byte. Not cached (files can be large). Fails if
 /// there is no file at that path (also for directories and submodules).
 pub fn read_file(runner: &GitRunner, commit: &ObjectId, file: &Path) -> Result<Vec<u8>> {
@@ -145,6 +217,40 @@ pub fn is_binary(data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_records_become_the_entries_of_one_directory() {
+        let id = |c: char| c.to_string().repeat(40);
+        let out = format!(
+            "100644 {a} 0\ta.txt\0100755 {b} 1\tboth\0100755 {b} 2\tboth\0\
+             120000 {a} 0\tdir/link\0100644 {a} 0\tdir/sub/x\0160000 {b} 0\tsubm\0",
+            a = id('a'),
+            b = id('b'),
+        );
+        let names = |dir: &str| {
+            parse_index(out.as_bytes(), Path::new(dir))
+                .into_iter()
+                .map(|e| (e.name.display().to_string(), e.kind))
+                .collect::<Vec<_>>()
+        };
+        let entry = |name: &str, kind| (name.to_owned(), kind);
+        assert_eq!(
+            names(""),
+            [
+                entry("a.txt", EntryKind::Blob),
+                entry("both", EntryKind::Blob),
+                entry("dir", EntryKind::Tree),
+                entry("subm", EntryKind::Commit),
+            ]
+        );
+        assert_eq!(
+            names("dir"),
+            [
+                entry("link", EntryKind::Symlink),
+                entry("sub", EntryKind::Tree)
+            ]
+        );
+    }
 
     /// Ports `GitTreeParserTests.Parse_should_return_the_list`.
     #[test]

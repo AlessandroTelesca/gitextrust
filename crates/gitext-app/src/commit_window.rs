@@ -168,7 +168,7 @@ enum Write {
 }
 
 /// How a [`Write`] ended.
-enum Written {
+pub(crate) enum Written {
     Done,
     Committed,
     /// Nothing was staged: `marked` of `paths` still hold conflict markers.
@@ -244,7 +244,7 @@ pub(crate) struct CommitWindow {
     /// Repaints this window.
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Tells the main window that there is a new commit.
-    committed: Arc<dyn Fn() + Send + Sync>,
+    committed: Arc<dyn Fn(bool) + Send + Sync>,
     events: (Sender<Event>, Receiver<Event>),
 
     pub(crate) busy: Option<Busy>,
@@ -488,7 +488,7 @@ fn perform(runner: &GitRunner, write: Write) -> Written {
 
 /// GE's "Reset file changes": from the unstaged list back to the index, from the staged one back
 /// to HEAD. New files are only deleted if `delete_new` is set.
-fn reset_files(
+pub(crate) fn reset_files(
     runner: &GitRunner,
     side: Side,
     entries: &[StatusEntry],
@@ -560,7 +560,7 @@ impl CommitWindow {
         runner: GitRunner,
         work_tree: &Path,
         wake: Arc<dyn Fn() + Send + Sync>,
-        committed: Arc<dyn Fn() + Send + Sync>,
+        committed: Arc<dyn Fn(bool) + Send + Sync>,
     ) -> Self {
         let mut window = Self {
             runner,
@@ -637,13 +637,12 @@ impl CommitWindow {
             Write::Commit(_) => Busy::Committing,
             _ => Busy::Writing,
         });
-        // The main window hears of a commit even if this one is gone by then.
+        // The main window hears of a commit, or of another change, even if this one is gone by
+        // then.
         let committed = Arc::clone(&self.committed);
         self.spawn(move |runner| {
             let written = perform(runner, write);
-            if matches!(written, Written::Committed) {
-                committed();
-            }
+            committed(matches!(written, Written::Committed));
             Event::Written(written, read_repository(runner))
         });
         true

@@ -10,13 +10,15 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 use gitext_git::{
-    CommandCache, EntryKind, GitRunner, ObjectId, TreeEntry, is_binary, list_tree, read_blob,
+    CommandCache, EntryKind, GitRunner, ObjectId, TreeEntry, is_binary, list_index, list_tree,
+    read_blob,
 };
 use gitext_ui::diff_view::{DiffViewState, ViewMessage, show_message};
 use gitext_ui::text_view::{TextDocument, TextView};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons};
 
+use crate::artificial::{Artificial, is_artificial};
 use crate::browse::{
     Browse, ListScroll, Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
 };
@@ -131,6 +133,21 @@ fn unlisted(
     }
 }
 
+/// The entries of `dir`: of a commit's tree, or for the work tree and the index the files of the
+/// index, as GE lists both.
+fn list_dir(
+    runner: &GitRunner,
+    cache: &CommandCache,
+    commit: ObjectId,
+    dir: &Path,
+) -> gitext_git::Result<Vec<TreeEntry>> {
+    if is_artificial(commit) {
+        list_index(runner, dir)
+    } else {
+        list_tree(runner, cache, &commit, dir)
+    }
+}
+
 /// List `dirs` and, below them, every folder in `expanded`.
 fn load_dirs(
     runner: &GitRunner,
@@ -141,7 +158,7 @@ fn load_dirs(
 ) -> Vec<(PathBuf, Listing)> {
     let mut out = Vec::new();
     while let Some(dir) = dirs.pop() {
-        let listing = list_tree(runner, cache, &commit, &dir)
+        let listing = list_dir(runner, cache, commit, &dir)
             .map(|mut entries| {
                 entries.sort_by_cached_key(|e| {
                     let name = display(&e.name);
@@ -244,7 +261,8 @@ fn open_request(kind: WindowKind, commit: ObjectId, row: &Row) -> Option<OpenReq
         EntryKind::Commit => PathKind::Submodule,
         EntryKind::Blob | EntryKind::Symlink => PathKind::File,
     };
-    if kind == WindowKind::Blame && path_kind != PathKind::File {
+    // Blaming the work tree or the index is not ported yet.
+    if kind == WindowKind::Blame && (path_kind != PathKind::File || is_artificial(commit)) {
         return None;
     }
     Some(OpenRequest {
@@ -329,7 +347,8 @@ fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId, work_tree: &Path) -> O
                     if history.clicked() {
                         open = open_request(WindowKind::History, commit, row);
                     }
-                    let can_blame = matches!(row.kind, EntryKind::Blob | EntryKind::Symlink);
+                    let can_blame = !is_artificial(commit)
+                        && matches!(row.kind, EntryKind::Blob | EntryKind::Symlink);
                     let blame = menu_item(ui, Some(Icon::Blame), "Blame", Some("B"), can_blame);
                     if blame.clicked() {
                         open = open_request(WindowKind::Blame, commit, row);
@@ -509,7 +528,7 @@ fn load_content(
 ) -> FileContent {
     let parent = path.parent().unwrap_or(Path::new(""));
     // Listing fails when the commit has no such directory.
-    let Ok(entries) = list_tree(runner, cache, &commit, parent) else {
+    let Ok(entries) = list_dir(runner, cache, commit, parent) else {
         return FileContent::Nothing;
     };
     let Some(entry) = entries
@@ -526,6 +545,10 @@ fn load_content(
         }
         EntryKind::Blob | EntryKind::Symlink => {}
     }
+    // GE shows the working directory's files as they are on disk.
+    if Artificial::of(commit) == Some(Artificial::WorkTree) {
+        return load_file(&runner.cwd().join(path), path, force);
+    }
     if let Some(size) = entry.size
         && size > SIZE_LIMIT
         && !force
@@ -534,7 +557,38 @@ fn load_content(
     }
     match read_blob(runner, &entry.id) {
         Err(e) => FileContent::Message(ViewMessage::Text(e.to_string())),
-        Ok(data) if is_binary(&data) => FileContent::Message(ViewMessage::Binary(display(path))),
-        Ok(data) => FileContent::Text(TextDocument::new(&String::from_utf8_lossy(&data))),
+        // The index does not know sizes.
+        Ok(data) if data.len() as u64 > SIZE_LIMIT && !force => {
+            FileContent::Message(ViewMessage::TooLarge(data.len() as u64))
+        }
+        Ok(data) => content_of(&data, path),
+    }
+}
+
+fn content_of(data: &[u8], path: &Path) -> FileContent {
+    if is_binary(data) {
+        FileContent::Message(ViewMessage::Binary(display(path)))
+    } else {
+        FileContent::Text(TextDocument::new(&String::from_utf8_lossy(data)))
+    }
+}
+
+/// The contents of `file` on disk (a symbolic link: its target); nothing if it is gone.
+fn load_file(file: &Path, path: &Path, force: bool) -> FileContent {
+    let Ok(meta) = std::fs::symlink_metadata(file) else {
+        return FileContent::Nothing;
+    };
+    let data = if meta.is_symlink() {
+        std::fs::read_link(file).map(|to| to.into_os_string().into_encoded_bytes())
+    } else if !meta.is_file() {
+        return FileContent::Nothing;
+    } else if meta.len() > SIZE_LIMIT && !force {
+        return FileContent::Message(ViewMessage::TooLarge(meta.len()));
+    } else {
+        std::fs::read(file)
+    };
+    match data {
+        Ok(data) => content_of(&data, path),
+        Err(e) => FileContent::Message(ViewMessage::Text(e.to_string())),
     }
 }

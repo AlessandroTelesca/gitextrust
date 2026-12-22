@@ -33,7 +33,7 @@ pub struct BenchReport {
 pub fn bench_load(path: &Path) -> Result<BenchReport, String> {
     let info = gitext_git::discover(path).map_err(|e| e.to_string())?;
     let start = Instant::now();
-    let mut view = RepoView::open(info, || {});
+    let mut view = RepoView::open(info, true, || {});
     let mut pump = Duration::ZERO;
     let mut first_batch = None;
     loop {
@@ -50,6 +50,8 @@ pub fn bench_load(path: &Path) -> Result<BenchReport, String> {
         }
     }
     let log_and_add = start.elapsed();
+    let commits = view.commit_count();
+    // With the two artificial rows.
     let total = view.graph.count();
 
     // Simulate a jump to the very bottom: rows are built in chunks, one chunk per frame.
@@ -90,7 +92,7 @@ pub fn bench_load(path: &Path) -> Result<BenchReport, String> {
         return Err(format!("only {painted} of {total} rows could be painted"));
     }
     Ok(BenchReport {
-        commits: total,
+        commits,
         first_batch: first_batch.unwrap_or_default(),
         log_and_add,
         pump,

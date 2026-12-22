@@ -1,8 +1,9 @@
 //! What a commit changed: which parent to compare with, and the list of changed files.
 //!
 //! Port of the parts of `GitCommands/Git/RevisionDiffProvider.cs` and
-//! `GetAllChangedFilesOutputParser.GetDiffChangedFilesFromString` that concern real commits (the
-//! work tree / index "artificial commits" are not handled yet).
+//! `GetAllChangedFilesOutputParser.GetDiffChangedFilesFromString` that concern real commits. The
+//! changes of the work tree and of the index (GE's "artificial commits") come from
+//! [`status`](crate::status()).
 //!
 //! # Command
 //!

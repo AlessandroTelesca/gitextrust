@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::{Align2, Panel, Rect, ScrollArea, Stroke, Ui, pos2, vec2};
-use gitext_git::{CommandCache, GitRunner, ObjectId, Revision};
+use gitext_git::{CommandCache, GitRunner, ObjectId, Revision, WorkTreeStatus};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
+use crate::artificial::{Artificial, is_artificial};
 use crate::blame_view::{BlameContent, BlameKey};
 use crate::diff_tab::{DiffContent, DiffKey, DiffTab, FileList};
 use crate::tree_tab::{FileContent, Listing, TreeTab};
@@ -93,6 +94,12 @@ impl Loader {
         Some(result)
     }
 
+    /// Forget the reads under way; their results never arrive.
+    fn abandon(&mut self) {
+        (self.tx, self.rx) = mpsc::channel();
+        self.busy = [false; SLOTS];
+    }
+
     /// Run `job` in the background unless `slot` is still busy (then ask again on a later frame).
     /// `true` if it was started.
     pub(crate) fn request(
@@ -158,6 +165,11 @@ impl<K: PartialEq, V> Recent<K, V> {
     pub(crate) fn clear(&mut self) {
         self.items.clear();
     }
+
+    /// Drop the items whose key `keep` rejects.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        self.items.retain(|(key, _)| keep(key));
+    }
 }
 
 /// The state of both tabs for one repository.
@@ -167,6 +179,9 @@ pub(crate) struct Browse {
     pub(crate) tree: TreeTab,
     /// A window one of the tabs asked for; the app opens it after drawing.
     pub(crate) open: Option<OpenRequest>,
+    /// The changed files of the working directory and of the index, from the status, or why
+    /// git could not tell. `None` until it was read.
+    artificial: Option<Result<[Arc<FileList>; 2], String>>,
 }
 
 impl Browse {
@@ -176,7 +191,32 @@ impl Browse {
             diff: DiffTab::default(),
             tree: TreeTab::default(),
             open: None,
+            artificial: None,
         }
+    }
+
+    /// The changed files of an artificial commit; `None` while the status is being read.
+    pub(crate) fn artificial_files(
+        &self,
+        which: Artificial,
+    ) -> Option<Result<Arc<FileList>, String>> {
+        let files = self.artificial.as_ref()?.as_ref();
+        Some(
+            files
+                .map(|files| Arc::clone(&files[usize::from(which == Artificial::Index)]))
+                .map_err(String::clone),
+        )
+    }
+
+    /// The status was read (again): what was read of the work tree and the index is outdated.
+    pub(crate) fn set_status(&mut self, status: Result<&WorkTreeStatus, String>) {
+        self.artificial = Some(status.map(|s| {
+            [Artificial::WorkTree, Artificial::Index].map(|which| Arc::new(which.files(s)))
+        }));
+        self.diff.contents.retain(|key| !is_artificial(key.commit));
+        self.tree.listings.retain(|id| !is_artificial(*id));
+        self.tree.contents.retain(|(id, _)| !is_artificial(*id));
+        self.loader.abandon();
     }
 
     /// Take over finished reads.

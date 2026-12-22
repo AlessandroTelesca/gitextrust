@@ -21,6 +21,7 @@ use egui::{Color32, FontId, Frame, Margin, RichText, Sense, Ui, vec2};
 use gitext_git::{ObjectId, Revision};
 use gitext_ui::theme::{metrics, palette};
 
+use crate::artificial::{Artificial, is_artificial};
 use crate::fmt;
 use crate::repo::RepoView;
 
@@ -120,22 +121,28 @@ fn text_value(ui: &mut Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(RichText::new(text.into()).color(palette().text)).extend());
 }
 
+/// How a link names a commit: its abbreviated id, or the name of an artificial one.
+fn link_text(id: ObjectId) -> String {
+    Artificial::of(id).map_or_else(|| id.short(SHORT_ID_LEN), |a| a.subject().to_owned())
+}
+
 /// Abbreviated ids as links, separated by a space (`RenderObjectIds`).
 fn id_links(ui: &mut Ui, ids: &[ObjectId], goto: &mut Option<ObjectId>) {
     for id in ids {
-        let r = ui.add(
+        let mut r = ui.add(
             egui::Label::new(
-                RichText::new(id.short(SHORT_ID_LEN))
+                RichText::new(link_text(*id))
                     .color(palette().link)
                     .underline(),
             )
             .extend()
             .sense(Sense::click()),
         );
-        if r.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(id.to_hex())
-            .clicked()
-        {
+        r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !is_artificial(*id) {
+            r = r.on_hover_text(id.to_hex());
+        }
+        if r.clicked() {
             *goto = Some(*id);
         }
     }
@@ -155,10 +162,19 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
     let full = view.detail.full(&rev.id);
     let message = full_message(full.unwrap_or(rev));
     let children = view.children_of(&rev.id);
+    if is_artificial(rev.id) {
+        // It would be committed by the configured user.
+        let (name, email) = view.user();
+        let mut rev = rev.clone();
+        (rev.author, rev.author_email) = (name.into(), email.into());
+        (rev.committer, rev.committer_email) = (name.into(), email.into());
+        return show_revision(ui, &rev, message, &children);
+    }
     show_revision(ui, rev, message, &children)
 }
 
-/// Draw the header and `message` of `rev`. Returns a commit the user asked to go to.
+/// Draw the header and `message` of `rev`. Returns a commit the user asked to go to. An
+/// artificial commit has no date and no hash (`CommitDataHeaderRenderer`).
 pub(crate) fn show_revision(
     ui: &mut Ui,
     rev: &Revision,
@@ -169,6 +185,7 @@ pub(crate) fn show_revision(
     let now = fmt::now_unix();
     let same_author = rev.author == rev.committer && rev.author_email == rev.committer_email;
     let same_date = rev.author_time == rev.commit_time;
+    let real = !is_artificial(rev.id);
     let value_x = caption_width(ui);
     // `CommitInfo.axaml:42-46`: the grid is `HorizontalAlignment="Left"`, so the message panel is
     // only as wide as the wider of the header and the (wrapped) message.
@@ -180,12 +197,15 @@ pub(crate) fn show_revision(
             .size()
             .x
     };
-    let mut value_w = measure(&person(&rev.author, &rev.author_email), f32::INFINITY)
-        .max(measure(&rev.id.to_hex(), f32::INFINITY))
-        .max(measure(
-            &fmt::relative_and_full(now, rev.author_time),
-            f32::INFINITY,
-        ));
+    let mut value_w = measure(&person(&rev.author, &rev.author_email), f32::INFINITY);
+    if real {
+        value_w = value_w
+            .max(measure(&rev.id.to_hex(), f32::INFINITY))
+            .max(measure(
+                &fmt::relative_and_full(now, rev.author_time),
+                f32::INFINITY,
+            ));
+    }
     if !same_author {
         value_w = value_w.max(measure(
             &person(&rev.committer, &rev.committer_email),
@@ -202,7 +222,7 @@ pub(crate) fn show_revision(
         // Abbreviated ids with a 4 px gap each (`header_row` item spacing).
         let w: f32 = ids
             .iter()
-            .map(|id| measure(&id.short(SHORT_ID_LEN), f32::INFINITY) + 4.0)
+            .map(|&id| measure(&link_text(id), f32::INFINITY) + 4.0)
             .sum();
         value_w = value_w.max(w);
     }
@@ -218,12 +238,14 @@ pub(crate) fn show_revision(
             header_row(ui, value_x, "Author:", |ui| {
                 text_value(ui, person(&rev.author, &rev.author_email));
             });
-            header_row(
-                ui,
-                value_x,
-                if same_date { "Date:" } else { "Author date:" },
-                |ui| text_value(ui, fmt::relative_and_full(now, rev.author_time)),
-            );
+            if real {
+                header_row(
+                    ui,
+                    value_x,
+                    if same_date { "Date:" } else { "Author date:" },
+                    |ui| text_value(ui, fmt::relative_and_full(now, rev.author_time)),
+                );
+            }
             if !same_author {
                 header_row(ui, value_x, "Committer:", |ui| {
                     text_value(ui, person(&rev.committer, &rev.committer_email));
@@ -234,9 +256,11 @@ pub(crate) fn show_revision(
                     text_value(ui, fmt::relative_and_full(now, rev.commit_time));
                 });
             }
-            header_row(ui, value_x, "Commit hash:", |ui| {
-                text_value(ui, rev.id.to_hex());
-            });
+            if real {
+                header_row(ui, value_x, "Commit hash:", |ui| {
+                    text_value(ui, rev.id.to_hex());
+                });
+            }
             if !children.is_empty() {
                 let caption = if children.len() == 1 {
                     "Child:"

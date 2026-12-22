@@ -20,6 +20,7 @@ use gitext_ui::theme::{RefKind, metrics, palette};
 use gitext_ui::widgets;
 
 use crate::Action;
+use crate::artificial::{self, Artificial, is_artificial};
 use crate::branch_menu::revision_menu;
 use crate::branch_ops::BranchCommand;
 use crate::commit_info::full_message;
@@ -441,7 +442,10 @@ fn show_inner(
         });
         ref_hotkeys(ui, view, actions);
         let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
-        if copy && let Some(id) = view.selected {
+        if copy
+            && let Some(id) = view.selected
+            && !is_artificial(id)
+        {
             ctx.copy_text(id.to_hex());
         }
         if let Some(nav) = nav {
@@ -581,44 +585,65 @@ fn show_inner(
                 paint_graph_row(&painter, graph_cell, pr, cell, p.text);
             }
 
-            let ref_nodes = paint_message(
-                &painter,
-                Rect::from_x_y_ranges(cols.message.0..=cols.message.1, rect.y_range()),
-                &rev.refs,
-                &rev.subject,
-                font.clone(),
-                text_color,
-                selected && has_focus,
-            );
-
-            paint_text(
-                &painter,
-                cols.author.0 + COLUMN_LEFT_MARGIN,
-                cy,
-                cols.author.1 - 2.0,
-                &rev.author,
-                font.clone(),
-                text_color,
-            );
-            paint_text(
-                &painter,
-                cols.date.0 + COLUMN_LEFT_MARGIN,
-                cy,
-                cols.date.1 - COLUMN_LEFT_MARGIN,
-                &fmt::relative_date(now, rev.author_time),
-                font.clone(),
-                text_color,
-            );
-            let hex = rev.id.to_hex();
-            paint_text(
-                &painter,
-                cols.id.0 + COLUMN_LEFT_MARGIN,
-                cy,
-                cols.id.1,
-                &hex[..id_chars],
-                mono.clone(),
-                text_color,
-            );
+            let message_cell =
+                Rect::from_x_y_ranges(cols.message.0..=cols.message.1, rect.y_range());
+            // The artificial rows have a name and the change counts, and nothing in the other
+            // columns.
+            let which = Artificial::of(rev.id);
+            let ref_nodes = if let Some(which) = which {
+                artificial::paint_row(
+                    ui,
+                    &painter,
+                    message_cell,
+                    which,
+                    view.change_counts(which),
+                    &artificial::RowText {
+                        font: font.clone(),
+                        color: text_color,
+                        selected: selected && has_focus,
+                    },
+                );
+                Vec::new()
+            } else {
+                let ref_nodes = paint_message(
+                    &painter,
+                    message_cell,
+                    &rev.refs,
+                    &rev.subject,
+                    font.clone(),
+                    text_color,
+                    selected && has_focus,
+                );
+                paint_text(
+                    &painter,
+                    cols.author.0 + COLUMN_LEFT_MARGIN,
+                    cy,
+                    cols.author.1 - 2.0,
+                    &rev.author,
+                    font.clone(),
+                    text_color,
+                );
+                paint_text(
+                    &painter,
+                    cols.date.0 + COLUMN_LEFT_MARGIN,
+                    cy,
+                    cols.date.1 - COLUMN_LEFT_MARGIN,
+                    &fmt::relative_date(now, rev.author_time),
+                    font.clone(),
+                    text_color,
+                );
+                let hex = rev.id.to_hex();
+                paint_text(
+                    &painter,
+                    cols.id.0 + COLUMN_LEFT_MARGIN,
+                    cy,
+                    cols.id.1,
+                    &hex[..id_chars],
+                    mono.clone(),
+                    text_color,
+                );
+                ref_nodes
+            };
 
             // Accessibility nodes (and clicks) for the visible row and its ref labels.
             resp.widget_info(|| {
@@ -626,10 +651,34 @@ fn show_inner(
             });
             // A right click selects the commit too, then opens its menu.
             let mut clicked = resp.clicked() || resp.secondary_clicked();
+            // The tooltip of the message column names the changed files.
+            let summary = which
+                .and_then(|w| view.change_counts(w))
+                .map(artificial::ChangeCounts::summary)
+                .filter(|s| !s.is_empty());
+            let resp = match summary {
+                Some(summary)
+                    if resp
+                        .hover_pos()
+                        .is_some_and(|p| message_cell.x_range().contains(p.x)) =>
+                {
+                    resp.on_hover_text(summary)
+                }
+                _ => resp,
+            };
             // The list holds the body only for recent commits; a right click loads the rest.
             let message = || full_message(view.detail.full(&rev.id).unwrap_or(rev));
-            context_menu(&resp, |ui| {
-                revision_menu(ui, rev, &message(), None, actions);
+            context_menu(&resp, |ui| match which {
+                Some(which) => {
+                    // The index row resets everything, the working directory only itself.
+                    let can_reset = view.status().is_some_and(|s| {
+                        s.entries
+                            .iter()
+                            .any(|e| which == Artificial::Index || e.unstaged.is_some())
+                    });
+                    artificial::menu(ui, which, can_reset, actions);
+                }
+                None => revision_menu(ui, rev, &message(), None, actions),
             });
             for (i, (node, name)) in ref_nodes.iter().enumerate() {
                 let r = ui.interact(*node, resp.id.with(("ref", i)), Sense::click());

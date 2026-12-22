@@ -12,11 +12,13 @@ use std::time::{Duration, Instant};
 
 use gitext_git::{
     CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, RefKind,
-    RefsSnapshot, RepoInfo, Revision, list_branches, list_remotes, read_revision,
+    RefsSnapshot, RepoInfo, Revision, StatusOptions, WorkTreeStatus, list_branches, list_remotes,
+    read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLORS;
 
+use crate::artificial::{Artificial, ChangeCounts, INDEX_ID, is_artificial};
 use crate::browse::Browse;
 
 /// Rows built beyond the last visible one. The graph needs up to 60 look-ahead rows while the log
@@ -193,6 +195,40 @@ fn read_upstreams(runner: &GitRunner) -> Option<Upstreams> {
     })
 }
 
+/// What the status thread reads: the changes, and who a new commit would be by.
+struct WorkState {
+    status: Result<WorkTreeStatus, String>,
+    user: (String, String),
+}
+
+fn read_work_state(runner: &GitRunner) -> WorkState {
+    let config = |key: &str| {
+        runner
+            .run(["config", "--get", key])
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
+            .unwrap_or_default()
+    };
+    WorkState {
+        status: status(runner, &StatusOptions::default()).map_err(|e| e.to_string()),
+        user: (config("user.name"), config("user.email")),
+    }
+}
+
+/// The status of the work tree and what the grid shows of it.
+#[derive(Default)]
+struct Work {
+    /// The last one read; `None` until then, or if git failed.
+    status: Option<Arc<WorkTreeStatus>>,
+    /// Change counts of the working directory and the index.
+    counts: Option<[ChangeCounts; 2]>,
+    /// `user.name` and `user.email`.
+    user: (String, String),
+    /// The read in progress.
+    rx: Option<Receiver<WorkState>>,
+    /// Asked for again while reading: what is being read may be old already.
+    again: bool,
+}
+
 /// Result of loading one commit with its full message.
 type DetailResult = (ObjectId, Result<Option<Revision>, String>);
 
@@ -263,6 +299,11 @@ pub struct RepoView {
     /// Revisions in arrival (log) order.
     pub revisions: Vec<Revision>,
     index: HashMap<ObjectId, usize>,
+    /// Whether the history gets the working directory and commit index rows.
+    show_artificial: bool,
+    /// Whether this load has them already.
+    artificial_added: bool,
+    work: Work,
     /// The lane layout.
     pub graph: RevisionGraph<ObjectId>,
     /// Loading progress.
@@ -290,8 +331,14 @@ fn new_graph() -> RevisionGraph<ObjectId> {
 }
 
 impl RepoView {
-    /// Start loading `info`. `wake` is called from background threads when there is something to draw.
-    pub fn open(info: RepoInfo, wake: impl Fn() + Send + Sync + 'static) -> Self {
+    /// Start loading `info`. `wake` is called from background threads when there is something to
+    /// draw. With `show_artificial` the working directory and commit index are listed above the
+    /// checked-out commit.
+    pub fn open(
+        info: RepoInfo,
+        show_artificial: bool,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let runner = info.runner();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (_, rx) = mpsc::channel();
@@ -309,6 +356,9 @@ impl RepoView {
             upstreams_rx: mpsc::channel().1,
             revisions: Vec::new(),
             index: HashMap::new(),
+            show_artificial,
+            artificial_added: false,
+            work: Work::default(),
             graph: new_graph(),
             state: LoadState::Loading,
             selected: None,
@@ -350,9 +400,88 @@ impl RepoView {
                 }
             });
         drop(spawned);
+        // A read that is under way may be older than what made the log be read again.
+        self.work.rx = None;
+        self.refresh_status();
         self.state = LoadState::Loading;
         self.started = Instant::now();
         self.first_batch_after = None;
+    }
+
+    /// Read the status of the work tree again (the rows' counts, their files and patches and the
+    /// Commit button). The history stays as it is.
+    pub fn refresh_status(&mut self) {
+        if self.work.rx.is_some() {
+            self.work.again = true;
+            return;
+        }
+        self.work.again = false;
+        let (tx, rx) = mpsc::channel();
+        let (runner, wake) = (self.runner.clone(), Arc::clone(&self.wake));
+        let spawned = std::thread::Builder::new()
+            .name("git-status".into())
+            .spawn(move || {
+                let _ = tx.send(read_work_state(&runner));
+                wake();
+            });
+        self.work.rx = spawned.is_ok().then_some(rx);
+    }
+
+    /// Take over a finished status read.
+    fn poll_status(&mut self) -> bool {
+        let Some(read) = self.work.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return false;
+        };
+        self.work.rx = None;
+        let (status, error) = match read.status {
+            Ok(status) => (Some(Arc::new(status)), None),
+            Err(error) => (None, Some(error)),
+        };
+        self.work.status = status;
+        self.work.counts = self.work.status.as_deref().map(|s| {
+            [Artificial::WorkTree, Artificial::Index].map(|which| ChangeCounts::of(s, which))
+        });
+        self.work.user = read.user;
+        let shown = self.work.status.as_deref();
+        self.browse
+            .set_status(shown.ok_or_else(|| error.unwrap_or_default()));
+        if self.work.again {
+            self.refresh_status();
+        }
+        true
+    }
+
+    /// The status of the work tree as last read.
+    pub fn status(&self) -> Option<&WorkTreeStatus> {
+        self.work.status.as_deref()
+    }
+
+    /// The change counts of an artificial row, once the status is known.
+    pub fn change_counts(&self, which: Artificial) -> Option<&ChangeCounts> {
+        let counts = self.work.counts.as_ref()?;
+        Some(&counts[usize::from(which == Artificial::Index)])
+    }
+
+    /// `user.name` and `user.email`, who the artificial commits are by.
+    pub fn user(&self) -> (&str, &str) {
+        (&self.work.user.0, &self.work.user.1)
+    }
+
+    /// Add one revision to the list and the graph.
+    fn add(&mut self, rev: Revision) {
+        if self.graph.add(rev.id, &rev.parents, !rev.refs.is_empty()) {
+            self.selected_row_stale = true;
+        }
+        self.index.insert(rev.id, self.revisions.len());
+        self.revisions.push(rev);
+    }
+
+    /// GE's `AddArtificialRevisions`: the working directory, then the index, whose parent is
+    /// `head` (none on an unborn branch).
+    fn add_artificial(&mut self, head: Option<ObjectId>) {
+        self.artificial_added = true;
+        self.add(Artificial::WorkTree.revision(vec![INDEX_ID]));
+        self.add(Artificial::Index.revision(head.into_iter().collect()));
     }
 
     /// Reload the log and refs; the selection is kept if the commit still exists.
@@ -361,6 +490,7 @@ impl RepoView {
         self.graph.clear();
         self.revisions.clear();
         self.index.clear();
+        self.artificial_added = false;
         self.refs = None;
         self.ref_tree = RefTree::default();
         self.built = 0;
@@ -429,7 +559,7 @@ impl RepoView {
     pub fn pump(&mut self) -> bool {
         self.detail.poll();
         self.browse.poll();
-        let mut changed = false;
+        let mut changed = self.poll_status();
         while let Ok(upstreams) = self.upstreams_rx.try_recv() {
             self.upstreams = Some(upstreams);
             changed = true;
@@ -447,19 +577,29 @@ impl RepoView {
                     if self.first_batch_after.is_none() {
                         self.first_batch_after = Some(self.started.elapsed());
                     }
-                    self.revisions.reserve(batch.len());
+                    self.revisions.reserve(batch.len() + 2);
+                    let head = self.refs.as_ref().and_then(|r| r.head.id);
                     for rev in batch {
-                        if self.graph.add(rev.id, &rev.parents, !rev.refs.is_empty()) {
-                            self.selected_row_stale = true;
+                        // As GE: just above the checked-out commit, or above everything if
+                        // there is none.
+                        if self.show_artificial
+                            && !self.artificial_added
+                            && head.is_none_or(|head| head == rev.id)
+                        {
+                            self.add_artificial(head);
                         }
-                        self.index.insert(rev.id, self.revisions.len());
-                        self.revisions.push(rev);
+                        self.add(rev);
                     }
                 }
                 LogEvent::Finished {
                     count,
                     parse_errors,
                 } => {
+                    // An empty repository, or HEAD is not among the listed commits.
+                    if self.show_artificial && !self.artificial_added {
+                        let head = self.refs.as_ref().and_then(|r| r.head.id);
+                        self.add_artificial(head.filter(|id| self.index.contains_key(id)));
+                    }
                     self.graph.loading_completed();
                     self.selected_row_stale = true;
                     self.state = LoadState::Finished {
@@ -481,9 +621,9 @@ impl RepoView {
         self.state == LoadState::Loading
     }
 
-    /// Number of commits received so far.
+    /// Number of commits received so far (the artificial rows are none).
     pub fn commit_count(&self) -> usize {
-        self.revisions.len()
+        self.revisions.len() - if self.artificial_added { 2 } else { 0 }
     }
 
     /// Build graph rows up to `last_visible` plus a margin, at most [`ROWS_PER_FRAME`] new rows.
@@ -525,7 +665,9 @@ impl RepoView {
         self.selected = Some(id);
         self.selected_row = row;
         self.selected_row_stale = row.is_none();
-        self.detail.request(&self.runner, id, wake);
+        if !is_artificial(id) {
+            self.detail.request(&self.runner, id, wake);
+        }
     }
 
     /// The grid row of the selection (looked up lazily; `None` if the commit is not in the list).

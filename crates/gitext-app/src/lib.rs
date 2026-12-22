@@ -31,6 +31,8 @@
 //! | [`dialogs`] | open-repository folder browser, About, message box |
 //! | [`config`] | recent repositories and window geometry files |
 //! | [`fmt`] | relative and absolute dates |
+//! | [`artificial`] | the working directory and commit index rows and the Commit button's state |
+//! | `reset_changes` | "Reset changes" of those rows |
 //! | [`bench`] | headless load benchmark (`gitextrust --bench-load PATH`) |
 //!
 //! # State machine
@@ -42,6 +44,7 @@
 //! * **Error**: either a modal message (the repository could not be opened; the previous state is
 //!   kept) or `LoadState::Failed` (reading the history failed; shown in the grid).
 
+pub mod artificial;
 pub mod bench;
 mod blame_view;
 mod branch_dialogs;
@@ -64,6 +67,7 @@ mod process_dialog;
 mod remote_dialogs;
 mod remote_ops;
 pub mod repo;
+mod reset_changes;
 mod tree_tab;
 mod ui_chrome;
 mod windows;
@@ -75,12 +79,14 @@ use gitext_git::{GitError, discover};
 use gitext_ui::theme::metrics;
 use gitext_ui::{Icon, fonts, theme, widgets};
 
+use artificial::{Artificial, is_artificial};
 use branch_ops::{BranchCommand, BranchOps};
-use config::{ConfigDir, PullAction, RecentRepos, WindowGeometry};
+use config::{ConfigDir, GridPrefs, PullAction, RecentRepos, WindowGeometry};
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
 use remote_ops::{RemoteCommand, RemoteOps};
 use repo::{LoadState, RepoView};
+use reset_changes::ResetChanges;
 
 /// Window title when no repository is open.
 pub const APP_TITLE: &str = "GitExtRust";
@@ -129,6 +135,7 @@ pub(crate) enum Action {
     ToggleLeftPanel,
     OpenCommit,
     GoTo(gitext_git::ObjectId),
+    ResetChanges(Artificial),
     Branch(BranchCommand),
     Remote(RemoteCommand),
 }
@@ -158,6 +165,10 @@ pub struct GitExtApp {
     branches: BranchOps,
     /// The fetch, pull or push in progress.
     remotes: RemoteOps,
+    /// The "Reset changes" question or command in progress.
+    reset: ResetChanges,
+    /// Whether the main window had the input focus at the last frame.
+    was_focused: bool,
 }
 
 impl Default for GitExtApp {
@@ -223,6 +234,8 @@ impl GitExtApp {
             windows: windows::Windows::default(),
             branches,
             remotes,
+            reset: ResetChanges::default(),
+            was_focused: true,
         }
     }
 
@@ -306,7 +319,9 @@ impl GitExtApp {
                 let wake_ctx = ctx.clone();
                 // Always the root: `request_repaint` from a thread would hit whichever window is
                 // being drawn at that moment.
-                self.repo = Some(RepoView::open(info, move || {
+                let prefs = self.options.config_dir.as_ref().map(GridPrefs::load);
+                let show_artificial = prefs.unwrap_or_default().show_artificial_commits;
+                self.repo = Some(RepoView::open(info, show_artificial, move || {
                     wake_ctx.request_repaint_of(ViewportId::ROOT);
                 }));
                 self.grid = GridState::default();
@@ -372,6 +387,15 @@ impl GitExtApp {
                     {
                         let outcome = self.remotes.run(ctx, r, command);
                         self.after_remote_action(ctx, outcome);
+                    }
+                }
+                Action::ResetChanges(which) => {
+                    if let Some(r) = &self.repo
+                        && !self.branches.is_active()
+                        && !self.remotes.is_active()
+                    {
+                        self.reset.ask(r, which);
+                        ctx.request_repaint();
                     }
                 }
                 Action::Branch(command) => {
@@ -459,7 +483,11 @@ impl GitExtApp {
     }
 
     fn shortcuts(&self, ctx: &Context, actions: &mut Vec<Action>) {
-        if self.dialog.is_some() || self.branches.is_active() || self.remotes.is_active() {
+        if self.dialog.is_some()
+            || self.branches.is_active()
+            || self.remotes.is_active()
+            || self.reset.is_active()
+        {
             return;
         }
         ctx.input_mut(|i| {
@@ -503,7 +531,9 @@ impl GitExtApp {
                     }
                 }
                 if i.consume_key(Modifiers::COMMAND, Key::B) {
-                    actions.push(Action::Branch(BranchCommand::Create { start: r.selected }));
+                    // From an artificial row: from HEAD, as with nothing selected.
+                    let start = r.selected.filter(|&id| !is_artificial(id));
+                    actions.push(Action::Branch(BranchCommand::Create { start }));
                 }
                 if i.consume_key(Modifiers::COMMAND, Key::Period) {
                     actions.push(Action::Branch(BranchCommand::Checkout {
@@ -539,13 +569,22 @@ impl GitExtApp {
         if let Some((path, report)) = self.pending_open.take() {
             self.open_repo(&ctx, &path, report);
         }
-        let committed = self.windows.take_committed();
+        let written = self.windows.take_written();
+        // Coming back to the window: files may have changed meanwhile.
+        let focused = ctx.input(|i| i.focused);
+        let regained = focused && !self.was_focused;
+        self.was_focused = focused;
         if let Some(r) = &mut self.repo {
-            if committed.contains(&r.info.work_tree) {
+            let mine = |committed: bool| written.contains(&(r.info.work_tree.clone(), committed));
+            if mine(true) {
                 r.reload_after_commit();
+            } else if mine(false) || regained {
+                r.refresh_status();
             }
             r.pump();
         }
+        self.reset
+            .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
         self.branches
             .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
         let outcome = self.branches.poll();
@@ -598,13 +637,37 @@ impl GitExtApp {
             self.after_branch_action(&ctx, outcome);
             let outcome = self.remotes.show(&ctx);
             self.after_remote_action(&ctx, outcome);
+            let outcome = self.reset.show(&ctx);
+            if outcome.changed {
+                if let Some(r) = &mut self.repo {
+                    r.refresh_status();
+                }
+                self.windows.reload();
+                ctx.request_repaint();
+            }
+            if let Some((title, text)) = outcome.message {
+                self.dialog = Some(Dialog::Message {
+                    title: title.to_owned(),
+                    text,
+                    icon: Icon::Warning,
+                });
+                ctx.request_repaint();
+            }
         }
         self.apply(&ctx, actions);
 
         if let Some(r) = &mut self.repo
-            && let Some(request) = r.browse.open.take()
+            && let Some(mut request) = r.browse.open.take()
         {
-            self.windows.open(&ctx, &r.info, r.refs.clone(), request);
+            // The history of a file of the work tree or the index is that of the checked-out
+            // commit.
+            let head = r.refs.as_ref().and_then(|refs| refs.head.id);
+            if is_artificial(request.commit) {
+                request.commit = head.unwrap_or(request.commit);
+            }
+            if !is_artificial(request.commit) {
+                self.windows.open(&ctx, &r.info, r.refs.clone(), request);
+            }
         }
         self.windows.show(&ctx);
     }

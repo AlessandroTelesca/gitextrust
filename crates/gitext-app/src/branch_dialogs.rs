@@ -16,6 +16,7 @@ use gitext_git::{
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
+use crate::artificial::is_artificial;
 use crate::branch_ops::{BranchCommand, CheckoutRequest, Request};
 use crate::fmt;
 use crate::repo::RepoView;
@@ -644,7 +645,7 @@ fn find_commit(
                 .revisions
                 .iter()
                 .map(|r| r.id)
-                .find(|id| id.to_hex().starts_with(&prefix)),
+                .find(|&id| !is_artificial(id) && id.to_hex().starts_with(&prefix)),
         }
     })
 }

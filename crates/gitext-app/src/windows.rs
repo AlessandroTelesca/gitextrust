@@ -250,8 +250,8 @@ pub(crate) struct Windows {
     /// Windows ever opened, for unique viewport ids.
     opened: u64,
     icon: Option<Arc<IconData>>,
-    /// Work trees a commit dialog committed in, for the main window to read again.
-    committed: Arc<Mutex<Vec<PathBuf>>>,
+    /// Work trees a commit dialog wrote to, for the main window to read again.
+    written: Arc<Mutex<Vec<(PathBuf, bool)>>>,
 }
 
 impl Windows {
@@ -303,18 +303,18 @@ impl Windows {
         }
         let viewport = self.new_viewport(ctx);
         let wake = Arc::clone(&viewport.wake);
-        let committed: Arc<dyn Fn() + Send + Sync> = {
-            let (ctx, committed) = (ctx.clone(), Arc::clone(&self.committed));
+        let written: Arc<dyn Fn(bool) + Send + Sync> = {
+            let (ctx, written) = (ctx.clone(), Arc::clone(&self.written));
             let work_tree = info.work_tree.clone();
-            Arc::new(move || {
-                let mut list = committed.lock().unwrap_or_else(PoisonError::into_inner);
-                list.push(work_tree.clone());
+            Arc::new(move |committed| {
+                let mut list = written.lock().unwrap_or_else(PoisonError::into_inner);
+                list.push((work_tree.clone(), committed));
                 ctx.request_repaint_of(ViewportId::ROOT);
             })
         };
         let runner = info.runner();
         let loader = Loader::new(runner.clone(), Arc::clone(&wake));
-        let commit = CommitWindow::new(runner, &info.work_tree, wake, committed);
+        let commit = CommitWindow::new(runner, &info.work_tree, wake, written);
         let title = commit.title();
         let page = Page::Commit(Box::new(commit));
         self.push(
@@ -328,14 +328,10 @@ impl Windows {
         );
     }
 
-    /// The work trees with a new commit since the last call.
-    pub(crate) fn take_committed(&mut self) -> Vec<PathBuf> {
-        std::mem::take(
-            &mut self
-                .committed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+    /// The work trees a commit dialog changed since the last call; `true` for a new commit,
+    /// `false` for staging, unstaging or resetting.
+    pub(crate) fn take_written(&mut self) -> Vec<(PathBuf, bool)> {
+        std::mem::take(&mut self.written.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The app exits: keep what was typed.

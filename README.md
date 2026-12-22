@@ -58,6 +58,12 @@ and toolbar buttons say "not implemented yet" in their tooltips. Still missing, 
 
 - **Commit graph** with coloured lanes over all branches, remotes and tags.
 - **Ref labels** in the grid; a local branch and its remote branch share one label.
+- **Working directory** and **Commit index** rows above the checked-out commit, with the number of
+  changed, new and deleted files. The Diff and File tree tabs show their changes and files, and
+  their menu commits or resets. The toolbar's Commit button counts the changes too. They are read
+  again after the app's own commands, on F5 and when the window gets the focus back; changes made
+  elsewhere do not show before that. `show_artificial_commits=no` in
+  `~/.config/gitextrust/grid.txt` hides the two rows.
 - **Commit details:** author, committer, dates, hash, full message, and clickable parent and child
   links.
 - **Side panel** with a tree of branches, remotes and tags, with ahead/behind counts beside branches.

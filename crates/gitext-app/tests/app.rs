@@ -12,7 +12,8 @@ use gitext_app::config::ConfigDir;
 use gitext_app::repo::LoadState;
 use gitext_app::{AppOptions, GitExtApp};
 
-const WINDOW: Vec2 = Vec2::new(923.0, 573.0);
+/// GE's default window width; tall enough for the fixture's commits below the two artificial rows.
+const WINDOW: Vec2 = Vec2::new(923.0, 640.0);
 
 /// Run git in `dir` with a hermetic environment and fixed identity.
 fn git(dir: &Path, date: &str, args: &[&str]) -> String {
@@ -235,6 +236,7 @@ fn selecting_a_row_shows_the_commit_in_the_commit_tab() {
             .subject,
         "Initial commit"
     );
+    // The top row is the working directory, as in GE.
     h.key_press(Key::Home);
     h.step();
     h.step();
@@ -245,7 +247,7 @@ fn selecting_a_row_shows_the_commit_in_the_commit_tab() {
             .selected_revision()
             .unwrap()
             .subject,
-        SUBJECTS[0]
+        "Working directory"
     );
     h.key_press(Key::End);
     h.step();
@@ -535,6 +537,9 @@ fn big_repo_scrolls_to_both_ends() {
 #[test]
 fn grid_tabs_split_scales_with_the_window() {
     let (mut h, dir) = open_fixture("split");
+    // GE's default window size, which the numbers below are for.
+    h.set_size(Vec2::new(923.0, 573.0));
+    h.run();
     h.run();
     let tab_top =
         |h: &Harness<'_, GitExtApp>| h.get_by_role_and_label(Role::Tab, "Commit").rect().top();
@@ -1874,9 +1879,26 @@ fn wait_files(h: &mut Harness<'_, GitExtApp>, unstaged: &[&str], staged: &[&str]
     });
 }
 
+/// The toolbar's Commit button once the status is read: `Commit (N)`.
+fn commit_button<'a>(h: &'a Harness<'_, GitExtApp>) -> egui_kittest::Node<'a> {
+    h.get_by(|node| {
+        node.role() == Role::Button
+            && node
+                .label()
+                .is_some_and(|label| label.starts_with("Commit ("))
+    })
+}
+
+fn click_commit_button(h: &mut Harness<'_, GitExtApp>) {
+    wait_until(h, "the status", |app| {
+        app.repo().is_some_and(|r| r.status().is_some())
+    });
+    commit_button(h).click();
+}
+
 /// Open the dialog with the toolbar button and wait for its lists.
 fn open_commit_dialog(h: &mut Harness<'_, GitExtApp>) {
-    h.get_by_role_and_label(Role::Button, "Commit").click();
+    click_commit_button(h);
     h.step();
     h.step();
     wait_for_label(h, Role::List, UNSTAGED);
@@ -2705,7 +2727,7 @@ fn hash_lines_are_only_dropped_from_a_message_that_began_as_the_template() {
 
 /// [`open_commit_dialog`] for a clean work tree.
 fn open_commit_dialog_without_files(h: &mut Harness<'_, GitExtApp>) {
-    h.get_by_role_and_label(Role::Button, "Commit").click();
+    click_commit_button(h);
     h.step();
     h.step();
     wait_for_label(h, Role::List, UNSTAGED);
@@ -4726,4 +4748,320 @@ fn the_title_of_a_detached_head_is_the_one_git_extensions_shows() {
         format!("{name} (no branch) - GitExtRust")
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The working directory and commit index rows
+
+const WORK_TREE_ROW: &str = "Working directory";
+const INDEX_ROW: &str = "Commit index";
+
+/// The label of the toolbar's Commit button.
+fn commit_text(h: &Harness<'_, GitExtApp>) -> String {
+    commit_button(h)
+        .accesskit_node()
+        .label()
+        .unwrap_or_default()
+}
+
+/// Wait until the button reads `Commit (count)` and the counts of both rows are `counts`.
+fn wait_counts(h: &mut Harness<'_, GitExtApp>, count: usize, counts: &[&str]) {
+    let button = format!("Commit ({count})");
+    wait_for(h, &format!("{button} and {counts:?}"), |h| {
+        commit_text(h) == button
+            && counts.iter().all(|c| has(h, Role::Label, c))
+            && h.query_all_by_role(Role::Label)
+                .filter(|n| {
+                    // The text of a label is its value.
+                    n.accesskit_node().value().is_some_and(|l| {
+                        l.starts_with("Working directory: ") || l.starts_with("Commit index: ")
+                    })
+                })
+                .count()
+                == counts.len()
+    });
+}
+
+/// Press a key and let the selection settle.
+fn tap(h: &mut Harness<'_, GitExtApp>, key: Key) {
+    h.key_press(key);
+    h.step();
+    h.step();
+}
+
+/// One unstaged change (`a.txt`) and two staged ones (`gone.txt`, `noeol.txt`).
+fn make_dirty_repo(name: &str) -> PathBuf {
+    let dir = make_commit_repo(name);
+    std::fs::write(dir.join("gone.txt"), "bye\nstaged\n").unwrap();
+    std::fs::write(dir.join("noeol.txt"), "a\nstaged").unwrap();
+    run(&dir, &["add", "gone.txt", "noeol.txt"]);
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    dir
+}
+
+#[test]
+fn a_clean_repository_still_has_both_artificial_rows_and_selects_head() {
+    let dir = make_commit_repo("artificial-clean");
+    let mut h = open_app(&dir);
+    wait_counts(
+        &mut h,
+        0,
+        &["Working directory: no changes", "Commit index: no changes"],
+    );
+    // Above HEAD, the working directory first.
+    let top = |subject: &str| row(&h, subject).rect().top();
+    assert!(top(WORK_TREE_ROW) < top(INDEX_ROW));
+    assert!(top(INDEX_ROW) < top("Base"));
+    assert_eq!(selected_subject(&h), "Base");
+    assert_eq!(h.state().repo().unwrap().commit_count(), 1);
+
+    // They are rows like any other for the keyboard.
+    tap(&mut h, Key::ArrowUp);
+    assert_eq!(selected_subject(&h), INDEX_ROW);
+    tap(&mut h, Key::ArrowUp);
+    assert_eq!(selected_subject(&h), WORK_TREE_ROW);
+    tap(&mut h, Key::End);
+    assert_eq!(selected_subject(&h), "Base");
+    // HEAD's child is the index, which its Commit tab names.
+    h.get_by_role_and_label(Role::Label, INDEX_ROW);
+    tap(&mut h, Key::Home);
+    assert_eq!(selected_subject(&h), WORK_TREE_ROW);
+
+    // The selection stays on the row across a reload.
+    h.key_press(Key::F5);
+    h.step();
+    wait_until(&mut h, "the reload", loaded);
+    h.run();
+    assert_eq!(selected_subject(&h), WORK_TREE_ROW);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_empty_repository_lists_its_changes_too() {
+    let dir = temp_dir("artificial-unborn");
+    run(&dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let mut h = open_app(&dir);
+    wait_counts(
+        &mut h,
+        1,
+        &["Working directory: New 1", "Commit index: no changes"],
+    );
+    row(&h, INDEX_ROW);
+    assert_eq!(h.state().repo().unwrap().commit_count(), 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_artificial_rows_count_and_show_their_changes() {
+    let dir = make_dirty_repo("artificial-dirty");
+    let mut h = open_app(&dir);
+    wait_counts(
+        &mut h,
+        3,
+        &["Working directory: Changed 1", "Commit index: Changed 2"],
+    );
+    // The tooltip names the files.
+    h.get_by_role_and_label(Role::Label, "Commit index: Changed 2")
+        .hover();
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "2 changed files\n- gone.txt\n- noeol.txt",
+    );
+
+    // Unstaged changes: the work tree against the index.
+    row(&h, WORK_TREE_ROW).click();
+    h.run();
+    // The Commit tab says who would commit; there is no hash yet.
+    h.get_by_label("Grace Hopper <grace@example.com>");
+    assert!(!has(&h, Role::Label, "Commit hash:"));
+    click(&mut h, Role::Tab, "Diff");
+    wait_for_label(&mut h, Role::ListItem, "+TWO");
+    assert!(has(&h, Role::ListItem, "a.txt"));
+    assert!(!has(&h, Role::ListItem, "gone.txt"));
+    assert!(!has(&h, Role::ListItem, "noeol.txt"));
+
+    // Staged changes: the index against HEAD.
+    row(&h, INDEX_ROW).click();
+    wait_for_label(&mut h, Role::ListItem, "+staged");
+    assert!(has(&h, Role::ListItem, "gone.txt"));
+    assert!(has(&h, Role::ListItem, "noeol.txt"));
+    assert!(!has(&h, Role::ListItem, "a.txt"));
+
+    // An edit to a file that was changed already shows after F5.
+    row(&h, WORK_TREE_ROW).click();
+    wait_for_label(&mut h, Role::ListItem, "+TWO");
+    std::fs::write(dir.join("a.txt"), "one\nTOO\nthree\n").unwrap();
+    h.key_press(Key::F5);
+    h.step();
+    wait_for_label(&mut h, Role::ListItem, "+TOO");
+
+    // The file tree lists the index's files; the working directory's are read from disk.
+    std::fs::write(dir.join("untracked.txt"), "u\n").unwrap();
+    h.key_press(Key::F5);
+    h.step();
+    wait_counts(
+        &mut h,
+        4,
+        &[
+            "Working directory: Changed 1",
+            "Working directory: New 1",
+            "Commit index: Changed 2",
+        ],
+    );
+    click(&mut h, Role::Tab, "File tree");
+    click(&mut h, Role::TreeItem, "a.txt");
+    wait_for_label(&mut h, Role::ListItem, "TOO");
+    assert!(!has(&h, Role::TreeItem, "untracked.txt"));
+    row(&h, INDEX_ROW).click();
+    wait_for_label(&mut h, Role::ListItem, "two");
+    assert!(!has(&h, Role::ListItem, "TOO"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_counts_follow_the_commit_dialog_f5_and_the_window_focus() {
+    let dir = make_commit_repo("artificial-refresh");
+    let mut h = open_app(&dir);
+    let clean = ["Working directory: no changes", "Commit index: no changes"];
+    wait_counts(&mut h, 0, &clean);
+
+    // A change from outside: F5.
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    h.key_press(Key::F5);
+    h.step();
+    wait_counts(
+        &mut h,
+        1,
+        &["Working directory: Changed 1", "Commit index: no changes"],
+    );
+
+    // Or by coming back to the window.
+    std::fs::remove_file(dir.join("gone.txt")).unwrap();
+    h.input_mut().focused = false;
+    h.step();
+    h.input_mut().focused = true;
+    h.step();
+    wait_counts(
+        &mut h,
+        2,
+        &[
+            "Working directory: Changed 1",
+            "Working directory: Deleted 1",
+            "Commit index: no changes",
+        ],
+    );
+
+    // Staging in the commit dialog updates the rows behind it, and so does committing.
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "gone.txt"], &[]);
+    double_click_file(&mut h, UNSTAGED, "a.txt");
+    wait_files(&mut h, &["gone.txt"], &["a.txt"]);
+    wait_counts(
+        &mut h,
+        2,
+        &["Working directory: Deleted 1", "Commit index: Changed 1"],
+    );
+    type_message(&mut h, "Second");
+    dialog_button(&h, "Commit").click();
+    wait_for(&mut h, "the commit", dialog_closed);
+    wait_counts(
+        &mut h,
+        1,
+        &["Working directory: Deleted 1", "Commit index: no changes"],
+    );
+    wait_until(&mut h, "the reload", loaded);
+    h.run();
+    assert!(row(&h, INDEX_ROW).rect().top() < row(&h, "Second").rect().top());
+    assert_eq!(selected_subject(&h), "Second");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_menu_of_an_artificial_row_commits_and_resets() {
+    let dir = make_dirty_repo("artificial-menu");
+    std::fs::write(dir.join("untracked.txt"), "u\n").unwrap();
+    let mut h = open_app(&dir);
+    let all = [
+        "Working directory: Changed 1",
+        "Working directory: New 1",
+        "Commit index: Changed 2",
+    ];
+    wait_counts(&mut h, 4, &all);
+
+    row(&h, INDEX_ROW).click_secondary();
+    h.step();
+    h.step();
+    assert_eq!(selected_subject(&h), INDEX_ROW);
+    let disabled = |h: &Harness<'_, GitExtApp>, item: &str| {
+        h.get_by_role_and_label(Role::MenuItem, item)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(disabled(&h, "Stash"));
+    assert!(!has(&h, Role::MenuItem, "Create new branch here..."));
+    click(&mut h, Role::MenuItem, "Commit...");
+    wait_files(
+        &mut h,
+        &["a.txt", "untracked.txt"],
+        &["gone.txt", "noeol.txt"],
+    );
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(dialog_closed(&h));
+
+    // Reset of the working directory: asks, keeps the new file and the index.
+    pick_from_menu(&mut h, Role::ListItem, WORK_TREE_ROW, "Reset changes...");
+    wait_for_label(&mut h, Role::Button, "Reset");
+    click(&mut h, Role::Button, "Cancel");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "one\nTWO\nthree\n"
+    );
+    pick_from_menu(&mut h, Role::ListItem, WORK_TREE_ROW, "Reset changes...");
+    click(&mut h, Role::Button, "Reset");
+    wait_counts(
+        &mut h,
+        3,
+        &["Working directory: New 1", "Commit index: Changed 2"],
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    assert!(dir.join("untracked.txt").exists());
+
+    // Of the index: everything back to HEAD, new files too when asked.
+    pick_from_menu(&mut h, Role::ListItem, INDEX_ROW, "Reset changes...");
+    click(
+        &mut h,
+        Role::CheckBox,
+        "Also delete new files and/or directories",
+    );
+    click(&mut h, Role::Button, "Reset");
+    wait_counts(
+        &mut h,
+        0,
+        &["Working directory: no changes", "Commit index: no changes"],
+    );
+    assert!(!dir.join("untracked.txt").exists());
+    assert_eq!(run(&dir, &["status", "--porcelain"]), "");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn artificial_rows_can_be_switched_off() {
+    let dir = make_dirty_repo("artificial-off");
+    let conf = temp_dir("artificial-off-cfg");
+    std::fs::write(conf.join("grid.txt"), "show_artificial_commits=no\n").unwrap();
+    let mut h = open_configured(&conf, &dir);
+    // The button still counts.
+    wait_for(&mut h, "the status", |h| commit_text(h) == "Commit (3)");
+    assert!(!has(&h, Role::ListItem, WORK_TREE_ROW));
+    assert!(!has(&h, Role::ListItem, INDEX_ROW));
+    tap(&mut h, Key::Home);
+    assert_eq!(selected_subject(&h), "Base");
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(conf);
 }

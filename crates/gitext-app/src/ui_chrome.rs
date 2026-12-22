@@ -18,6 +18,7 @@ use egui::{
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
+use crate::artificial::{commit_button, is_artificial};
 use crate::branch_menu;
 use crate::branch_ops::BranchCommand;
 use crate::browse::Tab;
@@ -534,7 +535,9 @@ fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
 
 fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
     let has_repo = app.repo.is_some();
+    // The artificial rows cannot be branched from or checked out.
     let selected = app.repo.as_ref().and_then(|r| r.selected);
+    let selected = selected.filter(|&id| !is_artificial(id));
     let current = app
         .repo
         .as_ref()
@@ -1143,7 +1146,8 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             let tracking = app.repo.as_ref().and_then(RepoView::current_tracking);
             push_button(ui, tracking, actions);
             let tooltip = "Commit (Ctrl+Space)";
-            if widgets::toolbar_button_text(ui, Icon::CommitClean, "Commit", tooltip).clicked() {
+            let (icon, text) = commit_button(app.repo.as_ref().and_then(RepoView::status));
+            if widgets::toolbar_button_text(ui, icon, &text, tooltip).clicked() {
                 actions.push(Action::OpenCommit);
             }
             split_button(ui, Icon::Stash, None, &not_yet("Manage stashes"));

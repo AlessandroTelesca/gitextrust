@@ -28,6 +28,7 @@
 //! | Branches: list, create, checkout, delete, rename | [`list_branches`], [`create_branch`], [`checkout`], [`delete_branches`], [`rename_branch`] | `FormCheckoutBranch`, `FormCreateBranch`, `FormDeleteBranch`, `FormRenameBranch` |
 //! | Commit and amend | [`commit`](fn@commit), [`last_commit_message`], [`commit_template`] | `Commands.Commit`, `CommitMessageManager`, `CommitTemplateManager` |
 //! | Browse a commit's files | [`list_tree`], [`read_file`], [`is_binary`] | `Git/GitTreeParser.cs` |
+//! | Browse the index | [`list_index`] | `Git/GitModule.cs` `GetTree` |
 //! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
@@ -149,7 +150,8 @@ pub use status::{
     WorkTreeStatus, parse_status, status,
 };
 pub use tree::{
-    BINARY_PROBE_LEN, EntryKind, TreeEntry, is_binary, list_tree, parse_tree, read_blob, read_file,
+    BINARY_PROBE_LEN, EntryKind, TreeEntry, is_binary, list_index, list_tree, parse_tree,
+    read_blob, read_file,
 };
 pub use worktree::{
     ResetReport, reset_paths_worktree, stage_paths, staged_diff, unstage_paths, unstaged_diff,

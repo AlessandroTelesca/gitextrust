@@ -13,7 +13,7 @@ use egui::{
 };
 use gitext_git::{
     ChangeStatus, ChangedFile, CommandCache, DiffSpec, FileDiff, GitRunner, LineKind, ObjectId,
-    PatchOptions, changed_files, file_diff,
+    PatchOptions, StatusOptions, changed_files, file_diff, staged_diff, status, unstaged_diff,
 };
 use gitext_ui::diff_view::{
     DiffBuilder, DiffDocument, DiffView, DiffViewState, ViewMessage, show_message,
@@ -22,6 +22,7 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, fonts, icons, widgets};
 use regex::{Regex, RegexBuilder};
 
+use crate::artificial::{Artificial, is_artificial};
 use crate::browse::{
     Browse, ListScroll, Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
 };
@@ -144,8 +145,12 @@ pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>, w
         note(ui, "No revision selected");
         return;
     };
-    let files = browse.diff.files.get(&commit).cloned();
-    if files.is_none() {
+    let artificial = Artificial::of(commit);
+    let files = match artificial {
+        Some(which) => browse.artificial_files(which),
+        None => browse.diff.files.get(&commit).cloned(),
+    };
+    if files.is_none() && artificial.is_none() {
         browse.loader.request(Slot::Files, move |runner, cache| {
             Loaded::Files(commit, load_files(runner, cache, commit))
         });
@@ -236,20 +241,31 @@ fn open_request(kind: WindowKind, commit: ObjectId, file: &ChangedFile) -> Optio
     } else {
         PathKind::File
     };
-    // There is nothing to blame in a file the commit deleted, nor in a submodule.
-    if kind == WindowKind::Blame && !can_blame(file) {
+    if kind == WindowKind::History && !has_history(commit, file) {
         return None;
     }
+    // There is nothing to blame in a file the commit deleted, nor in a submodule.
+    if kind == WindowKind::Blame && !can_blame(commit, file) {
+        return None;
+    }
+    // A rename that is not committed: HEAD knows the file by its old name.
+    let old_path = file.old_path.as_ref().filter(|_| is_artificial(commit));
     Some(OpenRequest {
         kind,
         commit,
-        path: file.path.clone(),
+        path: old_path.unwrap_or(&file.path).clone(),
         path_kind,
     })
 }
 
-fn can_blame(file: &ChangedFile) -> bool {
-    !file.is_submodule && file.status != ChangeStatus::Deleted
+/// Blaming the work tree or the index is not ported yet.
+fn can_blame(commit: ObjectId, file: &ChangedFile) -> bool {
+    !is_artificial(commit) && !file.is_submodule && file.status != ChangeStatus::Deleted
+}
+
+/// A new file of the work tree or the index has no history yet.
+fn has_history(commit: ObjectId, file: &ChangedFile) -> bool {
+    !is_artificial(commit) || file.status != ChangeStatus::Added
 }
 
 /// The filter box and the flat list of files. Returns a window the user asked for.
@@ -367,13 +383,18 @@ fn file_list(
                     focused = true;
                 }
                 context_menu(&response, |ui| {
-                    let history =
-                        menu_item(ui, Some(Icon::FileHistory), "File history", Some("H"), true);
+                    let history = menu_item(
+                        ui,
+                        Some(Icon::FileHistory),
+                        "File history",
+                        Some("H"),
+                        has_history(commit, file),
+                    );
                     if history.clicked() {
                         open = open_request(WindowKind::History, commit, file);
                     }
-                    let blame =
-                        menu_item(ui, Some(Icon::Blame), "Blame", Some("B"), can_blame(file));
+                    let can_blame = can_blame(commit, file);
+                    let blame = menu_item(ui, Some(Icon::Blame), "Blame", Some("B"), can_blame);
                     if blame.clicked() {
                         open = open_request(WindowKind::Blame, commit, file);
                     }
@@ -548,16 +569,38 @@ pub(crate) fn patch_view(
     }
 }
 
+/// Read the patch of one file: of a commit, or of the work tree or the index.
+fn read_diff(
+    runner: &GitRunner,
+    cache: &CommandCache,
+    key: &DiffKey,
+) -> gitext_git::Result<FileDiff> {
+    let options = PatchOptions::default();
+    let Some(which) = Artificial::of(key.commit) else {
+        return file_diff(
+            runner,
+            cache,
+            &DiffSpec::new(key.commit),
+            &key.path,
+            key.old_path.as_deref(),
+            &options,
+        );
+    };
+    // The entry says how to diff the file; gone from the status, it has no changes.
+    match status(runner, &StatusOptions::default())?.entry(&key.path) {
+        Some(entry) if which == Artificial::Index && entry.staged.is_some() => {
+            staged_diff(runner, entry, &options)
+        }
+        Some(entry) if which == Artificial::WorkTree && entry.unstaged.is_some() => {
+            unstaged_diff(runner, entry, &options)
+        }
+        _ => Ok(FileDiff::default()),
+    }
+}
+
 /// Read and lay out one patch (slow for large ones: the changed words are matched here).
 fn load_diff(runner: &GitRunner, cache: &CommandCache, key: &DiffKey, force: bool) -> DiffContent {
-    let diff = file_diff(
-        runner,
-        cache,
-        &DiffSpec::new(key.commit),
-        &key.path,
-        key.old_path.as_deref(),
-        &PatchOptions::default(),
-    );
+    let diff = read_diff(runner, cache, key);
     let size = |d: &FileDiff| d.raw.len() as u64;
     match diff {
         Err(e) => DiffContent::Message(ViewMessage::Text(e.to_string())),

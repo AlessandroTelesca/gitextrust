@@ -1,5 +1,5 @@
-//! Persistent user settings: the recent repositories list, the window geometry and the answers
-//! of the checkout, pull and push dialogs.
+//! Persistent user settings: the recent repositories list, the window geometry, the settings of
+//! the revision grid and the answers of the checkout, pull and push dialogs.
 //!
 //! Files live in `$XDG_CONFIG_HOME/gitextrust/` (default `~/.config/gitextrust/`). The directory
 //! is injectable ([`ConfigDir::new`]) so tests never touch the real home.
@@ -152,6 +152,39 @@ impl CheckoutPrefs {
             None => {}
         }
         let _ = dir.write(Self::FILE, &text);
+    }
+}
+
+/// Settings of the revision grid (`grid.txt`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridPrefs {
+    /// GE's `RevisionGraphShowArtificialCommits`: the working directory and commit index rows.
+    pub show_artificial_commits: bool,
+}
+
+impl Default for GridPrefs {
+    fn default() -> Self {
+        Self {
+            show_artificial_commits: true,
+        }
+    }
+}
+
+impl GridPrefs {
+    const FILE: &'static str = "grid.txt";
+
+    /// Read the saved settings; anything absent or unknown keeps its default.
+    pub fn load(dir: &ConfigDir) -> Self {
+        let mut prefs = Self::default();
+        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
+        for line in text.lines() {
+            match line.trim() {
+                "show_artificial_commits=yes" => prefs.show_artificial_commits = true,
+                "show_artificial_commits=no" => prefs.show_artificial_commits = false,
+                _ => {}
+            }
+        }
+        prefs
     }
 }
 
