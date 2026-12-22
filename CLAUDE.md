@@ -30,7 +30,8 @@ modelled on the user's own rig in `~/GIT/simple-screensharing/client/scripts/hs-
 4. `scp` the PNGs from `~/.cache/gitextrust-gx-hs/shots/` back to `/home/claude/work/gitextrust-target/shots/`.
 5. Review them with a vision-capable model against the Git Extensions 6.x light theme.
 
-Subcommands: `run|up|app|shot|full|key|rep|click|info|down` (header of the script has the usage).
+Subcommands: `run|up|app|shot|full|key|rep|click|drag|kbd|info|down` (header of the script has the
+usage).
 Env defaults: `GX_HS_NAME=gx-hs`, `SCRATCH=~/.cache/gitextrust-$GX_HS_NAME`,
 `GX_BIN=~/.local/bin/gitextrust`, `GX_REPO=~/GIT/stGeoARgen`, `GX_CLICK_START` / `GX_CLICK_HELP` / `GX_CLICK_ABOUT` ("x y",
 window-relative). Test repo: `/home/alessandrot/GIT/stGeoARgen` (user's repo, ~396 commits, 64 refs),
@@ -54,11 +55,17 @@ window first, and measure `X Y` from its corner. `key` and `rep` go to the focus
   a private `XDG_CONFIG_HOME` (the user's `~/.config/gitextrust` stays untouched), no real D-Bus.
 - Find the window: `swaymsg -t get_tree`, match by pid.
 - Screenshots: `grim -g "X,Y WxH"` (window) or `grim -o HEADLESS-1` (full output).
-- Keys: `wtype -k Shift_L -s 300 ...`. Plain wtype drops the first key in headless sway, so a
-  Shift_L warm-up goes first. Repeated keys need ~250 ms gaps (`rep KEY N`) or egui coalesces them.
+- Keys: `wtype -k F13 -s 300 ...`. Plain wtype drops the first key in headless sway, so an F13
+  warm-up goes first. Do not warm up with a modifier: wtype's first key gets evdev code 1, so
+  `-k Shift_L` reached the app as **Escape**. Keyboard results of test passes made before this was
+  fixed (builds up to bcdf0a392) may include a stray Escape before each `key`/`rep`. Repeated keys
+  need ~250 ms gaps (`rep KEY N`) or egui coalesces them.
+- Keyboard focus: headless sway has no keyboard between wtype runs, so the app would see no focus
+  changes. `up` starts a held virtual keyboard (`kbd up`, one hour; `down` stops it).
 - Clicks: headless sway has no pointer. The script builds the rig's `hs-vptr.c` (virtual pointer,
   from `~/GIT/simple-screensharing/client/scripts/`) into scratch with wayland-scanner + gcc, then
-  uses `swaymsg seat - cursor set/press/release button1`.
+  uses `swaymsg seat - cursor set/press/release button1`. `drag` has its own small pointer client,
+  built into scratch at `up`.
 
 ### Safety rules (must)
 

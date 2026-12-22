@@ -6,18 +6,21 @@
 #
 # Modelled on the user's own headless sway rig in ~/GIT/simple-screensharing/client/scripts/
 # (hs-lib.sh, hs-rig.sh, hs-drive.sh, hs-vptr.c): a private XDG_RUNTIME_DIR, sway with WLR_BACKENDS=headless, absolute
-# WAYLAND_DISPLAY, wtype with the Shift_L warm-up key, clicks through sway's own seat cursor
-# (`swaymsg seat - cursor set/press`) plus hs-vptr.c (a virtual pointer so the seat grows a
-# pointer capability). Nothing from the real desktop (WAYLAND_DISPLAY, DISPLAY, D-Bus) is reused.
+# WAYLAND_DISPLAY, wtype with an F13 warm-up key, a held virtual keyboard, clicks through sway's
+# own seat cursor (`swaymsg seat - cursor set/press`) plus hs-vptr.c (a virtual pointer so the seat
+# grows a pointer capability). Nothing from the real desktop (WAYLAND_DISPLAY, DISPLAY, D-Bus) is
+# reused.
 #
 # Usage (on nobara):   hs-shots.sh run            full capture sequence, then tear down
-#                      hs-shots.sh up             start sway only (state in $SCRATCH/hs.env)
+#                      hs-shots.sh up             start sway and the held keyboard (no app)
 #                      hs-shots.sh app [PATH]     start gitextrust (kills a previous one)
 #                      hs-shots.sh shot NAME [WINDOW]   window-only grab -> $SHOTS/NAME.png
 #                      hs-shots.sh full NAME      whole-output grab
-#                      hs-shots.sh key ...        wtype args (Shift_L warm-up added)
+#                      hs-shots.sh key ...        wtype args (F13 warm-up added)
 #                      hs-shots.sh rep KEY N      press KEY N times, 250 ms apart
 #                      hs-shots.sh click X Y [WINDOW]   focus the window, click, window-relative
+#                      hs-shots.sh drag X1 Y1 X2 Y2 [WINDOW]   press at 1, move to 2, release
+#                      hs-shots.sh kbd up|down    the held virtual keyboard (`up` starts it)
 #                      hs-shots.sh info           list the windows: index, size, title
 #                      hs-shots.sh down           tear everything down
 # WINDOW: an index from `info` (0, the default, is the main window; then in the order they opened)
@@ -40,7 +43,8 @@ ENVF="$SCRATCH/hs.env"
 PIDS="$SCRATCH/hs.pids"
 log() { echo "[hs-shots] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
-mkdir -p "$SCRATCH" "$SHOTS"
+mkdir -p "$SCRATCH/tmp" "$SHOTS"
+export TMPDIR="$SCRATCH/tmp"   # gcc's and the shell's temporary files stay out of /tmp
 # Without a terminal on stdin, rm never asks.
 remove_dirs() { local d; for d in "$@"; do [ -d "$d" ] && rm -r -- "$d" </dev/null; done; return 0; }
 
@@ -59,10 +63,67 @@ kill_group() {   # kill_group NAME: only the process group we started (pgid == s
   kill -KILL -- "-$p" 2>/dev/null; return 0
 }
 down() {
-  [[ -f "$PIDS" ]] && for n in app vptr sway; do kill_group $n; done
+  [[ -f "$PIDS" ]] && for n in app kbd vptr sway; do kill_group $n; done
   : >"$PIDS" 2>/dev/null; remove_dirs "$RT"; return 0
 }
 wait_for() { local s="$1"; shift; for ((i=0;i<s*5;i++)); do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; done; return 1; }
+
+# Headless sway has a keyboard only while a wtype runs, so between runs no window has the keyboard
+# focus and the app sees no focus changes. This one is held for an hour (restart: kbd down, kbd up).
+kbd() {   # kbd up|down
+  case "$1" in
+    up) rig_env
+        [[ -n "$(pid_of kbd)" ]] && kill -0 "$(pid_of kbd)" 2>/dev/null && return 0
+        sed -i '/^kbd /d' "$PIDS"; spawn kbd wtype -k F13 -s 3600000; sleep 1 ;;
+    down) kill_group kbd; sed -i '/^kbd /d' "$PIDS" ;;
+    *) die "kbd up|down" ;;
+  esac
+}
+
+# A drag needs its own pointer client: press, move in steps, release (output coordinates).
+build_drag() {
+  cat >"$SCRATCH/bin/hs-drag.c" <<'C'
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include "hs-vptr-protocol.h"
+static struct zwlr_virtual_pointer_manager_v1 *mgr;
+static struct wl_seat *seat;
+static void on_global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t ver) {
+  (void)d; (void)ver;
+  if (!strcmp(iface, zwlr_virtual_pointer_manager_v1_interface.name))
+    mgr = wl_registry_bind(r, name, &zwlr_virtual_pointer_manager_v1_interface, 1);
+  else if (!strcmp(iface, "wl_seat") && !seat) seat = wl_registry_bind(r, name, &wl_seat_interface, 1);
+}
+static void on_remove(void *d, struct wl_registry *r, uint32_t name) { (void)d; (void)r; (void)name; }
+static const struct wl_registry_listener rl = { on_global, on_remove };
+int main(int argc, char **argv) {
+  if (argc != 5) return 2;
+  int x1 = atoi(argv[1]), y1 = atoi(argv[2]), x2 = atoi(argv[3]), y2 = atoi(argv[4]);
+  struct wl_display *dpy = wl_display_connect(NULL);
+  if (!dpy) return 1;
+  struct wl_registry *reg = wl_display_get_registry(dpy);
+  wl_registry_add_listener(reg, &rl, NULL);
+  wl_display_roundtrip(dpy);
+  if (!mgr || !seat) return 1;
+  struct zwlr_virtual_pointer_v1 *vp = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(mgr, seat);
+  uint32_t t = 1;
+#define STEP() do { zwlr_virtual_pointer_v1_frame(vp); wl_display_roundtrip(dpy); usleep(120000); t += 120; } while (0)
+  zwlr_virtual_pointer_v1_motion_absolute(vp, t, x1, y1, 1920, 1080); STEP();
+  zwlr_virtual_pointer_v1_button(vp, t, 272, 1); STEP();
+  for (int i = 1; i <= 8; i++) {
+    zwlr_virtual_pointer_v1_motion_absolute(vp, t, x1 + (x2 - x1) * i / 8, y1 + (y2 - y1) * i / 8, 1920, 1080); STEP();
+  }
+  usleep(300000);
+  zwlr_virtual_pointer_v1_button(vp, t, 272, 0); STEP();
+  zwlr_virtual_pointer_v1_destroy(vp);
+  wl_display_roundtrip(dpy);
+  return 0;
+}
+C
+  gcc -O1 -I"$SCRATCH/bin" -o "$SCRATCH/bin/hs-drag" "$SCRATCH/bin/hs-drag.c" "$SCRATCH/bin/hs-vptr-protocol.c" -lwayland-client
+}
 
 up() {
   [[ -n "$(pid_of sway)" ]] && kill -0 "$(pid_of sway)" 2>/dev/null && return 0
@@ -91,7 +152,9 @@ CONF
       && spawn vptr "$SCRATCH/bin/hs-vptr" \
       && wait_for 10 bash -c "swaymsg -t get_seats | jq -e '(.[0].capabilities % 2) == 1'" \
       || log "WARNING: no virtual pointer: clicks will not work"
+    build_drag || log "WARNING: no drag helper: drag will not work"
   else log "WARNING: $VPTR_SRC/hs-vptr.c missing: clicks will not work"; fi
+  kbd up
   log "sway up: $(swaymsg -t get_outputs | jq -r '.[0] | "\(.name) \(.current_mode.width)x\(.current_mode.height)"')"
 }
 
@@ -125,9 +188,11 @@ grab() {   # grab NAME [WINDOW]
   local r x y w h; r="$(win_rect "${2:-}")" || die "no window '${2:-0}'"; read -r x y w h <<<"$r"
   grim -g "$x,$y ${w}x${h}" "$SHOTS/$1.png"; log "shot $1 (${w}x${h})"; }
 fullgrab() { rig_env; grim -o HEADLESS-1 "$SHOTS/$1.png"; log "full $1"; }
-key() { rig_env; wtype -k Shift_L -s 300 "$@"; sleep 1.2; }
+# Plain wtype drops its first key in headless sway, so F13 goes first. Not Shift_L: wtype's first
+# key gets evdev code 1, which the app reads as Escape when the key itself means nothing to it.
+key() { rig_env; wtype -k F13 -s 300 "$@"; sleep 1.2; }
 rep() {   # rep KEY N: N presses of KEY, 250 ms apart (egui coalesces keys sent in one frame)
-  rig_env; local a=(-k Shift_L -s 300) i; for ((i=0;i<$2;i++)); do a+=(-k "$1" -s 250); done
+  rig_env; local a=(-k F13 -s 300) i; for ((i=0;i<$2;i++)); do a+=(-k "$1" -s 250); done
   wtype "${a[@]}"; sleep 1.2; }
 click() {   # click X Y [WINDOW] (window-relative)
   rig_env; [[ -z "${3:-}" ]] || focus "$3"
@@ -136,6 +201,10 @@ click() {   # click X Y [WINDOW] (window-relative)
   swaymsg "seat - cursor press button1" >/dev/null; sleep 0.1
   swaymsg "seat - cursor release button1" >/dev/null; sleep 1.2
 }
+drag() {   # drag X1 Y1 X2 Y2 [WINDOW] (window-relative)
+  rig_env; [[ -z "${5:-}" ]] || focus "$5"
+  local r x y w h; r="$(win_rect "${5:-}")" || die "no window '${5:-0}'"; read -r x y w h <<<"$r"
+  "$SCRATCH/bin/hs-drag" $((x+$1)) $((y+$2)) $((x+$3)) $((y+$4)) || die "drag failed"; sleep 1; }
 tree_info() { rig_env; wins_json "$(pid_of app)" | jq -r 'to_entries[] | "\(.key): app_id=\(.value.app_id) name=\(.value.name) window_rect=\(.value.window_rect.width)x\(.value.window_rect.height) floating=\(.value.type)"'; }
 
 run() {
@@ -150,7 +219,7 @@ run() {
   key -k End;                   sleep 1; grab 06-end
   key -k Home
   click ${GX_CLICK_START:-20 14};  grab 07-menu-start; key -k Escape
-  rig_env; wtype -k Shift_L -s 300 -M ctrl -k o -m ctrl; sleep 2; grab 08-open-dialog; key -k Escape
+  rig_env; wtype -k F13 -s 300 -M ctrl -k o -m ctrl; sleep 2; grab 08-open-dialog; key -k Escape
   click ${GX_CLICK_HELP:-382 14};  grab 09a-menu-help
   click ${GX_CLICK_ABOUT:-408 181}; grab 09-about; key -k Escape
   swaymsg "[pid=$(pid_of app)] fullscreen enable" >/dev/null; sleep 2; grab 10-tiled
@@ -166,6 +235,8 @@ case "${1:-run}" in
   key) shift; key "$@" ;;
   rep) rep "$2" "$3" ;;
   click) click "$2" "$3" "${4:-}" ;;
+  drag) drag "$2" "$3" "$4" "$5" "${6:-}" ;;
+  kbd) kbd "${2:-}" ;;
   info) tree_info ;;
   down) down ;;
   *) die "unknown command $1" ;;
