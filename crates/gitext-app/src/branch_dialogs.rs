@@ -116,6 +116,11 @@ impl NameField {
         (!known && self.checking.is_none()).then(|| self.text.clone())
     }
 
+    /// The branches changed: what is known about the name may not hold any more.
+    fn recheck(&mut self) {
+        self.checked = None;
+    }
+
     fn checked(&mut self, name: String, result: Result<(), String>) {
         if self.checking.as_ref() == Some(&name) {
             self.checking = None;
@@ -209,6 +214,12 @@ fn current_branch(refs: Option<&RefsSnapshot>) -> Option<String> {
     head.branch_short_name().map(str::to_owned)
 }
 
+/// The names in the delete dialog's box. Only spaces separate them: git allows other white
+/// space, such as U+00A0 or U+3000, inside a name.
+fn typed_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(' ').filter(|n| !n.is_empty())
+}
+
 /// The name GE proposes for a branch at `id`: that of its first branch, else of its first tag,
 /// without the remote.
 fn proposed_name(refs: &RefsSnapshot, id: &ObjectId) -> Option<String> {
@@ -240,8 +251,7 @@ fn revision_of(text: &str, preset: Option<&(String, ObjectId)>) -> String {
 
 impl Dialog {
     /// The dialog of `command`; [`BranchCommand::Checkout`] is built by [`Dialog::checkout`].
-    pub(crate) fn new(command: BranchCommand, repo: &RepoView) -> Option<Self> {
-        let refs = repo.refs.as_deref();
+    pub(crate) fn new(command: BranchCommand, refs: Option<&RefsSnapshot>) -> Option<Self> {
         let head = refs.and_then(|r| r.head.id);
         Some(match command {
             BranchCommand::Checkout { .. } => return None,
@@ -340,8 +350,52 @@ impl Dialog {
     }
 
     pub(crate) fn name_checked(&mut self, name: String, result: Result<(), String>) {
-        if let Some(field) = self.name_field() {
-            field.checked(name, result);
+        // Not `name_field`: the custom name's option may have been switched away while the
+        // check ran, and the field must still learn that it is over.
+        let field = match self {
+            Self::Create(d) => &mut d.name,
+            Self::Rename(d) => &mut d.name,
+            Self::Checkout(d) => &mut d.custom,
+            Self::Delete(_) | Self::Revision(_) => return,
+        };
+        field.checked(name, result);
+    }
+
+    /// The branch the typed name is to replace.
+    pub(crate) fn renamed_branch(&self) -> Option<&str> {
+        match self {
+            Self::Rename(d) => Some(&d.old),
+            _ => None,
+        }
+    }
+
+    /// Take over the refs as they are after a failed command, which may have done a part of it.
+    pub(crate) fn refresh(&mut self, refs: &RefsSnapshot) {
+        match self {
+            Self::Create(d) => d.name.recheck(),
+            Self::Rename(d) => d.name.recheck(),
+            Self::Checkout(d) => {
+                d.locals = ref_names(Some(refs), RefKind::LocalBranch);
+                d.remotes = ref_names(Some(refs), RefKind::RemoteBranch);
+                d.custom.recheck();
+                // Read the proposals for the selected remote branch again.
+                d.asked = None;
+            }
+            Self::Delete(d) => {
+                let branches = ref_names(Some(refs), RefKind::LocalBranch);
+                let gone: Vec<&String> = d
+                    .branches
+                    .iter()
+                    .filter(|b| !branches.contains(b))
+                    .collect();
+                let left: Vec<&str> = typed_names(&d.text)
+                    .filter(|n| !gone.iter().any(|g| g == n))
+                    .collect();
+                d.text = left.join(" ");
+                d.branches = branches;
+                d.current = current_branch(Some(refs));
+            }
+            Self::Revision(_) => {}
         }
     }
 
@@ -400,7 +454,10 @@ impl Dialog {
 /// The default button, right-aligned at the bottom. `true` when clicked.
 fn default_button(ui: &mut Ui, icon: Option<Icon>, text: &str, width: f32, enabled: bool) -> bool {
     ui.add_space(8.0);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    // A row of its own height: a plain right-to-left layout would take all the height the dialog
+    // had last frame, so every row under it (the spinner) would make the dialog grow for good.
+    let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
         let button = match icon {
             Some(icon) => egui::Button::image_and_text(icons::image(ui.ctx(), icon), text),
             None => egui::Button::new(text),
@@ -718,7 +775,14 @@ impl CheckoutDialog {
     ) {
         match names {
             Ok(names) if branch == self.branch => {
-                self.custom = NameField::new(names.custom.clone(), None, false);
+                // Reading them again keeps a custom name the user has typed.
+                let typed = matches!(
+                    &self.names,
+                    Some((old, proposed)) if *old == branch && proposed.custom != self.custom.text
+                );
+                if !typed {
+                    self.custom = NameField::new(names.custom.clone(), None, false);
+                }
                 self.names = Some((branch, names));
             }
             Ok(_) => {}
@@ -930,7 +994,7 @@ impl DeleteDialog {
         if !submit {
             return DialogResult::Open;
         }
-        let names: Vec<String> = self.text.split_whitespace().map(str::to_owned).collect();
+        let names: Vec<String> = typed_names(&self.text).map(str::to_owned).collect();
         if names.is_empty() {
             return DialogResult::Open;
         }
@@ -968,7 +1032,7 @@ impl DeleteDialog {
                 ui.set_width(field.width() - 10.0);
                 widgets::scroll_area(ui, ScrollArea::vertical().max_height(200.0), |ui| {
                     for branch in &self.branches {
-                        let mut names: Vec<&str> = self.text.split_whitespace().collect();
+                        let mut names: Vec<&str> = typed_names(&self.text).collect();
                         let mut checked = names.contains(&branch.as_str());
                         if ui.checkbox(&mut checked, branch).changed() {
                             if checked {
@@ -1051,5 +1115,29 @@ impl RevisionDialog {
             },
             confirmed: false,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_check_ends_even_if_its_option_was_switched_away() {
+        let mut dialog = Dialog::checkout(None, None, true, false, LocalChanges::Keep);
+        let choose = |dialog: &mut Dialog, choice: RemoteChoice, name: &str| {
+            let Dialog::Checkout(d) = dialog else {
+                unreachable!()
+            };
+            d.choice = choice;
+            d.custom.text = name.to_owned();
+        };
+        choose(&mut dialog, RemoteChoice::Custom, "one");
+        let name = dialog.name_to_check().expect("a name to check");
+        dialog.checking(name.clone());
+        choose(&mut dialog, RemoteChoice::Reset, "one");
+        dialog.name_checked(name, Ok(()));
+        choose(&mut dialog, RemoteChoice::Custom, "two");
+        assert_eq!(dialog.name_to_check().as_deref(), Some("two"));
     }
 }

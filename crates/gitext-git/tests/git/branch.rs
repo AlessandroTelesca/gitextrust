@@ -8,6 +8,7 @@ use gitext_git::{
     BranchInfo, CheckoutResult, CheckoutTarget, GitError, GitRunner, LocalChanges, ObjectId,
     Orphan, checkout, create_branch, delete_branches, is_merged, list_branches, merge_base,
     normalise_branch_name, remote_checkout_names, rename_branch, stash_pop, validate_branch_name,
+    validate_rename,
 };
 
 use super::{Repo, git_in};
@@ -747,4 +748,72 @@ fn renaming_keeps_upstream_and_reflog() {
     assert!(reason.contains("is not valid branch name"), "{reason}");
     let message = git_message(rename_branch(&git, "nope", "new", false));
     assert!(!message.is_empty(), "{message}");
+}
+
+#[test]
+fn refuses_names_that_collide_as_directories() {
+    let mut r = Repo::new();
+    r.commit("one");
+    r.git(&["branch", "deep"]);
+    r.git(&["branch", "dir/a"]);
+    let check = |name: &str| validate_branch_name(&runner(&r), name);
+    for (name, other) in [
+        ("deep/er", "deep"),
+        ("deep/er/est", "deep"),
+        ("dir", "dir/a"),
+    ] {
+        assert_eq!(
+            check(name).unwrap_err(),
+            format!("a branch named '{other}' exists; cannot create '{name}'")
+        );
+    }
+    for good in ["deeper", "dee", "dir/b", "dir/a2"] {
+        assert_eq!(check(good).unwrap(), good);
+    }
+
+    // The branch being renamed is not in its own way, another one below the name is.
+    let rename = |old: &str, new: &str| validate_rename(&runner(&r), old, new);
+    assert_eq!(rename("deep", "deep/er").unwrap(), "deep/er");
+    assert_eq!(rename("dir/a", "dir").unwrap(), "dir");
+    r.git(&["branch", "dir/b"]);
+    assert_eq!(
+        rename("dir/a", "dir").unwrap_err(),
+        "a branch named 'dir/b' exists; cannot create 'dir'"
+    );
+    // git agrees.
+    rename_branch(&runner(&r), "deep", "deep/er", false).unwrap();
+}
+
+#[test]
+fn a_directory_collision_is_found_before_anything_is_stashed() {
+    let mut r = diverging();
+    let _origin = remote(&r, "origin");
+    r.git(&["push", "-q", "origin", "other:deep/er"]);
+    r.git(&["branch", "deep"]);
+    write(&r, "f", "dirty\n");
+    let target = |new_local: &str, reset| CheckoutTarget::Remote {
+        remote_branch: "origin/deep/er".to_owned(),
+        new_local: Some(new_local.to_owned()),
+        reset,
+        track: true,
+    };
+    for reset in [false, true] {
+        let message = rejected(checkout(
+            &runner(&r),
+            &target("deep/er", reset),
+            LocalChanges::Stash,
+            false,
+        ));
+        assert_eq!(
+            message,
+            "a branch named 'deep' exists; cannot create 'deep/er'"
+        );
+        assert_eq!(r.git(&["stash", "list"]), "");
+        assert_eq!(read(&r, "f"), "dirty\n");
+    }
+    // Resetting an existing branch is not a collision.
+    r.commit("main moves on");
+    r.git(&["branch", "mine"]);
+    assert!(switch(&r, &target("mine", true), LocalChanges::Stash).stashed);
+    assert_eq!(current(&r), "mine");
 }

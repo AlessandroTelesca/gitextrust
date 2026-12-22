@@ -922,9 +922,7 @@ fn wait_for(
 }
 
 fn wait_for_label(h: &mut Harness<'_, GitExtApp>, role: Role, label: &str) {
-    wait_for(h, label, |h| {
-        h.query_by_role_and_label(role, label).is_some()
-    });
+    wait_for(h, label, |h| has(h, role, label));
 }
 
 fn click(h: &mut Harness<'_, GitExtApp>, role: Role, label: &str) {
@@ -934,8 +932,10 @@ fn click(h: &mut Harness<'_, GitExtApp>, role: Role, label: &str) {
     h.step();
 }
 
+/// Whether there is at least one such node. (`query_by…` panics on two, and some labels, such as
+/// "Loading…", can show twice.)
 fn has(h: &Harness<'_, GitExtApp>, role: Role, label: &str) -> bool {
-    h.query_by_role_and_label(role, label).is_some()
+    h.query_all_by_role_and_label(role, label).next().is_some()
 }
 
 /// Three commits over a small tree: the middle one renames a file, changes a binary one and adds
@@ -1143,8 +1143,11 @@ fn a_very_large_file_is_only_shown_on_request() {
     let mut h = harness(GitExtApp::with_options(options(None, Some(&dir))));
     wait_until(&mut h, "the history to load", loaded);
     h.run();
-    let link =
-        |h: &Harness<'_, GitExtApp>| h.query_by_label_contains("Click to show anyway.").is_some();
+    let link = |h: &Harness<'_, GitExtApp>| {
+        h.query_all_by_label_contains("Click to show anyway.")
+            .next()
+            .is_some()
+    };
 
     click(&mut h, Role::Tab, "Diff");
     wait_for(&mut h, "the size warning", link);
@@ -1170,8 +1173,11 @@ fn a_very_large_file_is_only_shown_on_request() {
     // Blame asks first as well.
     pick_from_menu(&mut h, Role::TreeItem, "big.txt", "Blame");
     let window_link = |h: &Harness<'_, GitExtApp>| {
-        h.query_by_role(Role::Window)
-            .is_some_and(|w| w.query_by_label_contains("Click to show anyway.").is_some())
+        h.query_by_role(Role::Window).is_some_and(|w| {
+            w.query_all_by_label_contains("Click to show anyway.")
+                .next()
+                .is_some()
+        })
     };
     wait_for(&mut h, "the size warning of blame", window_link);
     assert!(in_window(&h, Role::ListItem, &line).is_none());
@@ -1320,7 +1326,7 @@ fn blame_window_attributes_lines_and_steps_back_through_revisions() {
     in_window(&h, Role::Label, &delta).unwrap().hover();
     let hash = format!("Commit hash: {}", &commit_hex(&dir, "Append delta")[..8]);
     wait_for(&mut h, "the tooltip", |h| {
-        h.query_by_label_contains(&hash).is_some()
+        h.query_all_by_label_contains(&hash).next().is_some()
     });
 
     // "Blame previous revision" of the appended line: the file before "Append delta".
@@ -1865,8 +1871,8 @@ fn open_commit_dialog(h: &mut Harness<'_, GitExtApp>) {
     h.step();
     wait_for_label(h, Role::List, UNSTAGED);
     wait_for(h, "the status", |h| {
-        !has(h, Role::Label, "Loading…") && !files(h, UNSTAGED).is_empty()
-            || !files(h, STAGED).is_empty()
+        !has(h, Role::Label, "Loading…")
+            && (!files(h, UNSTAGED).is_empty() || !files(h, STAGED).is_empty())
     });
 }
 
@@ -2792,8 +2798,9 @@ fn branches(dir: &Path) -> Vec<String> {
 
 /// Wait until the branch command is done and the history it asked for is loaded.
 fn wait_idle(h: &mut Harness<'_, GitExtApp>, what: &str, done: impl Fn() -> bool) {
+    // `done` last: it runs git, which must not look while the app's git is still writing.
     wait_until(h, what, |app| {
-        done() && !app.is_branch_busy() && loaded(app)
+        !app.is_branch_busy() && loaded(app) && done()
     });
     h.run();
 }
@@ -3206,4 +3213,155 @@ fn an_orphan_branch_does_not_drop_uncommitted_changes() {
     assert_eq!(run(&dir, &["symbolic-ref", "--short", "HEAD"]), "empty");
     assert!(!dir.join("lines.txt").exists());
     clean_up("br-orphan", dir);
+}
+
+/// Open the delete dialog from the menu bar with `names` typed into it.
+fn delete_dialog(h: &mut Harness<'_, GitExtApp>, names: &str) {
+    click(h, Role::Button, "Commands");
+    click(h, Role::MenuItem, "Delete branch...");
+    replace_text(h, "Select branches", names);
+}
+
+#[test]
+fn a_partly_refused_delete_can_be_tried_again() {
+    let (mut h, dir) = open_branch_fixture("br-partial");
+    let worktree = temp_path("br-partial-worktree");
+    let _ = std::fs::remove_dir_all(&worktree);
+    let worktree_path = worktree.to_str().unwrap();
+    run(&dir, &["branch", "extra"]);
+    run(&dir, &["worktree", "add", "-q", worktree_path, "feature"]);
+    h.key_press(Key::F5);
+    h.step();
+    wait_until(&mut h, "the reload", loaded);
+
+    delete_dialog(&mut h, "extra feature");
+    click(&mut h, Role::Button, "Delete");
+    wait_until(&mut h, "the refusal", |app| app.message_text().is_some());
+    assert!(h.state().message_text().unwrap().contains("feature"));
+    assert!(!branches(&dir).contains(&"extra".to_owned()));
+    click(&mut h, Role::Button, "OK");
+    // What is gone is gone from the box too.
+    assert_eq!(value_of(&h, "Select branches"), "feature");
+
+    run(&dir, &["worktree", "remove", worktree_path]);
+    click(&mut h, Role::Button, "Delete");
+    wait_idle(&mut h, "feature to go", || {
+        !branches(&dir).contains(&"feature".to_owned())
+    });
+    assert!(h.state().message_text().is_none());
+    assert!(!has(&h, Role::TextInput, "Select branches"));
+    clean_up("br-partial", dir);
+}
+
+#[test]
+fn only_spaces_separate_the_names_of_branches_to_delete() {
+    let (mut h, dir) = open_branch_fixture("br-nbsp");
+    let odd = "a\u{a0}b";
+    for name in ["a", "b", odd] {
+        run(&dir, &["branch", name]);
+    }
+    h.key_press(Key::F5);
+    h.step();
+    wait_until(&mut h, "the reload", loaded);
+    right_click(&mut h, tree_item(&format!("refs/heads/{odd}")));
+    click(&mut h, Role::MenuItem, "Delete branch...");
+    wait_for_label(&mut h, Role::TextInput, "Select branches");
+    assert_eq!(value_of(&h, "Select branches"), odd);
+    // Ticking another branch in and out keeps the name whole.
+    click(&mut h, Role::Button, "Branch list");
+    click(&mut h, Role::CheckBox, "a");
+    assert_eq!(value_of(&h, "Select branches"), format!("{odd} a"));
+    click(&mut h, Role::CheckBox, "a");
+    assert_eq!(value_of(&h, "Select branches"), odd);
+    click(&mut h, Role::Button, "Branch list");
+    click(&mut h, Role::Button, "Delete");
+    wait_idle(&mut h, "the branch to go", || {
+        !branches(&dir).contains(&odd.to_owned())
+    });
+    let left = branches(&dir);
+    for name in ["a", "b"] {
+        assert!(left.contains(&name.to_owned()), "{left:?}");
+    }
+    clean_up("br-nbsp", dir);
+}
+
+#[test]
+fn dialogs_read_the_branches_when_they_open() {
+    let (mut h, dir) = open_branch_fixture("br-fresh");
+    // Made behind the window's back.
+    run(&dir, &["branch", "outside"]);
+    delete_dialog(&mut h, "outside");
+    click(&mut h, Role::Button, "Delete");
+    wait_idle(&mut h, "outside to go", || {
+        !branches(&dir).contains(&"outside".to_owned())
+    });
+    assert!(h.state().message_text().is_none());
+
+    // F5 and the hotkey in one frame: the window has no refs when the dialog is asked for.
+    let press = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    h.input_mut().events.extend([
+        press(Key::F5, Modifiers::NONE),
+        press(Key::Period, Modifiers::COMMAND),
+    ]);
+    h.step();
+    wait_for_label(&mut h, Role::TextInput, "Select branch");
+    click(&mut h, Role::Button, "Branch list");
+    click(&mut h, Role::ListBoxOption, "feature");
+    click(&mut h, Role::Button, "Checkout");
+    wait_idle(&mut h, "feature", || head_branch(&dir) == "feature");
+    clean_up("br-fresh", dir);
+}
+
+#[test]
+fn names_that_collide_as_directories_are_explained() {
+    let (mut h, dir) = open_branch_fixture("br-collide");
+    right_click(&mut h, tree_item("refs/heads/feature"));
+    click(&mut h, Role::MenuItem, "Rename branch...");
+    replace_text(&mut h, "New name", "main/x");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "a branch named 'main' exists; cannot create 'main/x'",
+    );
+    assert!(button_disabled(&h, "Rename"));
+    // The branch being renamed is not in its own way. Give the live check time to say so.
+    replace_text(&mut h, "New name", "feature/x");
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(25));
+        h.step();
+    }
+    assert!(!button_disabled(&h, "Rename"));
+    click(&mut h, Role::Button, "Rename");
+    wait_idle(&mut h, "the rename", || {
+        branches(&dir).contains(&"feature/x".to_owned())
+    });
+    clean_up("br-collide", dir);
+}
+
+#[test]
+fn a_dialog_does_not_grow_while_its_command_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut h, dir) = open_branch_fixture("br-slow");
+    // Long enough for many frames, then a failure, which keeps the dialog.
+    let hook = dir.join(".git/hooks/post-checkout");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 0.5\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    replace_text(&mut h, "Branch name", "slow");
+    let caption =
+        |h: &Harness<'_, GitExtApp>| h.get_by_role_and_label(Role::Button, "Close").rect().top();
+    let before = caption(&h);
+    click(&mut h, Role::Button, "Create branch");
+    wait_until(&mut h, "the failure", |app| app.message_text().is_some());
+    click(&mut h, Role::Button, "OK");
+    wait_until(&mut h, "the reload", loaded);
+    h.run();
+    assert_eq!(caption(&h), before);
+    clean_up("br-slow", dir);
 }

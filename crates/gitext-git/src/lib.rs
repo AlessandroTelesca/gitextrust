@@ -103,6 +103,7 @@ pub use askpass::{Prompt, PromptReply};
 pub use blame::{
     Blame, BlameCommit, BlameLine, BlameOptions, BlameOrigin, blame, blame_with, parse_blame,
 };
+pub use branch::validate_rename;
 pub use branch::{
     BranchInfo, CheckoutResult, CheckoutTarget, DeleteReport, LocalChanges, Orphan,
     RemoteCheckoutNames, checkout, create_branch, delete_branches, is_merged, list_branches,

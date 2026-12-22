@@ -385,14 +385,67 @@ fn check_format(runner: &GitRunner, name: &str) -> std::result::Result<String, S
     Ok(out.stdout_lossy().trim_end_matches('\n').to_owned())
 }
 
+/// `path` is a ref inside the directory `dir`.
+fn is_under(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Why `name` cannot be a local branch: it exists, or it and an existing branch each need the
+/// other's ref to be a directory (`a` and `a/b`). `replacing` is a branch about to be renamed
+/// away, so it is in nobody's way.
+fn name_conflict(
+    runner: &GitRunner,
+    name: &str,
+    replacing: Option<&str>,
+) -> Result<Option<String>> {
+    // Everything that could collide lives under the first component.
+    let top = name.split_once('/').map_or(name, |(top, _)| top);
+    let pattern = format!("refs/heads/{top}");
+    let out = runner.run_ok(["for-each-ref", "--format=%(refname)", &pattern])?;
+    let text = out.stdout_lossy();
+    for other in text.lines().filter_map(|l| l.strip_prefix("refs/heads/")) {
+        if Some(other) == replacing {
+            continue;
+        }
+        if other == name {
+            return Ok(Some(format!("a branch named '{name}' already exists")));
+        }
+        if is_under(other, name) || is_under(name, other) {
+            return Ok(Some(format!(
+                "a branch named '{other}' exists; cannot create '{name}'"
+            )));
+        }
+    }
+    Ok(None)
+}
+
+fn check_new_name(
+    runner: &GitRunner,
+    name: &str,
+    replacing: Option<&str>,
+) -> std::result::Result<String, String> {
+    let name = check_format(runner, name)?;
+    match name_conflict(runner, &name, replacing).map_err(|e| e.to_string())? {
+        Some(reason) => Err(reason),
+        None => Ok(name),
+    }
+}
+
 /// Checks a name for a new branch: the trimmed (and `@{-n}` expanded) name, or why it cannot be
 /// used. [`normalise_branch_name`] repairs most invalid names beforehand.
 pub fn validate_branch_name(runner: &GitRunner, name: &str) -> std::result::Result<String, String> {
-    let name = check_format(runner, name)?;
-    if local_exists(runner, &name).map_err(|e| e.to_string())? {
-        return Err(format!("a branch named '{name}' already exists"));
-    }
-    Ok(name)
+    check_new_name(runner, name, None)
+}
+
+/// [`validate_branch_name`] for renaming the local branch `old`, which may become `old/x`, or
+/// lose its last component, as `old` itself is not in the way.
+pub fn validate_rename(
+    runner: &GitRunner,
+    old: &str,
+    new: &str,
+) -> std::result::Result<String, String> {
+    check_new_name(runner, new, Some(old))
 }
 
 /// `Commands.Branch`.
@@ -541,16 +594,17 @@ pub fn checkout(
                 None => NewBranch::DontCreate,
                 Some(local) => {
                     new_local = check_format(runner, local).map_err(invalid)?;
+                    // git would only refuse after the changes were stashed. An existing branch
+                    // is fine if it is to be reset.
+                    if local_changes == LocalChanges::Stash
+                        && !(*reset && local_exists(runner, &new_local)?)
+                        && let Some(reason) = name_conflict(runner, &new_local, None)?
+                    {
+                        return Err(invalid(reason));
+                    }
                     if *reset {
                         NewBranch::Reset(&new_local, *track)
                     } else {
-                        // git would only refuse after the changes were stashed.
-                        if local_changes == LocalChanges::Stash && local_exists(runner, &new_local)?
-                        {
-                            return Err(invalid(format!(
-                                "a branch named '{new_local}' already exists"
-                            )));
-                        }
                         NewBranch::Create(&new_local, *track)
                     }
                 }

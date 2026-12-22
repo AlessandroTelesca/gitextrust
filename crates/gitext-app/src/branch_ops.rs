@@ -3,6 +3,8 @@
 //!
 //! One action runs at a time, as a *session*: a dialog, a question, a running command, or a
 //! dialog with one of the other two on top of it. Every git command runs on a background thread.
+//! A dialog reads the refs itself before it opens, as the window's may be still loading or older
+//! than a branch made outside the app, and again after a failed command.
 //! Failures are handed to the app as message boxes; the dialog that asked stays open, as GE's do.
 
 use std::path::{Path, PathBuf};
@@ -11,9 +13,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::{Context, ViewportId};
 use gitext_git::{
-    CheckoutTarget, GitError, GitRunner, LocalChanges, ObjectId, Orphan, RefsSnapshot,
+    CheckoutTarget, GitError, GitRunner, LocalChanges, ObjectId, Orphan, RefFilter, RefsSnapshot,
     RemoteCheckoutNames, StatusOptions, checkout, create_branch, delete_branches, is_merged,
     merge_base, remote_checkout_names, rename_branch, stash_pop, status, validate_branch_name,
+    validate_rename,
 };
 use gitext_ui::Icon;
 
@@ -39,6 +42,19 @@ pub(crate) enum BranchCommand {
     Delete { names: Vec<String> },
     /// "Rename branch..." of the local branch `name`.
     Rename { name: String },
+}
+
+impl BranchCommand {
+    /// The caption of the message box about a failure to open the dialog.
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "Create branch",
+            Self::Checkout { .. } => "Checkout branch",
+            Self::CheckoutRevision { .. } => "Checkout revision",
+            Self::Delete { .. } => "Delete branch",
+            Self::Rename { .. } => "Rename branch",
+        }
+    }
 }
 
 /// A checkout that was asked for.
@@ -97,11 +113,14 @@ impl Request {
 
 /// How a command ended.
 enum Event {
+    /// The refs are read: show the dialog of the command.
+    Open(BranchCommand, Arc<RefsSnapshot>),
     /// Show the checkout dialog; `dirty` decides whether it offers "Local changes".
     OpenCheckout {
         branch: Option<String>,
         remote: bool,
         dirty: bool,
+        refs: Arc<RefsSnapshot>,
     },
     Names(String, Result<RemoteCheckoutNames, String>),
     Validated(String, Result<(), String>),
@@ -115,8 +134,8 @@ enum Event {
     },
     /// A branch was created, renamed or deleted, or the stash applied.
     Changed,
-    /// git may have changed something before it failed.
-    Failed(&'static str, String),
+    /// git may have changed something before it failed: the refs as they are now, for the dialog.
+    Failed(&'static str, String, Option<Arc<RefsSnapshot>>),
 }
 
 /// A question asked between or after commands.
@@ -130,7 +149,6 @@ struct Session {
     id: u64,
     runner: GitRunner,
     work_tree: PathBuf,
-    refs: Option<Arc<RefsSnapshot>>,
     dialog: Option<Dialog>,
     prompt: Option<Prompt>,
     /// The progress text of the command that is running.
@@ -170,6 +188,10 @@ fn error_text(error: GitError) -> String {
 fn is_dirty(runner: &GitRunner) -> bool {
     status(runner, &StatusOptions::default())
         .map_or(true, |s| s.entries.iter().any(|e| e.submodule.is_none()))
+}
+
+fn read_refs(runner: &GitRunner) -> Result<Arc<RefsSnapshot>, GitError> {
+    RefsSnapshot::load(runner, &RefFilter::default()).map(Arc::new)
 }
 
 /// GE's question before `-B` drops commits of the local branch, if it has to be asked.
@@ -268,20 +290,24 @@ fn perform(runner: &GitRunner, request: Request) -> Event {
                     Orphan::No | Orphan::KeepFiles => Ok(None),
                 };
                 refused.and_then(|refused| match refused {
-                    Some(text) => Ok(Event::Failed(title, text)),
+                    Some(text) => Ok(Event::Failed(title, text, None)),
                     None => create_branch(runner, &name, &start, checkout, orphan)
                         .map(|()| Event::Changed),
                 })
             }
         },
-        Request::Rename { old, new } => match validate_branch_name(runner, &new) {
+        Request::Rename { old, new } => match validate_rename(runner, &old, &new) {
             Err(reason) => Ok(Event::NameRefused(new, reason)),
             Ok(_) => rename_branch(runner, &old, &new, false).map(|()| Event::Changed),
         },
         Request::Delete { names, confirmed } => delete(runner, names, confirmed),
         Request::PopStash => stash_pop(runner).map(|_| Event::Changed),
     };
-    result.unwrap_or_else(|e| Event::Failed(title, error_text(e)))
+    let mut event = result.unwrap_or_else(|e| Event::Failed(title, error_text(e), None));
+    if let Event::Failed(_, _, refs) = &mut event {
+        *refs = read_refs(runner).ok();
+    }
+    event
 }
 
 /// GE's `FormDeleteBranch`: ask about branches that are not merged into HEAD (all of them on a
@@ -306,7 +332,7 @@ fn delete(runner: &GitRunner, names: Vec<String>, confirmed: bool) -> Result<Eve
         .iter()
         .map(|(name, reason)| format!("{name}: {reason}"))
         .collect();
-    Ok(Event::Failed("Delete branch", text.join("\n")))
+    Ok(Event::Failed("Delete branch", text.join("\n"), None))
 }
 
 /// Run `job` off the UI thread and send what it returns.
@@ -395,7 +421,6 @@ impl BranchOps {
             id: self.opened,
             runner: repo.info.runner(),
             work_tree: repo.work_tree(),
-            refs: repo.refs.clone(),
             dialog: None,
             prompt: None,
             busy: None,
@@ -415,10 +440,14 @@ impl BranchOps {
                                 confirmed: false,
                             }),
                         ),
-                        branch => Event::OpenCheckout {
-                            branch,
-                            remote,
-                            dirty,
+                        branch => match read_refs(runner) {
+                            Ok(refs) => Event::OpenCheckout {
+                                branch,
+                                remote,
+                                dirty,
+                                refs,
+                            },
+                            Err(e) => Event::Failed("Checkout branch", error_text(e), None),
                         },
                     }
                 });
@@ -427,7 +456,20 @@ impl BranchOps {
                     return out;
                 }
             }
-            command => session.dialog = Dialog::new(command, repo),
+            // It lists nothing.
+            command @ BranchCommand::Rename { .. } => session.dialog = Dialog::new(command, None),
+            command => {
+                session.busy = Some("Loading…");
+                let title = command.title();
+                let spawned = spawn(&session, &self.tx, move |runner| match read_refs(runner) {
+                    Ok(refs) => Event::Open(command, refs),
+                    Err(e) => Event::Failed(title, error_text(e), None),
+                });
+                if let Err(e) = spawned {
+                    out.message = Some((title, e, Icon::Warning));
+                    return out;
+                }
+            }
         }
         self.session = Some(session);
         ctx.request_repaint();
@@ -459,13 +501,17 @@ impl BranchOps {
             session.busy = None;
             match event {
                 Event::Names(..) | Event::Validated(..) => {}
+                Event::Open(command, refs) => {
+                    session.dialog = Dialog::new(command, Some(&refs));
+                }
                 Event::OpenCheckout {
                     branch,
                     remote,
                     dirty,
+                    refs,
                 } => {
                     session.dialog = Some(Dialog::checkout(
-                        session.refs.as_deref(),
+                        Some(&refs),
                         branch,
                         remote,
                         dirty,
@@ -507,8 +553,11 @@ impl BranchOps {
                     out.reload = true;
                     session.dialog = None;
                 }
-                Event::Failed(title, text) => {
+                Event::Failed(title, text, refs) => {
                     out.reload = true;
+                    if let (Some(dialog), Some(refs)) = (&mut session.dialog, refs) {
+                        dialog.refresh(&refs);
+                    }
                     out.message = Some((title, text, Icon::Warning));
                 }
             }
@@ -619,8 +668,13 @@ impl BranchOps {
             if let Some(dialog) = &mut session.dialog {
                 if let Some(name) = dialog.name_to_check() {
                     let job = name.clone();
+                    let old = dialog.renamed_branch().map(str::to_owned);
                     let spawned = spawn(session, &self.tx, move |runner| {
-                        let result = validate_branch_name(runner, &job).map(drop);
+                        let result = match &old {
+                            Some(old) => validate_rename(runner, old, &job),
+                            None => validate_branch_name(runner, &job),
+                        }
+                        .map(drop);
                         Event::Validated(job, result)
                     });
                     if let (Ok(()), Some(dialog)) = (spawned, &mut session.dialog) {
