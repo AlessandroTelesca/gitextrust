@@ -132,7 +132,7 @@ impl GitRunner {
         &self.cwd
     }
 
-    fn command<I, S>(&self, args: I) -> (Command, String)
+    pub(crate) fn command<I, S>(&self, args: I) -> (Command, String)
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -161,7 +161,7 @@ impl GitRunner {
         (cmd, shown)
     }
 
-    fn spawn_error(&self, source: io::Error) -> GitError {
+    pub(crate) fn spawn_error(&self, source: io::Error) -> GitError {
         GitError::Spawn {
             program: self.program.to_string_lossy().into_owned(),
             source,

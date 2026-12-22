@@ -7,6 +7,11 @@ use gitext_app::{AppOptions, bench};
 const USAGE: &str = "Usage: gitextrust [PATH]\n\nOpens the git repository that contains PATH (default: the current directory, if it is\ninside a repository; otherwise the start page is shown).\n\nOptions:\n  -h, --help            Show this help\n  -V, --version         Show the version\n  --bench-load <PATH>   Load the history of a repository without a window and print timings";
 
 fn main() -> ExitCode {
+    // git or ssh asking for a password or passphrase through this binary: no window.
+    if gitext_git::askpass::is_helper_invocation() {
+        return gitext_git::askpass::run_helper();
+    }
+
     let mut args = std::env::args_os().skip(1);
     let mut path: Option<PathBuf> = None;
     while let Some(arg) = args.next() {

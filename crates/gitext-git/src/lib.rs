@@ -28,6 +28,9 @@
 //! | Branches: list, create, checkout, delete, rename | [`list_branches`], [`create_branch`], [`checkout`], [`delete_branches`], [`rename_branch`] | `FormCheckoutBranch`, `FormCreateBranch`, `FormDeleteBranch`, `FormRenameBranch` |
 //! | Commit and amend | [`commit`](fn@commit), [`last_commit_message`], [`commit_template`] | `Commands.Commit`, `CommitMessageManager`, `CommitTemplateManager` |
 //! | Browse a commit's files | [`list_tree`], [`read_file`], [`is_binary`] | `Git/GitTreeParser.cs` |
+//! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
+//! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
+//! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
 //!
 //! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
 //! history and tree functions block: call them off the UI thread. Their results are
@@ -73,6 +76,7 @@
 //! overrides and `TERM=msys` of `EnvironmentConfiguration` (Windows/network specific),
 //! `ExternalOperationException` logging (`CommandLog`).
 
+pub mod askpass;
 mod blame;
 mod branch;
 mod cache;
@@ -86,13 +90,16 @@ mod object_id;
 pub mod partial;
 mod patch;
 mod path;
+mod progress;
 mod refs;
+mod remote;
 mod runner;
 mod settled;
 mod status;
 mod tree;
 mod worktree;
 
+pub use askpass::{Prompt, PromptReply};
 pub use blame::{
     Blame, BlameCommit, BlameLine, BlameOptions, BlameOrigin, blame, blame_with, parse_blame,
 };
@@ -126,7 +133,13 @@ pub use patch::{
     FileDiff, FilePatch, Hunk, IgnoreWhitespace, Line, LineKind, PatchOptions, file_diff,
     parse_patch,
 };
+pub use progress::{ProgressEvent, ProgressParser};
 pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
+pub use remote::{
+    FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions, PushResult,
+    PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteResult, TagMode,
+    ahead_behind, delete_remote_branch, fetch, list_remotes, pull, push,
+};
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
 pub use status::{

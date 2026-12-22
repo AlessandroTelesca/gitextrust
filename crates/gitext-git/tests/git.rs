@@ -18,6 +18,8 @@ use gitext_git::{
 mod branch;
 #[path = "git/commit.rs"]
 mod commit;
+#[path = "git/remote.rs"]
+mod remote;
 #[path = "git/staging.rs"]
 mod staging;
 

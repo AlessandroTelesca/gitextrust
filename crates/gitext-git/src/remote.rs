@@ -1,0 +1,1085 @@
+//! Remotes: list them, fetch, pull, push, and count how far a branch is ahead of another.
+//!
+//! Port of `Commands.Push/PushAll/PushMultiple/PushTag/DeleteRemoteBranches`,
+//! `GitModule.FetchCmd/PullCmd` and the process handling of `FormRemoteProcess`.
+//!
+//! [`fetch`], [`pull`] and [`push`] block until git is done; run them on a thread of their own.
+//! They report [`ProgressEvent`]s to a callback, **on the calling thread**, and can be stopped
+//! through [`RemoteContext::cancel`]. A git that ran and failed is **not** an `Err`: see
+//! [`RemoteResult::success`] and show [`RemoteResult::output_log`].
+//!
+//! git runs in a session of its own, so that cancelling also ends the ssh and helper processes
+//! it started, and so that nothing can prompt on a terminal behind the application's back.
+//!
+//! What differs from GE:
+//!
+//! * A merging pull passes `--no-rebase --ff`, and a fast-forward-only pull `--ff-only
+//!   --no-rebase`: `pull.rebase` and `pull.ff` must not overrule the choice made in the dialog,
+//!   and git refuses to guess for diverged branches.
+//! * Pushes pass `--porcelain`, to know which refs were rejected (GE searches the text).
+//! * Auto stash is git's `--autostash`, not a separate `git stash`.
+
+use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use crate::askpass::{Listener, Prompt};
+use crate::error::{GitError, Result};
+use crate::progress::{ProgressEvent, ProgressParser};
+use crate::runner::{CancelToken, GitRunner};
+
+/// How often a running operation looks at its [`CancelToken`].
+const POLL: Duration = Duration::from_millis(20);
+/// Time git gets to remove its lock files after `SIGTERM`, before `SIGKILL`.
+const KILL_GRACE: Duration = Duration::from_secs(1);
+/// git exited but something it started (an ssh connection master) keeps its output open: how
+/// long silence, and how long at all, to wait for the rest.
+const LINGER_QUIET: Duration = Duration::from_millis(500);
+const LINGER_MAX: Duration = Duration::from_secs(2);
+/// Output kept in [`RemoteResult::output_log`].
+const MAX_LOG: usize = 4 << 20;
+
+const SIGKILL: i32 = 9;
+const SIGTERM: i32 = 15;
+
+unsafe extern "C" {
+    safe fn kill(pid: i32, signal: i32) -> i32;
+    safe fn setsid() -> i32;
+}
+
+/// A configured remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remote {
+    /// `origin`.
+    pub name: String,
+    /// Where it fetches from, after `url.*.insteadOf`. Empty if it has no URL.
+    pub fetch_url: String,
+    /// Where it pushes to (the first, if it has several).
+    pub push_url: String,
+}
+
+/// How an operation talks to the outside. The default asks no questions: git's credential
+/// helpers and ssh-agent still work, anything else fails.
+#[derive(Debug, Clone, Default)]
+pub struct RemoteContext {
+    /// The program git and ssh ask for passwords, usually
+    /// [`askpass::current_program`](crate::askpass::current_program). It must call
+    /// [`askpass::run_helper`](crate::askpass::run_helper). Questions arrive as
+    /// [`ProgressEvent::Prompt`]. `None` leaves the user's own askpass settings alone.
+    pub askpass: Option<PathBuf>,
+    /// Stops the operation: git and its children are killed and the result is
+    /// [`GitError::Cancelled`]. A cancelled token stays cancelled: use a new one per operation.
+    pub cancel: CancelToken,
+}
+
+/// Which remotes [`fetch`] reads.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum FetchRemote {
+    /// `--all`.
+    #[default]
+    All,
+    /// One remote, by name (or URL).
+    Named(String),
+}
+
+/// Which tags a fetch brings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TagMode {
+    /// Those on fetched commits (git's default).
+    #[default]
+    Default,
+    /// `--tags`.
+    All,
+    /// `--no-tags`.
+    None,
+}
+
+/// Options of [`fetch`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FetchOptions {
+    /// Which remotes.
+    pub remote: FetchRemote,
+    /// Remove remote-tracking branches that are gone. As GE this is `--prune --force`, which
+    /// also lets the fetch overwrite moved tags.
+    pub prune: bool,
+    /// Tags.
+    pub tags: TagMode,
+    /// A refspec for a single remote, passed as is (GE: `+branch` or
+    /// `+branch:refs/heads/local`).
+    pub refspec: Option<String>,
+}
+
+/// What [`pull`] does with the fetched commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PullMode {
+    /// Fast-forward, or else a merge commit.
+    #[default]
+    Merge,
+    /// Replay the local commits on top.
+    Rebase,
+    /// Fail if the branches diverged.
+    FastForwardOnly,
+    /// Only fetch.
+    FetchOnly,
+}
+
+/// Options of [`pull`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PullOptions {
+    /// The remote's name (or URL).
+    pub remote: String,
+    /// The branch on the remote; `None` leaves it to the upstream configuration.
+    pub branch: Option<String>,
+    /// Merge, rebase, fast-forward only or just fetch.
+    pub mode: PullMode,
+    /// Stash uncommitted changes and apply them again (`--autostash`). If applying them
+    /// conflicts, git says so, keeps the stash entry and still succeeds: read the status.
+    pub autostash: bool,
+    /// As [`FetchOptions::prune`].
+    pub prune: bool,
+    /// As [`FetchOptions::tags`].
+    pub tags: TagMode,
+}
+
+/// Whether a push may rewrite the remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ForceMode {
+    /// Fast-forwards only.
+    #[default]
+    None,
+    /// `--force-with-lease`: overwrite, if the remote is still where the remote-tracking branch
+    /// says it is.
+    WithLease,
+    /// `-f`.
+    Force,
+}
+
+/// Options of [`push`]. With no refspecs, deletions, `all` or `tags`, git pushes what
+/// `push.default` says.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PushOptions {
+    /// The remote's name (or URL).
+    pub remote: String,
+    /// `(local, remote)` pairs. `local` is a branch or any revision, `remote` a branch name or
+    /// a full ref (`refs/tags/v1`); an empty `remote` means the same name. A `+` before `local`
+    /// forces that one ref.
+    pub refspecs: Vec<(String, String)>,
+    /// `-u`: make the pushed branches track the remote ones.
+    pub set_upstream: bool,
+    /// Force mode.
+    pub force: ForceMode,
+    /// All tags too.
+    pub tags: bool,
+    /// All branches. git refuses it together with `refspecs`, `tags` or `delete`.
+    pub all: bool,
+    /// Branches to delete on the remote, by their name there (`topic`, not `origin/topic`).
+    pub delete: Vec<String>,
+}
+
+/// A finished fetch, pull or push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteResult {
+    /// git's exit code, `None` if a signal ended it.
+    pub exit: Option<i32>,
+    /// Everything git, ssh, the hooks and the server printed, without transient progress.
+    pub output_log: String,
+}
+
+impl RemoteResult {
+    /// git exited with status 0.
+    pub fn success(&self) -> bool {
+        self.exit == Some(0)
+    }
+
+    /// The pull failed because the branch it should merge no longer exists on the remote; GE
+    /// then offers `git remote prune` (`FormPull.IsRefRemoved`). Like GE, this only knows
+    /// git's English message.
+    pub fn upstream_was_removed(&self) -> bool {
+        let log = &self.output_log;
+        log.contains("Your configuration specifies to ")
+            && log.contains("\nfrom the remote, but no such ref was fetched.")
+    }
+}
+
+/// A finished [`push`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushResult {
+    /// Exit code and output.
+    pub result: RemoteResult,
+    /// What happened to each ref; empty if the push failed before the remote answered.
+    pub refs: Vec<PushedRef>,
+}
+
+impl PushResult {
+    /// git exited with status 0.
+    pub fn success(&self) -> bool {
+        self.result.success()
+    }
+
+    /// The refs the remote did not take.
+    pub fn rejected(&self) -> impl Iterator<Item = &PushedRef> {
+        self.refs
+            .iter()
+            .filter(|r| matches!(r.status, PushStatus::Rejected(_)))
+    }
+
+    /// A ref was rejected because the remote has commits the local one lacks. GE then offers
+    /// to pull first or to force with lease.
+    pub fn is_non_fast_forward(&self) -> bool {
+        self.refs.iter().any(|r| {
+            matches!(
+                r.status,
+                PushStatus::Rejected(RejectReason::NonFastForward | RejectReason::FetchFirst)
+            )
+        })
+    }
+}
+
+/// One ref line of `git push --porcelain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushedRef {
+    /// What happened.
+    pub status: PushStatus,
+    /// The pushed ref or commit; `None` for a deletion.
+    pub local: Option<String>,
+    /// The ref on the remote, e.g. `refs/heads/main`.
+    pub remote: String,
+    /// `abc1234..def5678`, `[new branch]`, `[rejected]`, ...
+    pub summary: String,
+    /// git's explanation in parentheses, e.g. `non-fast-forward`.
+    pub reason: Option<String>,
+}
+
+/// The flag of a [`PushedRef`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushStatus {
+    /// Updated.
+    FastForward,
+    /// Overwritten.
+    Forced,
+    /// Created.
+    New,
+    /// Deleted.
+    Deleted,
+    /// Nothing to do.
+    UpToDate,
+    /// Not updated.
+    Rejected(RejectReason),
+}
+
+/// Why a ref was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectReason {
+    /// The local ref is behind the remote one.
+    NonFastForward,
+    /// The remote has commits that were never fetched.
+    FetchFirst,
+    /// Force with lease: the remote moved since the last fetch.
+    StaleInfo,
+    /// The tag exists.
+    AlreadyExists,
+    /// A ref that does not point to a commit needs force.
+    NeedsForce,
+    /// The server or one of its hooks refused.
+    Remote,
+    /// Anything else, see [`PushedRef::reason`].
+    Other,
+}
+
+fn invalid(message: impl Into<String>) -> GitError {
+    GitError::Io(io::Error::new(io::ErrorKind::InvalidInput, message.into()))
+}
+
+/// Rejects what git would read as an option.
+fn argument<'a>(value: &'a str, what: &str) -> Result<&'a str> {
+    let value = value.trim();
+    if value.is_empty() || value.starts_with('-') {
+        return Err(invalid(format!("'{value}' is not a valid {what}")));
+    }
+    Ok(value)
+}
+
+/// The configured remotes, sorted by name (`git remote -v`).
+pub fn list_remotes(runner: &GitRunner) -> Result<Vec<Remote>> {
+    let out = runner.run_ok(["remote", "-v"])?;
+    Ok(parse_remotes(&out.stdout_lossy()))
+}
+
+fn parse_remotes(text: &str) -> Vec<Remote> {
+    let mut remotes: Vec<Remote> = Vec::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        // `url (fetch)`, with ` [blob:none]` after it for a partial clone.
+        let (url, kind) = rest.rsplit_once(" (").unwrap_or((rest, ""));
+        if remotes.last().is_none_or(|r| r.name != name) {
+            remotes.push(Remote {
+                name: name.to_owned(),
+                fetch_url: String::new(),
+                push_url: String::new(),
+            });
+        }
+        let Some(remote) = remotes.last_mut() else {
+            continue;
+        };
+        if kind.starts_with("fetch)") {
+            remote.fetch_url = url.to_owned();
+        } else if kind.starts_with("push)") && remote.push_url.is_empty() {
+            remote.push_url = url.to_owned();
+        }
+    }
+    remotes
+}
+
+/// How many commits `local` has that `upstream` lacks, and the other way round
+/// (`rev-list --left-right --count local...upstream`).
+pub fn ahead_behind(runner: &GitRunner, local: &str, upstream: &str) -> Result<(u32, u32)> {
+    let range = format!("{local}...{upstream}");
+    let out = runner.run_ok([
+        "rev-list",
+        "--left-right",
+        "--count",
+        "--end-of-options",
+        &range,
+        "--",
+    ])?;
+    let text = out.stdout_lossy();
+    let mut counts = text.split_whitespace().map(str::parse::<u32>);
+    match (counts.next(), counts.next()) {
+        (Some(Ok(ahead)), Some(Ok(behind))) => Ok((ahead, behind)),
+        _ => Err(GitError::Parse(format!("rev-list --count: {text}"))),
+    }
+}
+
+/// `GitRefName.GetFullBranchName`: `main` is `refs/heads/main`; full refs and commit ids stay.
+fn full_branch_name(branch: &str) -> String {
+    let branch = branch.trim();
+    let is_id = branch.len() == 40 && branch.bytes().all(|b| b.is_ascii_hexdigit());
+    if branch.is_empty() || branch.starts_with("refs/") || is_id {
+        branch.to_owned()
+    } else {
+        format!("refs/heads/{branch}")
+    }
+}
+
+/// `GitModule.FormatBranchName`: the full name of a local branch, anything else unchanged.
+fn format_branch_name(runner: &GitRunner, name: &str) -> Result<String> {
+    let full = full_branch_name(name);
+    let spec = format!("{full}^{{commit}}");
+    let out = runner.run([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &spec,
+    ])?;
+    Ok(if out.success() { full } else { name.to_owned() })
+}
+
+/// `GitModule.GetFetchOptions`: fetch in parallel unless the user configured how.
+fn parallel_args(runner: &GitRunner) -> Result<Vec<String>> {
+    let out = runner.run([
+        "config",
+        "--get-regexp",
+        r"^(fetch\.parallel|submodule\.fetchjobs)$",
+    ])?;
+    let set = out.stdout_lossy();
+    let mut args = Vec::new();
+    for key in ["fetch.parallel", "submodule.fetchjobs"] {
+        let configured = set.lines().any(|line| {
+            line.split_once(' ')
+                .is_some_and(|(k, v)| k == key && !v.trim().is_empty())
+        });
+        if !configured {
+            args.push("-c".to_owned());
+            args.push(format!("{key}=0"));
+        }
+    }
+    Ok(args)
+}
+
+fn push_tag_and_prune(args: &mut Vec<String>, tags: TagMode, prune: bool) {
+    match tags {
+        TagMode::Default => {}
+        TagMode::All => args.push("--tags".into()),
+        TagMode::None => args.push("--no-tags".into()),
+    }
+    if prune {
+        args.extend(["--prune".into(), "--force".into()]);
+    }
+}
+
+/// `GitModule.FetchCmd` without its `-c` options. `source` is a remote or `--all`.
+fn fetch_args(source: &str, refspec: Option<&str>, tags: TagMode, prune: bool) -> Vec<String> {
+    let mut args = vec!["fetch".to_owned(), "--progress".to_owned(), source.into()];
+    args.extend(refspec.map(str::to_owned));
+    push_tag_and_prune(&mut args, tags, prune);
+    args
+}
+
+/// `GitModule.PullCmd` without its `-c` options. `branch` is already formatted.
+fn pull_args(options: &PullOptions, remote: &str, branch: Option<&str>) -> Vec<String> {
+    let flags: &[&str] = match options.mode {
+        PullMode::Merge | PullMode::FetchOnly => &["--no-rebase", "--ff"],
+        PullMode::Rebase => &["--rebase"],
+        PullMode::FastForwardOnly => &["--ff-only", "--no-rebase"],
+    };
+    let mut args = vec!["pull".to_owned()];
+    args.extend(flags.iter().map(|&f| f.to_owned()));
+    if options.autostash {
+        args.push("--autostash".into());
+    }
+    args.push("--progress".into());
+    args.push(remote.into());
+    args.extend(branch.map(|b| format!("+{b}")));
+    push_tag_and_prune(&mut args, options.tags, options.prune);
+    args
+}
+
+/// `Commands.Push`, `PushAll`, `PushMultiple` and `DeleteRemoteBranches` in one. The local
+/// names are already formatted.
+fn push_args(options: &PushOptions, remote: &str) -> Result<Vec<String>> {
+    let mut args = vec!["push".to_owned()];
+    match options.force {
+        ForceMode::None => {}
+        ForceMode::WithLease => args.push("--force-with-lease".into()),
+        ForceMode::Force => args.push("-f".into()),
+    }
+    if options.set_upstream {
+        args.push("-u".into());
+    }
+    args.push("--progress".into());
+    if options.all {
+        args.push("--all".into());
+    }
+    args.push(remote.into());
+    if options.tags {
+        args.push("--tags".into());
+    }
+    // A colon would turn a name into another refspec (`:` alone pushes all matching branches).
+    let name = |value: &str| -> Result<()> {
+        if value.contains(':') || value.trim_start().starts_with('-') {
+            return Err(invalid(format!("'{value}' is not a valid branch name")));
+        }
+        Ok(())
+    };
+    for (local, to) in &options.refspecs {
+        name(local)?;
+        name(to)?;
+        let (force, local) = match local.trim().strip_prefix('+') {
+            Some(local) => ("+", local),
+            None => ("", local.trim()),
+        };
+        let to = full_branch_name(to);
+        args.push(match (local, to.as_str()) {
+            ("", "") => return Err(invalid("nothing to push")),
+            (local, "") => format!("{force}{local}"),
+            ("", to) => format!("{force}HEAD:{to}"),
+            (local, to) => format!("{force}{local}:{to}"),
+        });
+    }
+    for branch in &options.delete {
+        name(branch)?;
+        let full = full_branch_name(branch);
+        if full.is_empty() {
+            return Err(invalid("no branch to delete"));
+        }
+        args.push(format!(":{full}"));
+    }
+    Ok(args)
+}
+
+/// Fetches from one remote or all of them.
+pub fn fetch(
+    runner: &GitRunner,
+    options: &FetchOptions,
+    context: &RemoteContext,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<RemoteResult> {
+    let source = match &options.remote {
+        FetchRemote::All => "--all",
+        FetchRemote::Named(name) => argument(name, "remote")?,
+    };
+    let refspec = match &options.refspec {
+        Some(spec) => Some(argument(spec, "refspec")?),
+        None => None,
+    };
+    let mut args = parallel_args(runner)?;
+    args.extend(fetch_args(source, refspec, options.tags, options.prune));
+    Ok(run(runner, &args, context, on_event)?.0)
+}
+
+/// Fetches and then merges, rebases or fast-forwards the current branch. A pull that stops in
+/// a conflict fails; read the status.
+pub fn pull(
+    runner: &GitRunner,
+    options: &PullOptions,
+    context: &RemoteContext,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<RemoteResult> {
+    let remote = argument(&options.remote, "remote")?;
+    let branch = match &options.branch {
+        // GE removes spaces and a leading `+` before it adds its own.
+        Some(branch) => {
+            let branch = branch.replace(' ', "");
+            let branch = argument(branch.trim_start_matches('+'), "branch")?;
+            Some(format_branch_name(runner, branch)?)
+        }
+        None => None,
+    };
+    if options.mode == PullMode::FetchOnly {
+        let fetch_options = FetchOptions {
+            remote: FetchRemote::Named(remote.to_owned()),
+            prune: options.prune,
+            tags: options.tags,
+            refspec: branch.map(|b| format!("+{b}")),
+        };
+        return fetch(runner, &fetch_options, context, on_event);
+    }
+    let mut args = parallel_args(runner)?;
+    args.extend(pull_args(options, remote, branch.as_deref()));
+    Ok(run(runner, &args, context, on_event)?.0)
+}
+
+/// Pushes. Rejected refs are in [`PushResult::refs`].
+pub fn push(
+    runner: &GitRunner,
+    options: &PushOptions,
+    context: &RemoteContext,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<PushResult> {
+    let remote = argument(&options.remote, "remote")?;
+    let mut options = options.clone();
+    for (local, _) in &mut options.refspecs {
+        let (force, name) = match local.strip_prefix('+') {
+            Some(name) => ("+", name),
+            None => ("", local.as_str()),
+        };
+        if !name.is_empty() && !name.starts_with('-') && !name.contains(':') {
+            *local = format!("{force}{}", format_branch_name(runner, name)?);
+        }
+    }
+    let mut args = push_args(&options, remote)?;
+    args.insert(1, "--porcelain".into());
+    let (result, stdout) = run(runner, &args, context, on_event)?;
+    let refs = parse_push_porcelain(&String::from_utf8_lossy(&stdout));
+    Ok(PushResult { result, refs })
+}
+
+/// Deletes `branch` (its name on the remote) from `remote`.
+pub fn delete_remote_branch(
+    runner: &GitRunner,
+    remote: &str,
+    branch: &str,
+    context: &RemoteContext,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<PushResult> {
+    let options = PushOptions {
+        remote: remote.to_owned(),
+        delete: vec![branch.to_owned()],
+        ..PushOptions::default()
+    };
+    push(runner, &options, context, on_event)
+}
+
+/// The ref lines of `git push --porcelain`: `flag TAB from:to TAB summary (reason)`.
+fn parse_push_porcelain(text: &str) -> Vec<PushedRef> {
+    text.lines().filter_map(parse_pushed_ref).collect()
+}
+
+fn parse_pushed_ref(line: &str) -> Option<PushedRef> {
+    let mut fields = line.splitn(3, '\t');
+    let (flag, refs, rest) = (fields.next()?, fields.next()?, fields.next()?);
+    let (from, to) = refs.split_once(':')?;
+    let (summary, reason) = match rest.strip_suffix(')').and_then(|r| r.split_once(" (")) {
+        Some((summary, reason)) => (summary, Some(reason)),
+        None => (rest, None),
+    };
+    let status = match flag {
+        " " => PushStatus::FastForward,
+        "+" => PushStatus::Forced,
+        "*" => PushStatus::New,
+        "-" => PushStatus::Deleted,
+        "=" => PushStatus::UpToDate,
+        "!" => PushStatus::Rejected(if summary.starts_with("[remote ") {
+            RejectReason::Remote
+        } else {
+            match reason {
+                Some("non-fast-forward") => RejectReason::NonFastForward,
+                Some("fetch first") => RejectReason::FetchFirst,
+                Some("stale info") => RejectReason::StaleInfo,
+                Some("already exists") => RejectReason::AlreadyExists,
+                Some("needs force") => RejectReason::NeedsForce,
+                _ => RejectReason::Other,
+            }
+        }),
+        _ => return None,
+    };
+    Some(PushedRef {
+        status,
+        local: (!from.is_empty() && from != "(delete)").then(|| from.to_owned()),
+        remote: to.to_owned(),
+        summary: summary.to_owned(),
+        reason: reason.map(str::to_owned),
+    })
+}
+
+enum Message {
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+    Closed,
+    Prompt(Prompt),
+}
+
+/// Forwards a pipe of the child. The thread ends when every process holding the pipe did.
+fn read_pipe(
+    mut pipe: impl Read + Send + 'static,
+    sender: Sender<Message>,
+    wrap: fn(Vec<u8>) -> Message,
+) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("git-remote-pipe".into())
+        .spawn(move || {
+            let mut buffer = [0u8; 4096];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if sender.send(wrap(buffer[..n].to_vec())).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            let _ = sender.send(Message::Closed);
+        })?;
+    Ok(())
+}
+
+/// The child and the process group it leads. Kills the group unless git was waited for.
+struct Group {
+    child: Child,
+    reaped: bool,
+}
+
+impl Group {
+    fn signal(&self, signal: i32) {
+        // A negative pid names the group. It fails harmlessly once the group is empty.
+        if let Ok(pid) = i32::try_from(self.child.id()) {
+            kill(-pid, signal);
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !self.reaped {
+            self.signal(SIGKILL);
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Runs a command that talks to a remote: the result and git's stdout.
+fn run(
+    runner: &GitRunner,
+    args: &[String],
+    context: &RemoteContext,
+    mut on_event: impl FnMut(ProgressEvent),
+) -> Result<(RemoteResult, Vec<u8>)> {
+    if context.cancel.is_cancelled() {
+        return Err(GitError::Cancelled);
+    }
+    let (sender, receiver) = mpsc::channel();
+    let listener = match &context.askpass {
+        Some(program) => {
+            let sender = sender.clone();
+            let listener = Listener::start(move |prompt| {
+                // Fails only when the operation is over: the dropped prompt cancels.
+                let _ = sender.send(Message::Prompt(prompt));
+            })?;
+            Some((listener, program))
+        }
+        None => None,
+    };
+
+    // Hooks run here (pre-push, post-merge), so the user's locale stays.
+    let runner = runner.clone().with_read_only(false).with_user_locale();
+    let (mut command, _) = runner.command(args);
+    if let Some((listener, program)) = &listener {
+        listener.set_env(&mut command, program);
+    }
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // SAFETY: the closure only calls setsid, which is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            setsid();
+            Ok(())
+        });
+    }
+    let child = command.spawn().map_err(|e| runner.spawn_error(e))?;
+    let mut group = Group {
+        child,
+        reaped: false,
+    };
+    if let Some(pipe) = group.child.stdout.take() {
+        read_pipe(pipe, sender.clone(), Message::Stdout)?;
+    }
+    if let Some(pipe) = group.child.stderr.take() {
+        read_pipe(pipe, sender.clone(), Message::Stderr)?;
+    }
+
+    let mut log = String::new();
+    let mut emit = |event: ProgressEvent| {
+        if let ProgressEvent::Line(line) = &event
+            && log.len() < MAX_LOG
+        {
+            log.push_str(line);
+            log.push('\n');
+        }
+        on_event(event);
+    };
+    let mut out_parser = ProgressParser::new();
+    let mut err_parser = ProgressParser::new();
+    let mut stdout = Vec::new();
+    let mut open = 2;
+    let mut status = None;
+    let mut cancelled: Option<Instant> = None;
+    let mut exited: Option<Instant> = None;
+    let mut heard = Instant::now();
+    loop {
+        if context.cancel.is_cancelled() && status.is_none() && cancelled.is_none() {
+            group.signal(SIGTERM);
+            cancelled = Some(Instant::now());
+        }
+        if cancelled.is_some_and(|at| at.elapsed() >= KILL_GRACE) {
+            group.signal(SIGKILL);
+        }
+        match receiver.recv_timeout(POLL) {
+            Ok(message) => {
+                heard = Instant::now();
+                match message {
+                    Message::Stdout(bytes) => {
+                        stdout.extend_from_slice(&bytes);
+                        out_parser.push(&bytes, &mut emit);
+                    }
+                    Message::Stderr(bytes) => err_parser.push(&bytes, &mut emit),
+                    Message::Closed => open -= 1,
+                    Message::Prompt(prompt) => emit(ProgressEvent::Prompt(prompt)),
+                }
+            }
+            // This function holds a sender, so the channel never disconnects.
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {}
+        }
+        if status.is_none() {
+            status = group.child.try_wait()?;
+            if status.is_some() {
+                group.reaped = true;
+                exited = Some(Instant::now());
+            }
+        }
+        if let Some(exited) = exited
+            && (open == 0
+                || heard.max(exited).elapsed() >= LINGER_QUIET
+                || exited.elapsed() >= LINGER_MAX)
+        {
+            break;
+        }
+    }
+    if cancelled.is_some() {
+        // Whatever of the group ignored SIGTERM.
+        group.signal(SIGKILL);
+        return Err(GitError::Cancelled);
+    }
+    out_parser.finish(&mut emit);
+    err_parser.finish(&mut emit);
+    let result = RemoteResult {
+        exit: status.and_then(|s| s.code()),
+        output_log: log,
+    };
+    Ok((result, stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn joined(args: Vec<String>) -> String {
+        args.join(" ")
+    }
+
+    fn push_line(options: PushOptions) -> String {
+        joined(push_args(&options, "remote").unwrap())
+    }
+
+    fn to_remote() -> PushOptions {
+        PushOptions {
+            refspecs: vec![("from-branch".into(), "to-branch".into())],
+            ..PushOptions::default()
+        }
+    }
+
+    // `CommandsTests.PushCmd` (submodule recursion is not ported).
+    #[test]
+    fn ge_push_cmd() {
+        let plain = PushOptions {
+            refspecs: vec![("from-branch".into(), String::new())],
+            ..PushOptions::default()
+        };
+        assert_eq!(push_line(plain), "push --progress remote from-branch");
+        assert_eq!(
+            push_line(to_remote()),
+            "push --progress remote from-branch:refs/heads/to-branch"
+        );
+        let force = |force| PushOptions {
+            force,
+            ..to_remote()
+        };
+        assert_eq!(
+            push_line(force(ForceMode::Force)),
+            "push -f --progress remote from-branch:refs/heads/to-branch"
+        );
+        assert_eq!(
+            push_line(force(ForceMode::WithLease)),
+            "push --force-with-lease --progress remote from-branch:refs/heads/to-branch"
+        );
+        let track = PushOptions {
+            set_upstream: true,
+            ..to_remote()
+        };
+        assert_eq!(
+            push_line(track),
+            "push -u --progress remote from-branch:refs/heads/to-branch"
+        );
+        // `Commands.Push` without a source branch.
+        let head = PushOptions {
+            refspecs: vec![(String::new(), "to-branch".into())],
+            ..PushOptions::default()
+        };
+        assert_eq!(
+            push_line(head),
+            "push --progress remote HEAD:refs/heads/to-branch"
+        );
+    }
+
+    // `CommandsTests.PushAllCmd`.
+    #[test]
+    fn ge_push_all_cmd() {
+        let all = |force, set_upstream| {
+            push_line(PushOptions {
+                all: true,
+                force,
+                set_upstream,
+                ..PushOptions::default()
+            })
+        };
+        assert_eq!(all(ForceMode::None, false), "push --progress --all remote");
+        assert_eq!(
+            all(ForceMode::Force, false),
+            "push -f --progress --all remote"
+        );
+        assert_eq!(
+            all(ForceMode::WithLease, false),
+            "push --force-with-lease --progress --all remote"
+        );
+        assert_eq!(
+            all(ForceMode::None, true),
+            "push -u --progress --all remote"
+        );
+    }
+
+    // `CommandsTests.PushTagCmd`: all tags; one tag is a refspec here.
+    #[test]
+    fn ge_push_tag_cmd() {
+        let tags = |force| {
+            push_line(PushOptions {
+                tags: true,
+                force,
+                ..PushOptions::default()
+            })
+        };
+        assert_eq!(tags(ForceMode::None), "push --progress remote --tags");
+        assert_eq!(tags(ForceMode::Force), "push -f --progress remote --tags");
+        assert_eq!(
+            tags(ForceMode::WithLease),
+            "push --force-with-lease --progress remote --tags"
+        );
+        let one = PushOptions {
+            refspecs: vec![("refs/tags/tag".into(), "refs/tags/tag".into())],
+            ..PushOptions::default()
+        };
+        assert_eq!(
+            push_line(one),
+            "push --progress remote refs/tags/tag:refs/tags/tag"
+        );
+    }
+
+    // `GitPushAction` and `Commands.DeleteRemoteBranches`.
+    #[test]
+    fn ge_push_multiple_and_delete() {
+        let options = PushOptions {
+            refspecs: vec![
+                ("refs/heads/a".into(), "a".into()),
+                ("+refs/heads/b".into(), "c".into()),
+            ],
+            delete: vec!["gone".into()],
+            ..PushOptions::default()
+        };
+        assert_eq!(
+            push_line(options),
+            "push --progress remote refs/heads/a:refs/heads/a +refs/heads/b:refs/heads/c \
+             :refs/heads/gone"
+        );
+    }
+
+    #[test]
+    fn push_refuses_names_that_change_the_refspec() {
+        for (refspecs, delete) in [
+            (vec![(String::new(), String::new())], vec![]),
+            (vec![("a:b".to_owned(), "c".to_owned())], vec![]),
+            (vec![("--mirror".to_owned(), String::new())], vec![]),
+            (vec![], vec![String::new()]),
+            (vec![], vec![":".to_owned()]),
+        ] {
+            let options = PushOptions {
+                refspecs,
+                delete,
+                ..PushOptions::default()
+            };
+            assert!(push_args(&options, "remote").is_err(), "{options:?}");
+        }
+        assert!(argument("--upload-pack=x", "remote").is_err());
+    }
+
+    // `GitCommandHelpersTest.TestFetchArguments` and `GitModuleTests.FetchCmd` (`--unshallow`
+    // and `--prune-tags` are not ported).
+    #[test]
+    fn ge_fetch_cmd() {
+        let spec = "+some-branch:refs/heads/local";
+        let fetch = |source, refspec, tags, prune| joined(fetch_args(source, refspec, tags, prune));
+        assert_eq!(
+            fetch("origin", Some(spec), TagMode::None, false),
+            "fetch --progress origin +some-branch:refs/heads/local --no-tags"
+        );
+        assert_eq!(
+            fetch("origin", Some(spec), TagMode::All, false),
+            "fetch --progress origin +some-branch:refs/heads/local --tags"
+        );
+        assert_eq!(
+            fetch("origin", Some(spec), TagMode::Default, false),
+            "fetch --progress origin +some-branch:refs/heads/local"
+        );
+        let url = "https://host.com/repo";
+        assert_eq!(
+            fetch(url, Some("+some-branch"), TagMode::None, false),
+            "fetch --progress https://host.com/repo +some-branch --no-tags"
+        );
+        assert_eq!(
+            fetch("origin", None, TagMode::None, false),
+            "fetch --progress origin --no-tags"
+        );
+        assert_eq!(
+            fetch("origin", Some(spec), TagMode::None, true),
+            "fetch --progress origin +some-branch:refs/heads/local --no-tags --prune --force"
+        );
+        assert_eq!(
+            fetch("--all", None, TagMode::Default, true),
+            "fetch --progress --all --prune --force"
+        );
+    }
+
+    // `GitCommandHelpersTest.TestFetchArguments`, the pull cases.
+    #[test]
+    fn ge_pull_cmd() {
+        let pull = |mode, remote| {
+            let options = PullOptions {
+                mode,
+                tags: TagMode::None,
+                ..PullOptions::default()
+            };
+            joined(pull_args(&options, remote, Some("some-branch")))
+        };
+        assert_eq!(
+            pull(PullMode::Rebase, "origin"),
+            "pull --rebase --progress origin +some-branch --no-tags"
+        );
+        // GE passes no flag when merging, see the module documentation.
+        assert_eq!(
+            pull(PullMode::Merge, "https://host.com/repo"),
+            "pull --no-rebase --ff --progress https://host.com/repo +some-branch --no-tags"
+        );
+        assert_eq!(
+            pull(PullMode::FastForwardOnly, "origin"),
+            "pull --ff-only --no-rebase --progress origin +some-branch --no-tags"
+        );
+    }
+
+    #[test]
+    fn porcelain_lines() {
+        let text = "To /x/remote.git\n\
+            !\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)\n\
+            !\trefs/heads/a:refs/heads/a\t[remote rejected] (pre-receive hook declined)\n\
+            *\trefs/heads/b:refs/heads/b\t[new branch]\n\
+            \x20\trefs/heads/c:refs/heads/c\t111..222\n\
+            -\t:refs/heads/d\t[deleted]\n\
+            =\trefs/tags/v1:refs/tags/v1\t[up to date]\n\
+            branch 'b' set up to track 'origin/b'.\n\
+            Done\n";
+        let refs = parse_push_porcelain(text);
+        let statuses: Vec<PushStatus> = refs.iter().map(|r| r.status).collect();
+        assert_eq!(
+            statuses,
+            [
+                PushStatus::Rejected(RejectReason::NonFastForward),
+                PushStatus::Rejected(RejectReason::Remote),
+                PushStatus::New,
+                PushStatus::FastForward,
+                PushStatus::Deleted,
+                PushStatus::UpToDate,
+            ]
+        );
+        assert_eq!(refs[0].local.as_deref(), Some("refs/heads/main"));
+        assert_eq!(refs[0].reason.as_deref(), Some("non-fast-forward"));
+        assert_eq!(refs[1].reason.as_deref(), Some("pre-receive hook declined"));
+        assert_eq!(refs[4].local, None);
+        assert_eq!(refs[4].remote, "refs/heads/d");
+    }
+
+    #[test]
+    fn remote_listing() {
+        let text = "origin\tgit@host:a b.git (fetch) [blob:none]\n\
+            origin\tgit@host:push.git (push)\n\
+            origin\tgit@host:second.git (push)\n\
+            up\t/path (x)/r.git (fetch)\n\
+            up\t/path (x)/r.git (push)\n";
+        let remote = |name: &str, fetch: &str, push: &str| Remote {
+            name: name.into(),
+            fetch_url: fetch.into(),
+            push_url: push.into(),
+        };
+        assert_eq!(
+            parse_remotes(text),
+            [
+                remote("origin", "git@host:a b.git", "git@host:push.git"),
+                remote("up", "/path (x)/r.git", "/path (x)/r.git"),
+            ]
+        );
+    }
+
+    #[test]
+    fn removed_upstream() {
+        let result = RemoteResult {
+            exit: Some(1),
+            output_log: "Your configuration specifies to merge with the ref 'refs/heads/x'\n\
+                         from the remote, but no such ref was fetched.\n"
+                .into(),
+        };
+        assert!(result.upstream_was_removed());
+    }
+}
