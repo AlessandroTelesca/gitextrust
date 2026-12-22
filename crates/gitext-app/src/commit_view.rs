@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use egui::text::CCursor;
 use egui::{
     Align, CentralPanel, Context, EventFilter, FontId, Frame, Key, Layout, Margin, Modifiers,
-    Panel, RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, vec2,
+    Panel, Rect, RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2, vec2,
 };
 use gitext_ui::diff_view::{DiffView, show_message};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, fonts, icons, widgets};
 
-use crate::browse::note;
+use crate::browse::{display, note};
 use crate::commit_window::{Busy, CommitWindow, Content, Focus, Prompt, Side};
 use crate::dialogs;
 use crate::diff_tab::{FileRow, ROW_HEIGHT, file_row};
@@ -36,6 +36,9 @@ const STATUS_HEIGHT: f32 = 22.0;
 const BUTTON_WIDTH: f32 = 171.0;
 const BUTTON_HEIGHT: f32 = 26.0;
 const FILTER_HEIGHT: f32 = 23.0;
+/// `SolveMergeconflicts Width="188" Height="42" Margin="14,12,0,0"`.
+const BANNER_SIZE: Vec2 = vec2(188.0, 42.0);
+const BANNER_OFFSET: Vec2 = vec2(14.0, 12.0);
 
 /// What a click in a list asks for.
 enum ListCommand {
@@ -462,7 +465,29 @@ fn diff_area(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
         .accessibility_role(Role::Group)
         .accessibility_label("Selected diff");
     ui.scope_builder(builder, |ui| diff_content(ui, w, keys));
+    // Added after the diff, so it lies on top of it.
+    if w.has_conflicts() {
+        conflicts_banner(ui, w, area);
+    }
     ui.allocate_rect(area, Sense::hover());
+}
+
+/// GE's `SolveMergeconflicts`, over the top left of the diff.
+fn conflicts_banner(ui: &mut Ui, w: &mut CommitWindow, area: Rect) {
+    let p = palette();
+    let rect = Rect::from_min_size(area.min + BANNER_OFFSET, BANNER_SIZE);
+    let text = RichText::new("There are unresolved merge conflicts")
+        .family(fonts::bold_family())
+        .color(p.merge_conflicts_fg);
+    let image = icons::image(ui.ctx(), Icon::SolveMerge);
+    let button = egui::Button::image_and_text(image, text)
+        .fill(p.merge_conflicts_bg)
+        .stroke(Stroke::new(1.0, p.merge_conflicts_fg))
+        .corner_radius(0.0)
+        .wrap();
+    if ui.put(rect, button).clicked() {
+        w.explain_conflicts();
+    }
 }
 
 fn diff_content(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
@@ -687,7 +712,9 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
     let Some(mut prompt) = w.prompt.take() else {
         return;
     };
-    const YES_NO: [(&str, bool); 2] = [("Yes", true), ("No", true)];
+    // An answer that acts would be lost while git runs.
+    let idle = w.busy.is_none();
+    let yes_no: [(&str, bool); 2] = [("Yes", idle), ("No", true)];
     let answer = match &mut prompt {
         Prompt::Info { title, text, icon } => {
             dialogs::choose(ctx, title, text, *icon, None, &[("OK", true)])
@@ -695,13 +722,13 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
         Prompt::ConfirmAmend => {
             let text = "You are about to rewrite history.\nOnly use Amend if the commit has not \
                         been published yet!\n\nDo you want to continue?";
-            dialogs::choose(ctx, "Amend commit", text, Icon::Warning, None, &YES_NO)
+            dialogs::choose(ctx, "Amend commit", text, Icon::Warning, None, &yes_no)
         }
         Prompt::ConfirmEmptyMerge => {
             let text = "There are no files staged for this commit.\nAre you sure you want to \
                         commit?";
             let title = "There are no staged changes";
-            dialogs::choose(ctx, title, text, Icon::Information, None, &YES_NO)
+            dialogs::choose(ctx, title, text, Icon::Information, None, &yes_no)
         }
         Prompt::NothingStaged => {
             let text = "There aren't any changes in the staging area.\nHow do you want to \
@@ -713,8 +740,8 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
                 "Stage and commit all unstaged files"
             };
             let buttons = [
-                (stage, !w.visible(Side::Unstaged).is_empty()),
-                ("Make an empty commit", true),
+                (stage, idle && !w.visible(Side::Unstaged).is_empty()),
+                ("Make an empty commit", idle),
                 ("Cancel", true),
             ];
             dialogs::choose(ctx, "Confirm commit", text, Icon::Warning, None, &buttons)
@@ -722,24 +749,50 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
         Prompt::DetachedHead => {
             let text = "This commit will be unreferenced when switching to another branch and \
                         can be lost.\n\nDo you want to continue?";
-            let buttons = [("Continue", true), ("Cancel", true)];
+            let buttons = [("Continue", idle), ("Cancel", true)];
             dialogs::choose(ctx, "Not on a branch", text, Icon::Warning, None, &buttons)
         }
         Prompt::ResetLines { .. } => {
             let text = "Are you sure you want to reset the changes to the selected lines?";
-            dialogs::choose(ctx, "Reset changes", text, Icon::Warning, None, &YES_NO)
+            dialogs::choose(ctx, "Reset changes", text, Icon::Warning, None, &yes_no)
         }
         Prompt::ResetFiles {
             side,
             entries,
             delete_new,
         } => {
-            let text = "Are you sure you want to reset your changes?\n\nThis will delete any \
-                        uncommitted work.";
+            let mut text = "Are you sure you want to reset your changes?\n\nThis will delete any \
+                            uncommitted work."
+                .to_owned();
+            // From the staged list this also throws away the merge of a conflicted file.
+            let conflicted: Vec<String> = entries
+                .iter()
+                .filter(|e| *side == Side::Staged && e.conflict.is_some())
+                .map(|e| display(&e.path))
+                .collect();
+            if !conflicted.is_empty() {
+                text.push_str(&format!(
+                    "\n\nIn a merge conflict: {}\nResetting discards the conflict and any work on \
+                     resolving it.",
+                    conflicted.join(", ")
+                ));
+            }
             let check = CommitWindow::has_new(*side, entries)
                 .then_some(("Also delete new files and/or directories", delete_new));
-            let buttons = [("Reset", true), ("Cancel", true)];
-            dialogs::choose(ctx, "Reset changes", text, Icon::Warning, check, &buttons)
+            let buttons = [("Reset", idle), ("Cancel", true)];
+            dialogs::choose(ctx, "Reset changes", &text, Icon::Warning, check, &buttons)
+        }
+        Prompt::ConflictMarkers { marked, .. } => {
+            let names: Vec<String> = marked.iter().map(display).collect();
+            let text = format!(
+                "{} file(s) still contain conflict markers. Stage anyway (marks them \
+                 resolved)?\n\n{}",
+                marked.len(),
+                names.join("\n")
+            );
+            let buttons = [("Stage anyway", idle), ("Cancel", true)];
+            let title = "Conflict markers";
+            dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons)
         }
     };
     let Some(answer) = answer else {
@@ -762,6 +815,12 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             },
             Some(0),
         ) => w.reset_files(side, entries, delete_new),
+        (
+            Prompt::ConflictMarkers {
+                paths, then_commit, ..
+            },
+            Some(0),
+        ) => w.stage_with_markers(paths, then_commit),
         _ => {}
     }
 }

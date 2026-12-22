@@ -365,6 +365,13 @@ impl Windows {
         }
     }
 
+    /// Read every open window again.
+    pub(crate) fn reload(&mut self) {
+        for (_, window) in &self.open {
+            lock(window).reload();
+        }
+    }
+
     /// The titles of the open windows, oldest first.
     pub(crate) fn titles(&self) -> Vec<String> {
         self.open

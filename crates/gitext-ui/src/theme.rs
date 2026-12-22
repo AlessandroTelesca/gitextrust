@@ -310,6 +310,12 @@ pub struct Palette {
     pub status_modified: Color32,
     pub status_removed: Color32,
     pub status_renamed: Color32,
+
+    // --- commit dialog
+    /// "There are unresolved merge conflicts" (`GitExtensionsMergeConflictsBackgroundBrush` and
+    /// its foreground, `GitExtensionsVisualParity.axaml:489-490`).
+    pub merge_conflicts_bg: Color32,
+    pub merge_conflicts_fg: Color32,
 }
 
 /// The graph lane colours in slot order (`GraphBranch1`..`GraphBranch7` of `invariant.css:55-61`;
@@ -466,6 +472,8 @@ pub const LIGHT: Palette = Palette {
     status_modified: rgb(0xA8A800),
     status_removed: rgb(0xFF0000),
     status_renamed: rgb(0xBD7CFF),
+    merge_conflicts_bg: rgb(0xE66363),
+    merge_conflicts_fg: rgb(0x000000),
 };
 
 /// The palette in use (always [`LIGHT`]; this port has no dark theme).

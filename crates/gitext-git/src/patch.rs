@@ -21,7 +21,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::cache::CommandCache;
-use crate::diff::{DiffSpec, MODE_SUBMODULE, parse_mode};
+use crate::diff::{DiffSpec, MODE_SUBMODULE, MODE_SYMLINK, parse_mode};
 use crate::error::Result;
 use crate::path;
 use crate::runner::GitRunner;
@@ -132,6 +132,12 @@ impl FilePatch {
     /// The new path, or the old one for a deletion.
     pub fn path(&self) -> Option<&Path> {
         self.new_path.as_deref().or(self.old_path.as_deref())
+    }
+
+    /// Either side is a symbolic link, whose content is its target: it has no lines that could
+    /// be staged or reset one by one.
+    pub fn is_symlink(&self) -> bool {
+        [self.old_mode, self.new_mode].contains(&Some(MODE_SYMLINK))
     }
 
     /// The old and new mode differ.

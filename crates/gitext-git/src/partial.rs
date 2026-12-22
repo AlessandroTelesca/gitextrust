@@ -28,8 +28,10 @@
 //!   block elsewhere.
 //! * Staging some lines of a deleted file keeps the file with the other lines (the C# leaves the
 //!   deletion header, and git rejects the patch).
-//! * Unstaging lines of a renamed file keeps the rename staged (the C# corrects the header only
-//!   for "reset", so unstaging one line also undoes the rename).
+//! * Unstaging lines of a renamed or copied file keeps the rename or copy staged (the C#
+//!   corrects the header only for "reset", so unstaging one line also undoes the rename).
+//! * Resetting lines restores content only: a change of the file mode (`chmod +x`) stays.
+//! * A symbolic link is a whole file: a partial patch of its target breaks the link.
 //!
 //! [`IgnoreWhitespace::None`]: crate::IgnoreWhitespace::None
 
@@ -196,7 +198,7 @@ fn correct_header_for_deleted_file(header: &[&[u8]]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Drops the rename from the header: the patch changes lines of the new name only
+/// Drops the rename or copy from the header: the patch changes lines of the new name only
 /// (`CorrectHeaderForRenamedFile`).
 fn correct_header_for_renamed_file(header: &[&[u8]]) -> Vec<Vec<u8>> {
     let Some(new) = header.iter().find_map(|l| l.strip_prefix(b"+++ ")) else {
@@ -214,6 +216,8 @@ fn correct_header_for_renamed_file(header: &[&[u8]]) -> Vec<Vec<u8>> {
             !l.starts_with(b"similarity index ")
                 && !l.starts_with(b"rename from ")
                 && !l.starts_with(b"rename to ")
+                && !l.starts_with(b"copy from ")
+                && !l.starts_with(b"copy to ")
         })
         .map(|&l| {
             if l.starts_with(b"diff --git ") {
@@ -227,6 +231,17 @@ fn correct_header_for_renamed_file(header: &[&[u8]]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Without the `old mode` and `new mode` lines, which only a header can start with: every line
+/// of a hunk starts with ` `, `+`, `-`, `\` or `@`.
+fn without_mode_change(patch: &[u8]) -> Vec<u8> {
+    patch
+        .split_inclusive(|&b| b == b'\n')
+        .filter(|l| !l.starts_with(b"old mode ") && !l.starts_with(b"new mode "))
+        .flatten()
+        .copied()
+        .collect()
+}
+
 fn unsupported(message: &str) -> GitError {
     GitError::Io(io::Error::new(io::ErrorKind::InvalidInput, message))
 }
@@ -235,8 +250,8 @@ fn unsupported(message: &str) -> GitError {
 ///
 /// `raw` is git's patch of **one** file ([`FileDiff::raw`]); `selected` holds `(hunk, line)`
 /// pairs, see the [module documentation](self). Returns `Ok(None)` if no changed line is
-/// selected. Binary files, submodules, combined diffs, patches without hunks and type changes
-/// (two patches) can only be staged as a whole and give an `InvalidInput` error.
+/// selected. Binary files, symbolic links, submodules, combined diffs, patches without hunks and
+/// type changes (two patches) can only be staged as a whole and give an `InvalidInput` error.
 pub fn build_partial_patch(
     raw: &[u8],
     selected: &[(usize, usize)],
@@ -246,7 +261,12 @@ pub fn build_partial_patch(
     let [file] = &files[..] else {
         return Err(unsupported("partial staging needs the patch of one file"));
     };
-    if file.is_binary || file.is_combined || is_submodule(file) || file.hunks.is_empty() {
+    if file.is_binary
+        || file.is_combined
+        || file.is_symlink()
+        || is_submodule(file)
+        || file.hunks.is_empty()
+    {
         return Err(unsupported("this file can only be staged as a whole"));
     }
     let raw_file = split_raw(raw).ok_or_else(|| unsupported("not a patch"))?;
@@ -301,7 +321,9 @@ pub fn build_partial_patch(
     let has = |prefix: &[u8]| header.iter().any(|l| l.starts_with(prefix));
     let header: Vec<Vec<u8>> = match mode {
         PartialMode::Unstage if has(b"new file mode ") => correct_header_for_new_file(header),
-        PartialMode::Unstage if has(b"rename from ") => correct_header_for_renamed_file(header),
+        PartialMode::Unstage if has(b"rename from ") || has(b"copy from ") => {
+            correct_header_for_renamed_file(header)
+        }
         PartialMode::Stage if new_lines > 0 && has(b"deleted file mode ") => {
             correct_header_for_deleted_file(header)
         }
@@ -424,7 +446,8 @@ pub fn unstage_lines(
 /// Discards the selected lines of an [`unstaged_diff`](crate::unstaged_diff) in the work tree
 /// (GE's "Reset selected lines", `PatchManager.GetResetWorkTreeLinesAsPatch`); the index is not
 /// touched. The patch is the one that would unstage these lines, applied in reverse to the file:
-/// selected added lines are removed, selected removed lines come back. **This cannot be undone.**
+/// selected added lines are removed, selected removed lines come back. The file keeps its mode.
+/// **This cannot be undone.**
 /// `Ok(false)` if the selection holds no change; an error, and no change, if the file no longer
 /// matches the diff.
 pub fn reset_lines_worktree(
@@ -436,7 +459,13 @@ pub fn reset_lines_worktree(
         return Ok(false);
     };
     let zero = !has_context(&diff.files);
-    apply(runner, &patch, ApplyTo::WorkTree, true, zero)?;
+    apply(
+        runner,
+        &without_mode_change(&patch),
+        ApplyTo::WorkTree,
+        true,
+        zero,
+    )?;
     Ok(true)
 }
 

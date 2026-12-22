@@ -35,6 +35,7 @@ pub const EMPTY_TREE: ObjectId = ObjectId::from_bytes([
 
 /// File mode of a submodule (gitlink).
 pub(crate) const MODE_SUBMODULE: u32 = 0o160000;
+pub(crate) const MODE_SYMLINK: u32 = 0o120000;
 
 /// What a commit is compared with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

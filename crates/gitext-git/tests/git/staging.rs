@@ -1126,3 +1126,97 @@ fn reset_selected_lines_of_new_and_deleted_files() {
     assert!(reset_lines_worktree(&w.runner, &diff, &selected).is_err());
     assert_eq!(w.read("new"), "other\n");
 }
+
+/// `InvalidInput`: the request was refused, git was not asked.
+fn refused<T: std::fmt::Debug>(result: Result<T, GitError>) {
+    match result {
+        Err(GitError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}"),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn symlinks_are_whole_files_only() {
+    use std::os::unix::fs::symlink;
+
+    let mut w = Work::new();
+    w.add_commit("seed", "s\n");
+    let link = w.path_of("l");
+    let retarget = |target: &str| {
+        let _ = std::fs::remove_file(&link);
+        symlink(target, &link).unwrap();
+    };
+    retarget("target-a");
+    w.repo.git(&["add", "l"]);
+    w.repo.commit("link");
+    retarget("target-b");
+
+    let diff = w.unstaged("l");
+    let added = select(&diff, &["+target-b"]);
+    refused(build_partial_patch(&diff.raw, &added, PartialMode::Stage));
+    refused(stage_lines(&w.runner, &diff, &added));
+    refused(stage_hunk(&w.runner, &diff, 0));
+    refused(reset_lines_worktree(&w.runner, &diff, &added));
+    assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("target-b"));
+    assert_eq!(w.index("l"), "target-a");
+
+    stage_paths(&w.runner, &["l"]).unwrap();
+    let diff = w.staged("l");
+    refused(unstage_lines(
+        &w.runner,
+        &diff,
+        &select(&diff, &["+target-b"]),
+    ));
+    assert_eq!(w.index("l"), "target-b");
+
+    // A new link: only the added side has the mode.
+    symlink("seed", w.path_of("new")).unwrap();
+    let diff = w.unstaged("new");
+    refused(stage_lines(&w.runner, &diff, &[(0, 0)]));
+    assert!(!w.in_index("new"));
+}
+
+#[test]
+fn unstaging_lines_of_a_staged_copy_keeps_the_copy() {
+    let mut w = Work::new();
+    w.repo.git(&["config", "diff.renames", "copies"]);
+    let old = numbered(10);
+    w.add_commit("src", &old);
+    let changed = old
+        .replace("line02\n", "LINE02\n")
+        .replace("line09\n", "LINE09\n");
+    w.write("copy", &changed);
+    // git looks for copies of changed files only.
+    let source = format!("{old}more\n");
+    w.write("src", &source);
+    w.repo.git(&["add", "-A"]);
+    let entry = w.entry("copy");
+    assert!(matches!(entry.staged, Some(ChangeStatus::Copied { .. })));
+    assert!(w.staged("copy").files[0].is_copy);
+
+    w.unstage("copy", &["-line02", "+LINE02"]);
+    assert_eq!(w.index("copy"), old.replace("line09\n", "LINE09\n"));
+    assert_eq!(w.index("src"), source);
+}
+
+#[test]
+fn resetting_lines_keeps_a_changed_mode() {
+    let mut w = Work::new();
+    w.add_commit("f", "a\nb\n");
+    w.write("f", "a\nB\nc\n");
+    std::fs::set_permissions(w.path_of("f"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let executable = |w: &Work| {
+        let mode = std::fs::metadata(w.path_of("f")).unwrap().permissions();
+        mode.mode() & 0o111 != 0
+    };
+
+    let diff = w.unstaged("f");
+    assert!(diff.files[0].mode_changed());
+    assert!(reset_lines_worktree(&w.runner, &diff, &select(&diff, &["+c"])).unwrap());
+    assert_eq!(w.read("f"), "a\nB\n");
+    assert!(executable(&w));
+
+    // Staging lines still takes the mode along, as GE does.
+    w.stage("f", &["+B"]);
+    assert!(w.raw(&["ls-files", "-s", "f"]).starts_with("100755 "));
+}

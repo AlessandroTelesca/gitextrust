@@ -4,15 +4,17 @@
 //! Every git command runs on a background thread. A write (stage, unstage, reset, commit) is
 //! followed on the same thread by a fresh read of the repository, and while one of them runs the
 //! dialog starts no other. Each read starts a new *generation*; the diff of the selected file is
-//! read for a generation, and lines are only staged from a diff of the current one.
+//! read for a generation, and lines are only staged from a diff of the current one. As nothing
+//! watches the files, the diff is also read again right before its lines are applied.
 
 use std::collections::{BTreeSet, HashSet};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use gitext_git::{
-    ChangeStatus, CommitOptions, FileDiff, GitError, GitRunner, LineKind, PatchOptions,
+    ChangeStatus, CommitOptions, FileDiff, FilePatch, GitError, GitRunner, LineKind, PatchOptions,
     StatusEntry, StatusOptions, commit, commit_template, last_commit_message, reset_lines_worktree,
     reset_paths_worktree, stage_lines, stage_paths, staged_diff, status, unstage_lines,
     unstage_paths, unstaged_diff,
@@ -25,6 +27,12 @@ use crate::diff_tab::{LineMap, build_document, compare_paths, filter_regex};
 
 /// Changed lines of a patch, as `(hunk, line)`.
 pub(crate) type Lines = Vec<(usize, usize)>;
+
+/// Said instead of applying lines of a patch that is out of date.
+const STALE_DIFF: &str = "The file changed; the diff was refreshed. Select the lines again.";
+
+/// `stage_lines`, `unstage_lines` or `reset_lines_worktree`.
+type LineCommand = fn(&GitRunner, &FileDiff, &[(usize, usize)]) -> gitext_git::Result<bool>;
 
 /// One of the two file lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -138,7 +146,11 @@ pub(crate) enum Content {
 
 /// A command that changes the repository.
 enum Write {
-    Stage(Vec<PathBuf>),
+    Stage {
+        paths: Vec<PathBuf>,
+        /// Conflicted files may be staged with their conflict markers.
+        confirmed: bool,
+    },
     Unstage(Vec<PathBuf>),
     StageLines(Arc<FileDiff>, Lines),
     UnstageLines(Arc<FileDiff>, Lines),
@@ -155,6 +167,11 @@ enum Write {
 enum Written {
     Done,
     Committed,
+    /// Nothing was staged: `marked` of `paths` still hold conflict markers.
+    ConflictMarkers {
+        paths: Vec<PathBuf>,
+        marked: Vec<PathBuf>,
+    },
     /// A title and a text for a message box.
     Problem(&'static str, String),
 }
@@ -192,6 +209,11 @@ pub(crate) enum Prompt {
         side: Side,
         entries: Vec<StatusEntry>,
         delete_new: bool,
+    },
+    ConflictMarkers {
+        paths: Vec<PathBuf>,
+        marked: Vec<PathBuf>,
+        then_commit: bool,
     },
 }
 
@@ -232,6 +254,9 @@ pub(crate) struct CommitWindow {
     /// The last commit's message, while it is in the editor because Amend was ticked.
     prefill: Option<String>,
     template: Option<String>,
+    /// The message started as the template, so its `#` lines are comments (GE's
+    /// `_commitTemplate`). Not set for a draft, `MERGE_MSG` or the message of an amended commit.
+    from_template: bool,
     /// `COMMITMESSAGE` and `MERGE_MSG`.
     message_files: Option<(PathBuf, PathBuf)>,
     /// Line and column of the text cursor, from 1.
@@ -311,22 +336,108 @@ fn error_text(error: GitError) -> String {
     }
 }
 
+/// The patch of `entry` in the list of `side`.
+fn side_diff(runner: &GitRunner, side: Side, entry: &StatusEntry) -> gitext_git::Result<FileDiff> {
+    let options = PatchOptions::default();
+    match side {
+        Side::Unstaged => unstaged_diff(runner, entry, &options),
+        Side::Staged => staged_diff(runner, entry, &options),
+    }
+}
+
+/// Whether git still gives the patch that lines were selected in.
+fn is_current(runner: &GitRunner, side: Side, diff: &FileDiff) -> gitext_git::Result<bool> {
+    let Some(path) = diff.files.first().and_then(FilePatch::path) else {
+        return Ok(false);
+    };
+    let status = status(runner, &StatusOptions::default())?;
+    let Some(entry) = status.entry(path) else {
+        return Ok(false);
+    };
+    Ok(side_diff(runner, side, entry)?.raw == diff.raw)
+}
+
+/// Run `command` on lines of `diff`, unless the file changed since the diff was read: the patch
+/// could then land on another equal block, and undo what was not selected.
+fn perform_on_lines(
+    runner: &GitRunner,
+    title: &'static str,
+    side: Side,
+    command: LineCommand,
+    diff: &FileDiff,
+    lines: &[(usize, usize)],
+) -> Written {
+    let result = match is_current(runner, side, diff) {
+        Ok(true) => command(runner, diff, lines).map(drop),
+        Ok(false) => return Written::Problem(title, STALE_DIFF.to_owned()),
+        Err(e) => Err(e),
+    };
+    match result {
+        Ok(()) => Written::Done,
+        Err(e) => Written::Problem(title, error_text(e)),
+    }
+}
+
+/// A file with a line that looks like a conflict marker.
+fn has_conflict_markers(file: &Path) -> bool {
+    // A link and a directory (a submodule) have no content of their own to look at.
+    if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let markers: [&[u8]; 3] = [b"<<<<<<< ", b"=======", b">>>>>>> "];
+    std::fs::read(file).is_ok_and(|bytes| {
+        bytes
+            .split(|&b| b == b'\n')
+            .any(|line| markers.iter().any(|m| line.starts_with(m)))
+    })
+}
+
+/// Those of `paths` that are in a conflict and still hold its markers. Asks git, as a merge may
+/// have happened since the lists were read.
+fn unresolved_among(runner: &GitRunner, paths: &[PathBuf]) -> gitext_git::Result<Vec<PathBuf>> {
+    // `<mode> <object> <stage>\t<path>` for every stage of an unmerged path.
+    let out = runner.run_ok(["ls-files", "-u", "-z"])?;
+    let unmerged: HashSet<&[u8]> = out
+        .stdout
+        .split(|&b| b == 0)
+        .filter_map(|entry| entry.splitn(2, |&b| b == b'\t').nth(1))
+        .collect();
+    Ok(paths
+        .iter()
+        .filter(|p| unmerged.contains(p.as_os_str().as_bytes()))
+        .filter(|p| has_conflict_markers(&runner.cwd().join(p)))
+        .cloned()
+        .collect())
+}
+
 fn perform(runner: &GitRunner, write: Write) -> Written {
     let (title, result) = match write {
-        Write::Stage(paths) => ("Stage", stage_paths(runner, &paths)),
+        Write::Stage { paths, confirmed } => {
+            let marked = if confirmed {
+                Ok(Vec::new())
+            } else {
+                unresolved_among(runner, &paths)
+            };
+            match marked {
+                Ok(marked) if marked.is_empty() => ("Stage", stage_paths(runner, &paths)),
+                Ok(marked) => return Written::ConflictMarkers { paths, marked },
+                Err(e) => ("Stage", Err(e)),
+            }
+        }
         Write::Unstage(paths) => ("Unstage", unstage_paths(runner, &paths)),
-        Write::StageLines(diff, lines) => (
-            "Stage selected lines",
-            stage_lines(runner, &diff, &lines).map(drop),
-        ),
-        Write::UnstageLines(diff, lines) => (
-            "Unstage selected lines",
-            unstage_lines(runner, &diff, &lines).map(drop),
-        ),
-        Write::ResetLines(diff, lines) => (
-            "Reset selected lines",
-            reset_lines_worktree(runner, &diff, &lines).map(drop),
-        ),
+        Write::StageLines(diff, lines) => {
+            let title = "Stage selected lines";
+            return perform_on_lines(runner, title, Side::Unstaged, stage_lines, &diff, &lines);
+        }
+        Write::UnstageLines(diff, lines) => {
+            let title = "Unstage selected lines";
+            return perform_on_lines(runner, title, Side::Staged, unstage_lines, &diff, &lines);
+        }
+        Write::ResetLines(diff, lines) => {
+            let title = "Reset selected lines";
+            let command = reset_lines_worktree;
+            return perform_on_lines(runner, title, Side::Unstaged, command, &diff, &lines);
+        }
         Write::ResetFiles {
             side,
             entries,
@@ -382,11 +493,7 @@ fn reset_files(
 
 /// Read and lay out the patch of one file.
 fn load_diff(runner: &GitRunner, side: Side, entry: &StatusEntry, force: bool) -> Content {
-    let options = PatchOptions::default();
-    let diff = match side {
-        Side::Unstaged => unstaged_diff(runner, entry, &options),
-        Side::Staged => staged_diff(runner, entry, &options),
-    };
+    let diff = side_diff(runner, side, entry);
     let size = |d: &FileDiff| d.raw.len() as u64;
     match diff {
         Err(e) => Content::Message(ViewMessage::Text(e.to_string())),
@@ -399,12 +506,13 @@ fn load_diff(runner: &GitRunner, side: Side, entry: &StatusEntry, force: bool) -
         }
         Ok(diff) => {
             let (doc, map) = build_document(&diff);
-            // A type change is two patches; those, submodules, conflicts and patches without
-            // hunks are whole files only.
+            // A type change is two patches; those, symbolic links, submodules, conflicts and
+            // patches without hunks are whole files only.
             let partial = entry.submodule.is_none()
                 && entry.conflict.is_none()
                 && matches!(&diff.files[..], [f] if !f.is_binary
                     && !f.is_combined
+                    && !f.is_symlink()
                     && !f.is_submodule()
                     && !f.hunks.is_empty());
             Content::Document {
@@ -444,6 +552,7 @@ impl CommitWindow {
             amend: false,
             prefill: None,
             template: None,
+            from_template: false,
             message_files: None,
             cursor: (1, 1),
             prompt: None,
@@ -489,9 +598,10 @@ impl CommitWindow {
         }
     }
 
-    fn write(&mut self, write: Write) {
+    /// Start a command; `false` if another one is running, and nothing happens.
+    fn write(&mut self, write: Write) -> bool {
         if self.busy.is_some() {
-            return;
+            return false;
         }
         self.busy = Some(match write {
             Write::Commit(_) => Busy::Committing,
@@ -506,6 +616,7 @@ impl CommitWindow {
             }
             Event::Written(written, read_repository(runner))
         });
+        true
     }
 
     /// Take over finished reads and writes, then ask for the diff of the selected file.
@@ -554,6 +665,13 @@ impl CommitWindow {
                             self.message_files = None;
                             self.done = true;
                         }
+                        Written::ConflictMarkers { paths, marked } => {
+                            self.prompt = Some(Prompt::ConflictMarkers {
+                                paths,
+                                marked,
+                                then_commit,
+                            });
+                        }
                         Written::Problem(title, text) => self.inform(title, text, Icon::Warning),
                     }
                 }
@@ -583,13 +701,14 @@ impl CommitWindow {
             Err(e) => self.inform("Template could not be loaded", e, Icon::Warning),
         }
         // Unless something was typed while git was read.
-        if self.message.is_empty()
-            && let Some(message) = opening
-                .message
-                .filter(|m| !m.is_empty())
-                .or_else(|| self.template.clone())
-        {
+        if !self.message.is_empty() {
+            return;
+        }
+        if let Some(message) = opening.message.filter(|m| !m.is_empty()) {
             self.message = message;
+        } else if let Some(template) = &self.template {
+            self.message.clone_from(template);
+            self.from_template = true;
         }
     }
 
@@ -796,14 +915,26 @@ impl CommitWindow {
     // Staging
     // -----------------------------------------------------------------------------------------
 
-    fn move_files(&mut self, side: Side, entries: Vec<PathBuf>) {
-        if entries.is_empty() {
-            return;
+    fn move_files(&mut self, side: Side, paths: Vec<PathBuf>) -> bool {
+        if paths.is_empty() {
+            return false;
         }
         self.write(match side {
-            Side::Unstaged => Write::Stage(entries),
-            Side::Staged => Write::Unstage(entries),
+            Side::Unstaged => Write::Stage {
+                paths,
+                confirmed: false,
+            },
+            Side::Staged => Write::Unstage(paths),
+        })
+    }
+
+    /// The answer to [`Prompt::ConflictMarkers`]: stage, marking the files resolved.
+    pub(crate) fn stage_with_markers(&mut self, paths: Vec<PathBuf>, then_commit: bool) {
+        let started = self.write(Write::Stage {
+            paths,
+            confirmed: true,
         });
+        self.then_commit = then_commit && started;
     }
 
     /// Stage (from the unstaged list) or unstage the selected files.
@@ -817,14 +948,14 @@ impl CommitWindow {
     }
 
     /// "Stage all" and "Unstage all": every file the filter shows.
-    pub(crate) fn move_all(&mut self, side: Side) {
+    pub(crate) fn move_all(&mut self, side: Side) -> bool {
         let entries = self.entries(side);
         let paths = self
             .visible(side)
             .into_iter()
             .flat_map(|i| side.paths(&entries[i]))
             .collect();
-        self.move_files(side, paths);
+        self.move_files(side, paths)
     }
 
     /// The `(hunk, line)` of the changed lines selected in the diff, if single lines of the
@@ -937,6 +1068,7 @@ impl CommitWindow {
             {
                 self.message.clone_from(&last);
                 self.prefill = Some(last);
+                self.from_template = false;
             }
         } else if self.prefill.take().as_ref() == Some(&self.message) {
             self.message.clear();
@@ -964,8 +1096,7 @@ impl CommitWindow {
 
     /// "Stage and commit all unstaged files".
     pub(crate) fn stage_all_and_commit(&mut self) {
-        self.move_all(Side::Unstaged);
-        self.then_commit = self.busy.is_some();
+        self.then_commit = self.move_all(Side::Unstaged);
         self.lists[Side::Unstaged as usize].filter.clear();
     }
 
@@ -998,7 +1129,7 @@ impl CommitWindow {
             message: self.message.clone(),
             amend: self.amend,
             allow_empty: self.entries(Side::Staged).is_empty(),
-            using_template: self.template.is_some(),
+            using_template: self.from_template,
             ..CommitOptions::default()
         };
         self.write(Write::Commit(options));
@@ -1038,6 +1169,34 @@ impl CommitWindow {
             status.branch.head.as_deref()?,
             upstream.unwrap_or("(remote not configured)"),
         ))
+    }
+
+    /// Whether a merge (or rebase, ...) left conflicts to resolve.
+    pub(crate) fn has_conflicts(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .and_then(|s| s.status.as_ref().ok())
+            .is_some_and(|s| s.has_conflicts())
+    }
+
+    /// The banner was clicked. GE opens its resolve-conflicts dialog, which is not ported yet.
+    pub(crate) fn explain_conflicts(&mut self) {
+        let mut paths: Vec<&Path> = self
+            .entries
+            .iter()
+            .flatten()
+            .filter(|e| e.conflict.is_some())
+            .map(|e| e.path.as_path())
+            .collect();
+        paths.sort_by(|a, b| compare_paths(a, b));
+        paths.dedup();
+        let names: Vec<String> = paths.iter().map(display).collect();
+        let text = format!(
+            "These files have unresolved merge conflicts:\n\n{}\n\nThere is no dialog to resolve \
+             them yet. Resolve them in an editor or with \"git mergetool\", then stage them.",
+            names.join("\n")
+        );
+        self.inform("Merge conflicts", text, Icon::Warning);
     }
 
     /// Why the status could not be read.

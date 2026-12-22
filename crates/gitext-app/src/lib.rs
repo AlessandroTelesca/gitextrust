@@ -239,6 +239,13 @@ impl GitExtApp {
         self.windows.titles()
     }
 
+    /// What F5 in one of those windows does. For the headless tests: there the windows are
+    /// embedded, and the main window takes the key before they see it.
+    #[doc(hidden)]
+    pub fn reload_windows(&mut self) {
+        self.windows.reload();
+    }
+
     /// Ask the app to open `path` (or the repository containing it) on the next frame.
     pub fn request_open(&mut self, path: impl Into<PathBuf>) {
         self.pending_open = Some((path.into(), true));

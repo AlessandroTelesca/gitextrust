@@ -109,6 +109,7 @@ icons! {
     Unstage => "unstage", "Unstage files (commit dialog)";
     StageAll => "stage_all", "Stage all files";
     UnstageAll => "unstage_all", "Unstage all files";
+    SolveMerge => "solve_merge", "Resolve merge conflicts (commit dialog)";
 }
 
 /// Decode an icon's PNG into an egui image (RGBA, straight alpha).
