@@ -5,8 +5,12 @@
 //! an `egui::Window` inside the main one where the backend has no viewports (the headless tests).
 //! They belong to the app, not to the repository view, so they stay open when the main window
 //! shows another repository.
+//!
+//! A window closes itself from its own frames (see `release`): a main window that it covers
+//! completely gets no frames to drop it with.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egui::{
@@ -91,6 +95,29 @@ impl BlameWindow {
     }
 }
 
+/// How a window's threads ask for a repaint.
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// A new window's viewport: its id, how its threads ask for a repaint, and the flag that stops
+/// them doing so once it is closed.
+struct NewViewport {
+    id: ViewportId,
+    wake: Wake,
+    gone: Arc<AtomicBool>,
+}
+
+/// Destroy the native window that is being drawn, without a frame of the root viewport.
+///
+/// egui drops a deferred viewport only in a pass of its parent that does not show it, and eframe
+/// runs no ui pass for a window the compositor sends no frames to, such as a main window that a
+/// child covers completely. So the window becomes its own parent, and its next pass, which does
+/// not show it again, drops it.
+fn release(ctx: &Context) {
+    let id = ctx.viewport_id();
+    ctx.show_viewport_deferred(id, ViewportBuilder::default(), |_, _| {});
+    ctx.request_repaint_of(id);
+}
+
 fn blame_title(path: &Path) -> String {
     format!("Blame ({})", display(path))
 }
@@ -103,6 +130,9 @@ struct FileWindow {
     loader: Loader,
     page: Page,
     closed: bool,
+    /// Set with `closed`; a repaint request for a viewport that egui has dropped would bring it
+    /// back as an empty window.
+    gone: Arc<AtomicBool>,
 }
 
 impl FileWindow {
@@ -127,9 +157,17 @@ impl FileWindow {
     }
 
     fn show(&mut self, ui: &mut Ui, class: ViewportClass) {
-        self.poll();
         let ctx = ui.ctx().clone();
         let native = class != ViewportClass::EmbeddedWindow;
+        if self.closed {
+            // A second pass of the frame that closed it must not drop it yet: eframe would get
+            // the first pass's viewport list, which still has it.
+            if native && ctx.current_pass_index() > 0 {
+                release(&ctx);
+            }
+            return;
+        }
+        self.poll();
         // Embedded windows share the root's input: only the one on top takes the window's keys.
         let keys = native || ctx.top_layer_id() == Some(ui.layer_id());
         // Escape closes an open menu first, not the window behind it.
@@ -183,7 +221,11 @@ impl FileWindow {
             }
         }
         if self.closed {
-            // The root stops showing the viewport, which destroys the window.
+            self.gone.store(true, Ordering::Relaxed);
+            if native {
+                release(&ctx);
+            }
+            // The root forgets the window when it gets a frame.
             ctx.request_repaint_of(ViewportId::ROOT);
         }
     }
@@ -221,7 +263,8 @@ impl Windows {
         refs: Option<Arc<RefsSnapshot>>,
         request: OpenRequest,
     ) {
-        let (id, wake) = self.new_viewport(ctx);
+        let viewport = self.new_viewport(ctx);
+        let wake = Arc::clone(&viewport.wake);
         let runner = info.runner();
         let loader = Loader::new(runner.clone(), Arc::clone(&wake));
         let (title, size, page) = match request.kind {
@@ -245,7 +288,7 @@ impl Windows {
                 )
             }
         };
-        self.push(ctx, id, title, size, MIN_SIZE, loader, page);
+        self.push(ctx, viewport, title, size, MIN_SIZE, loader, page);
     }
 
     /// Open the commit dialog of the repository `info`, or bring the open one to the front.
@@ -258,7 +301,8 @@ impl Windows {
             ctx.send_viewport_cmd_to(*id, ViewportCommand::Focus);
             return;
         }
-        let (id, wake) = self.new_viewport(ctx);
+        let viewport = self.new_viewport(ctx);
+        let wake = Arc::clone(&viewport.wake);
         let committed: Arc<dyn Fn() + Send + Sync> = {
             let (ctx, committed) = (ctx.clone(), Arc::clone(&self.committed));
             let work_tree = info.work_tree.clone();
@@ -273,7 +317,15 @@ impl Windows {
         let commit = CommitWindow::new(runner, &info.work_tree, wake, committed);
         let title = commit.title();
         let page = Page::Commit(Box::new(commit));
-        self.push(ctx, id, title, COMMIT_SIZE, COMMIT_MIN_SIZE, loader, page);
+        self.push(
+            ctx,
+            viewport,
+            title,
+            COMMIT_SIZE,
+            COMMIT_MIN_SIZE,
+            loader,
+            page,
+        );
     }
 
     /// The work trees with a new commit since the last call.
@@ -295,26 +347,31 @@ impl Windows {
         }
     }
 
-    /// The id of the next window and how its threads ask for a repaint.
-    fn new_viewport(&mut self, ctx: &Context) -> (ViewportId, Arc<dyn Fn() + Send + Sync>) {
+    /// The viewport of the next window.
+    fn new_viewport(&mut self, ctx: &Context) -> NewViewport {
         self.opened += 1;
         let id = ViewportId::from_hash_of(("gitext-file-window", self.opened));
         let ctx = ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let gone = Arc::new(AtomicBool::new(false));
+        let closed = Arc::clone(&gone);
+        let wake: Wake = Arc::new(move || {
+            if closed.load(Ordering::Relaxed) {
+                return;
+            }
             ctx.request_repaint_of(id);
             // An embedded window is drawn by the root.
             if ctx.embed_viewports() {
                 ctx.request_repaint_of(ViewportId::ROOT);
             }
         });
-        (id, wake)
+        NewViewport { id, wake, gone }
     }
 
     #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         ctx: &Context,
-        id: ViewportId,
+        viewport: NewViewport,
         title: String,
         size: [f32; 2],
         min_size: [f32; 2],
@@ -328,8 +385,9 @@ impl Windows {
             loader,
             page,
             closed: false,
+            gone: viewport.gone,
         };
-        self.open.push((id, Arc::new(Mutex::new(window))));
+        self.open.push((viewport.id, Arc::new(Mutex::new(window))));
         ctx.request_repaint();
     }
 
@@ -368,7 +426,10 @@ impl Windows {
     /// Read every open window again.
     pub(crate) fn reload(&mut self) {
         for (_, window) in &self.open {
-            lock(window).reload();
+            let mut window = lock(window);
+            if !window.closed {
+                window.reload();
+            }
         }
     }
 
@@ -380,5 +441,123 @@ impl Windows {
             .filter(|w| !w.closed)
             .map(|w| w.title.clone())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, RawInput, ViewportEvent, ViewportInfo};
+
+    use super::*;
+
+    /// One frame of the viewport `id` alone, as eframe runs it.
+    fn frame(
+        ctx: &Context,
+        id: ViewportId,
+        events: Vec<Event>,
+        close: bool,
+        ui: &dyn Fn(&mut Ui),
+    ) -> egui::FullOutput {
+        let mut info = ViewportInfo::default();
+        if close {
+            info.events.push(ViewportEvent::Close);
+        }
+        let mut input = RawInput {
+            viewport_id: id,
+            events,
+            ..Default::default()
+        };
+        input.viewports.insert(ViewportId::ROOT, Default::default());
+        input.viewports.insert(id, info);
+        ctx.run_ui(input, |root| ui(root))
+    }
+
+    /// Open a Blame window in a root frame, then run frames of that window only, the first with
+    /// `events` or a close request. Returns whether egui still has its viewport after each.
+    fn child_frames(events: Vec<Event>, close: bool, discard: bool) -> Vec<bool> {
+        let ctx = Context::default();
+        ctx.set_embed_viewports(false);
+        gitext_ui::fonts::install(&ctx);
+        gitext_ui::theme::apply(&ctx);
+        let dir = std::env::temp_dir().join("gitextrust-no-such-repository");
+        let info = RepoInfo {
+            work_tree: dir.clone(),
+            git_dir: dir.join(".git"),
+            common_dir: dir.join(".git"),
+        };
+        let request = OpenRequest {
+            kind: WindowKind::Blame,
+            commit: ObjectId::from_bytes([0xab; 20]),
+            path: "a.txt".into(),
+            path_kind: PathKind::File,
+        };
+        let windows = Mutex::new(Windows::default());
+        windows.lock().unwrap().open(&ctx, &info, None, request);
+        let id = windows.lock().unwrap().open[0].0;
+        let mut output = frame(&ctx, ViewportId::ROOT, Vec::new(), false, &|ui| {
+            windows.lock().unwrap().show(ui.ctx());
+        });
+        let mut alive = Vec::new();
+        for i in 0..4 {
+            let Some(viewport) = output.viewport_output.get(&id) else {
+                alive.push(false);
+                continue;
+            };
+            let callback = viewport
+                .viewport_ui_cb
+                .clone()
+                .expect("a deferred viewport");
+            output.textures_delta.clear();
+            let first = i == 1;
+            let events = if first { events.clone() } else { Vec::new() };
+            output = frame(&ctx, id, events, first && close, &|ui| {
+                callback(ui);
+                if first && discard {
+                    ui.ctx().request_discard("test");
+                }
+            });
+            alive.push(output.viewport_output.contains_key(&id));
+        }
+        output.textures_delta.clear();
+        alive
+    }
+
+    fn escape() -> Vec<Event> {
+        vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn a_window_stays_while_nothing_closes_it() {
+        assert_eq!(child_frames(Vec::new(), false, false), [true; 4]);
+    }
+
+    #[test]
+    fn escape_drops_the_window_without_a_root_frame() {
+        assert_eq!(
+            child_frames(escape(), false, false),
+            [true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn a_close_request_drops_the_window_without_a_root_frame() {
+        assert_eq!(
+            child_frames(Vec::new(), true, false),
+            [true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn a_frame_with_two_passes_drops_the_window_in_the_next_one() {
+        assert_eq!(
+            child_frames(escape(), false, true),
+            [true, true, false, false]
+        );
     }
 }
