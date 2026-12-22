@@ -27,6 +27,7 @@ Always use these, never call `cargo` directly.
 | `scripts/check.sh` | `fmt --check`, `clippy -D warnings`, `test`, for the whole workspace. Run before every commit. |
 | `scripts/release.sh` | Portable release build (`cargo zigbuild`, glibc 2.28), then checks the binary with `elf_needed.py`. |
 | `scripts/elf_needed.py BIN` | Lists `DT_NEEDED` and the highest `GLIBC_` version; fails if a non-glibc library is needed or the version exceeds 2.28. Run with `python3 -I`. |
+| `scripts/third-party-licenses.py` | Regenerates `THIRD-PARTY-LICENSES.md` and the crate list in `NOTICE.md`. Run with `python3 -I` after every dependency change (`Cargo.toml` or `Cargo.lock`) and commit the result. |
 | `scripts/new-worktree.sh <name>` | New worktree and branch (see below). |
 | `scripts/remove-worktree.sh <name>` | Removes the worktree and deletes the branch, refusing if unmerged. |
 | `scripts/install-user.sh [BINARY]` | Installs or updates binary, launcher entry and icons for the current user (see below). |
