@@ -3051,7 +3051,7 @@ fn deleting_asks_only_about_unmerged_branches() {
     });
     assert!(!has(&h, Role::TextInput, "Select branches"));
 
-    // The current branch is refused; a remote one cannot be picked at all.
+    // The current branch is refused; this dialog lists no remote ones.
     click(&mut h, Role::Button, "Commands");
     click(&mut h, Role::MenuItem, "Delete branch...");
     replace_text(&mut h, "Select branches", "main");
@@ -3066,12 +3066,12 @@ fn deleting_asks_only_about_unmerged_branches() {
     click(&mut h, Role::CheckBox, "main");
     assert_eq!(value_of(&h, "Select branches"), "other");
     click(&mut h, Role::Button, "Close");
+    // A remote branch has a dialog of its own.
     right_click(&mut h, tree_item("refs/remotes/origin/topic"));
-    assert!(
-        h.get_by_role_and_label(Role::MenuItem, "Delete remote branch...")
-            .accesskit_node()
-            .is_disabled()
-    );
+    click(&mut h, Role::MenuItem, "Delete remote branch...");
+    wait_for_label(&mut h, Role::TextInput, "Select branches");
+    assert_eq!(value_of(&h, "Select branches"), "origin/topic");
+    click(&mut h, Role::Button, "Close");
     clean_up("br-delete", dir);
 }
 
@@ -3364,4 +3364,599 @@ fn a_dialog_does_not_grow_while_its_command_runs() {
     h.run();
     assert_eq!(caption(&h), before);
     clean_up("br-slow", dir);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fetch, pull and push against local bare repositories and a loopback HTTP server
+// ---------------------------------------------------------------------------------------------
+
+/// Another clone of the fixture's origin, whose pushes are the "remote changes".
+struct Other(PathBuf);
+
+impl Other {
+    fn new(name: &str) -> Other {
+        let origin = temp_path(&format!("{name}-origin"));
+        let dir = temp_path(&format!("{name}-other"));
+        let _ = std::fs::remove_dir_all(&dir);
+        run(
+            &std::env::temp_dir(),
+            &[
+                "clone",
+                "-q",
+                "-b",
+                "main",
+                origin.to_str().unwrap(),
+                dir.to_str().unwrap(),
+            ],
+        );
+        Other(dir)
+    }
+
+    /// Commit `file` on main and push it.
+    fn push(&self, file: &str, text: &str, subject: &str) {
+        run(&self.0, &["pull", "-q", "--ff-only"]);
+        commit_file(&self.0, file, text, subject);
+        run(&self.0, &["push", "-q", "origin", "main"]);
+    }
+}
+
+impl Drop for Other {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn commit_file(dir: &Path, file: &str, text: &str, subject: &str) {
+    std::fs::write(dir.join(file), text).unwrap();
+    run(dir, &["add", file]);
+    run(dir, &["commit", "-q", "-m", subject]);
+}
+
+/// The id of `rev` in `dir`, or an empty string.
+fn rev(dir: &Path, rev: &str) -> String {
+    run(dir, &["for-each-ref", "--format=%(objectname)", rev])
+}
+
+/// Wait until the remote command is done and the history it asked for is loaded.
+fn wait_remote(h: &mut Harness<'_, GitExtApp>, what: &str, done: impl Fn() -> bool) {
+    wait_until(h, what, |app| {
+        !app.is_remote_busy() && loaded(app) && done()
+    });
+    h.run();
+}
+
+/// Pick `item` in the drop-down of the Pull button.
+fn pull_menu(h: &mut Harness<'_, GitExtApp>, item: &str) {
+    click(h, Role::Button, "Pull options");
+    click(h, Role::MenuItem, item);
+}
+
+fn press(h: &mut Harness<'_, GitExtApp>, modifiers: Modifiers, key: Key) {
+    h.run();
+    h.key_press_modifiers(modifiers, key);
+    h.step();
+    h.step();
+}
+
+#[test]
+fn fetching_from_the_pull_button_shows_the_new_commits_and_counts() {
+    let (mut h, dir) = open_branch_fixture("rm-fetch");
+    let other = Other::new("rm-fetch");
+    other.push("news.txt", "n\n", "Remote news");
+    wait_for_label(&mut h, Role::Label, "refs/heads/main (0↑↓)");
+
+    click(&mut h, Role::Button, "Pull options");
+    wait_for_label(&mut h, Role::MenuItem, "Fetch and prune all");
+    // With one remote there is nothing "all" would add.
+    assert!(!has(&h, Role::MenuItem, "Fetch all"));
+    click(&mut h, Role::MenuItem, "Fetch");
+    wait_for_label(&mut h, Role::ListItem, "Remote news");
+    wait_for_label(&mut h, Role::Label, "refs/heads/main (1↓)");
+    wait_for_label(&mut h, Role::Label, "refs/remotes/origin/main (1↑)");
+    // The push button counts too.
+    wait_for_label(&mut h, Role::Button, "1↓");
+    wait_remote(&mut h, "the fetch", || true);
+    assert!(h.state().process_log().is_none(), "closes on success");
+
+    // "Keep dialog open" holds the window until the box is cleared.
+    other.push("more.txt", "m\n", "More news");
+    // Slow enough to reach the box while git runs.
+    let slow = "sleep 1; git-upload-pack";
+    run(&dir, &["config", "remote.origin.uploadpack", slow]);
+    pull_menu(&mut h, "Fetch");
+    wait_for_label(&mut h, Role::CheckBox, "Keep dialog open");
+    click(&mut h, Role::CheckBox, "Keep dialog open");
+    wait_remote(&mut h, "the second fetch", || true);
+    assert!(h.state().process_log().is_some(), "kept open");
+    run(&dir, &["config", "--unset", "remote.origin.uploadpack"]);
+    click(&mut h, Role::Button, "OK");
+    pull_menu(&mut h, "Fetch");
+    wait_remote(&mut h, "the third fetch", || true);
+    assert!(
+        h.state()
+            .process_log()
+            .unwrap()
+            .starts_with("git fetch origin\n")
+    );
+    click(&mut h, Role::CheckBox, "Keep dialog open");
+    assert!(h.state().process_log().is_none());
+
+    // The chosen default action is the button's own from then on.
+    click(&mut h, Role::Button, "Pull options");
+    let submenu = "Set default Pull button action";
+    wait_for_label(&mut h, Role::MenuItem, submenu);
+    h.get_by_role_and_label(Role::MenuItem, submenu).hover();
+    h.step();
+    h.step();
+    // The same names as the entries above it: the submenu's come last.
+    h.query_all_by_role_and_label(Role::MenuItem, "Fetch and prune all")
+        .last()
+        .unwrap()
+        .click();
+    h.step();
+    h.step();
+    wait_for_label(&mut h, Role::Button, "Fetch and prune all (F8)");
+    run(&other.0, &["push", "-q", "origin", "--delete", "topic"]);
+    assert!(!rev(&dir, "refs/remotes/origin/topic").is_empty());
+    click(&mut h, Role::Button, "Fetch and prune all (F8)");
+    wait_for_label(&mut h, Role::Label, "Prune remote branches from [ All ]");
+    click(&mut h, Role::Button, "Yes");
+    wait_remote(&mut h, "the prune", || {
+        rev(&dir, "refs/remotes/origin/topic").is_empty()
+    });
+    assert!(!has(&h, Role::TreeItem, "refs/remotes/origin/topic"));
+    clean_up("rm-fetch", dir);
+}
+
+#[test]
+fn pulling_merges_or_rebases_and_stops_at_fast_forward_only() {
+    let (mut h, dir) = open_branch_fixture("rm-pull");
+    let other = Other::new("rm-pull");
+    other.push("theirs.txt", "t\n", "Theirs one");
+    commit_file(&dir, "mine.txt", "m\n", "Mine one");
+    let before = rev(&dir, "refs/heads/main");
+
+    // `pull.ff=only` turns the dialog's merge into fast-forward only.
+    run(&dir, &["config", "pull.ff", "only"]);
+    press(&mut h, Modifiers::COMMAND, Key::ArrowDown);
+    wait_for_label(
+        &mut h,
+        Role::RadioButton,
+        "Do not merge, only fetch remote changes",
+    );
+    click(&mut h, Role::Button, "Pull");
+    wait_for_label(&mut h, Role::Label, "Failed");
+    wait_remote(&mut h, "the refusal", || true);
+    let log = h.state().process_log().unwrap();
+    assert!(log.starts_with("git pull --ff-only origin\n"), "{log}");
+    assert!(log.contains("fast-forward"), "{log}");
+    assert_eq!(rev(&dir, "refs/heads/main"), before);
+    click(&mut h, Role::Button, "OK");
+    assert!(h.state().process_log().is_none());
+    run(&dir, &["config", "--unset", "pull.ff"]);
+
+    // F8 runs the default action: merge.
+    press(&mut h, Modifiers::NONE, Key::F8);
+    wait_remote(&mut h, "the merge", || {
+        run(&dir, &["rev-list", "--parents", "-n1", "HEAD"])
+            .split(' ')
+            .count()
+            == 3
+    });
+    assert!(h.state().process_log().is_none());
+    assert!(dir.join("theirs.txt").exists());
+
+    // Rebasing that merge commit is asked about.
+    other.push("theirs2.txt", "t\n", "Theirs two");
+    let merged = rev(&dir, "refs/heads/main");
+    pull_menu(&mut h, "Pull - rebase");
+    wait_for_label(&mut h, Role::Label, "Rebase merge commit?");
+    click(&mut h, Role::Button, "Cancel");
+    assert_eq!(rev(&dir, "refs/heads/main"), merged);
+
+    run(&dir, &["reset", "-q", "--hard", "origin/main"]);
+    commit_file(&dir, "mine2.txt", "m\n", "Mine two");
+    pull_menu(&mut h, "Pull - rebase");
+    wait_remote(&mut h, "the rebase", || {
+        dir.join("theirs2.txt").exists()
+            && run(&dir, &["log", "--format=%s", "-n2"]) == "Mine two\nTheirs two"
+    });
+    assert!(h.state().process_log().is_none());
+    wait_for_label(&mut h, Role::Label, "refs/heads/main (1↑)");
+
+    // A detached head has nothing to merge into.
+    run(&dir, &["checkout", "-q", "--detach"]);
+    pull_menu(&mut h, "Pull - merge");
+    wait_for_label(&mut h, Role::Label, "Not on a branch");
+    click(&mut h, Role::Button, "Checkout branch");
+    wait_for_label(&mut h, Role::TextInput, "Select branch");
+    assert!(!has(&h, Role::Label, "Not on a branch"));
+    clean_up("rm-pull", dir);
+}
+
+#[test]
+fn a_conflicting_pull_offers_the_commit_dialog() {
+    let (mut h, dir) = open_branch_fixture("rm-conflict");
+    let other = Other::new("rm-conflict");
+    other.push("clash.txt", "theirs\n", "Theirs");
+    commit_file(&dir, "clash.txt", "mine\n", "Mine");
+    pull_menu(&mut h, "Pull - merge");
+    wait_for_label(&mut h, Role::Label, "Merge conflicts");
+    assert!(h.state().process_log().unwrap().contains("CONFLICT"));
+    click(&mut h, Role::Button, "Yes");
+    wait_for_label(&mut h, Role::Button, "There are unresolved merge conflicts");
+    assert!(h.state().process_log().is_none());
+    clean_up("rm-conflict", dir);
+}
+
+#[test]
+fn pushing_a_new_branch_asks_and_sets_the_upstream() {
+    let (mut h, dir) = open_branch_fixture("rm-push-new");
+    run(&dir, &["checkout", "-q", "-b", "fresh"]);
+    commit_file(&dir, "fresh.txt", "f\n", "Fresh work");
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_until(&mut h, "the refresh", loaded);
+
+    press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+    wait_for_label(&mut h, Role::TextInput, "Branch to push");
+    assert_eq!(value_of(&h, "Branch to push"), "fresh");
+    assert_eq!(value_of(&h, "to"), "fresh");
+    click(&mut h, Role::Button, "Push");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "The branch you are about to push seems to be a new branch for the remote.\n\
+         Are you sure you want to push this branch?",
+    );
+    click(&mut h, Role::Button, "Yes");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "The branch fresh does not have a tracking reference. Do you want to add a tracking \
+         reference to fresh?",
+    );
+    click(&mut h, Role::Button, "Yes");
+    let origin = temp_path("rm-push-new-origin");
+    wait_remote(&mut h, "the push", || {
+        rev(&origin, "refs/heads/fresh") == rev(&dir, "refs/heads/fresh")
+    });
+    assert!(h.state().process_log().is_none());
+    assert!(!has(&h, Role::TextInput, "Branch to push"));
+    assert_eq!(run(&dir, &["config", "branch.fresh.remote"]), "origin");
+    assert_eq!(
+        run(&dir, &["config", "branch.fresh.merge"]),
+        "refs/heads/fresh"
+    );
+    wait_for_label(&mut h, Role::Label, "refs/heads/fresh (0↑↓)");
+
+    // A commit counts up, pushing it counts down again.
+    commit_file(&dir, "fresh.txt", "ff\n", "More fresh work");
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_for_label(&mut h, Role::Label, "refs/heads/fresh (1↑)");
+    click(&mut h, Role::Button, "1↑");
+    wait_for_label(&mut h, Role::TextInput, "Branch to push");
+    click(&mut h, Role::Button, "Push");
+    wait_for_label(&mut h, Role::Label, "refs/heads/fresh (0↑↓)");
+    wait_remote(&mut h, "the second push", || true);
+    clean_up("rm-push-new", dir);
+}
+
+#[test]
+fn a_rejected_push_offers_to_pull_or_force_with_lease() {
+    let (mut h, dir) = open_branch_fixture("rm-rejected");
+    let origin = temp_path("rm-rejected-origin");
+    let other = Other::new("rm-rejected");
+    other.push("theirs.txt", "t\n", "Theirs one");
+    commit_file(&dir, "mine.txt", "m\n", "Mine one");
+    let title = "Push was rejected from \"origin\"";
+
+    // Merge the remote changes, then push again without being asked.
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowUp);
+    wait_for_label(&mut h, Role::Label, title);
+    click(&mut h, Role::Button, "Pull with merge");
+    wait_remote(&mut h, "the pull and push", || {
+        rev(&origin, "refs/heads/main") == rev(&dir, "refs/heads/main")
+    });
+    assert!(dir.join("theirs.txt").exists());
+    assert!(h.state().process_log().is_none());
+
+    // Overwrite them. The lease holds only for what has been fetched.
+    other.push("theirs2.txt", "t\n", "Theirs two");
+    commit_file(&dir, "mine2.txt", "m\n", "Mine two");
+    run(&dir, &["fetch", "-q"]);
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowUp);
+    wait_for_label(&mut h, Role::Label, title);
+    assert!(has(
+        &h,
+        Role::Button,
+        "Pull with the default pull action (merge)"
+    ));
+    click(&mut h, Role::Button, "Force push with lease");
+    wait_remote(&mut h, "the forced push", || {
+        rev(&origin, "refs/heads/main") == rev(&dir, "refs/heads/main")
+    });
+    assert!(h.state().process_log().is_none());
+    assert!(!has(&h, Role::Label, title));
+    clean_up("rm-rejected", dir);
+}
+
+#[test]
+fn tags_are_pushed_one_at_a_time_or_all() {
+    let (mut h, dir) = open_branch_fixture("rm-tags");
+    let origin = temp_path("rm-tags-origin");
+    assert!(rev(&origin, "refs/tags/v1.0").is_empty());
+    let open = |h: &mut Harness<'_, GitExtApp>| {
+        press(h, Modifiers::COMMAND, Key::ArrowUp);
+        click(h, Role::Button, "Push tags");
+        wait_for_label(h, Role::TextInput, "Tag to push");
+    };
+    open(&mut h);
+    click(&mut h, Role::Button, "Push");
+    wait_until(&mut h, "the refusal", |app| app.message_text().is_some());
+    assert!(h.state().message_text().unwrap().contains("select a tag"));
+    click(&mut h, Role::Button, "OK");
+    replace_text(&mut h, "Tag to push", "v1.0");
+    click(&mut h, Role::Button, "Push");
+    wait_remote(&mut h, "the tag", || {
+        !rev(&origin, "refs/tags/v1.0").is_empty()
+    });
+    assert!(rev(&origin, "refs/tags/v0.1").is_empty());
+
+    open(&mut h);
+    replace_text(&mut h, "Tag to push", "[ All ]");
+    click(&mut h, Role::Button, "Push");
+    wait_remote(&mut h, "all tags", || {
+        !rev(&origin, "refs/tags/v0.1").is_empty()
+    });
+    assert!(h.state().process_log().is_none());
+    clean_up("rm-tags", dir);
+}
+
+#[test]
+fn a_remote_branch_is_deleted_from_the_tree_after_confirming() {
+    let (mut h, dir) = open_branch_fixture("rm-delete");
+    let origin = temp_path("rm-delete-origin");
+    let confirm = "Delete branch(es) from remote repository";
+    let topic = "refs/remotes/origin/topic";
+
+    right_click(&mut h, tree_item(topic));
+    click(&mut h, Role::MenuItem, "Delete remote branch...");
+    wait_for_label(&mut h, Role::CheckBox, confirm);
+    assert!(button_disabled(&h, "Delete"));
+    click(&mut h, Role::CheckBox, confirm);
+    click(&mut h, Role::Button, "Delete");
+    // Topic is not merged into HEAD.
+    wait_for_label(&mut h, Role::Label, "Delete remote branches");
+    click(&mut h, Role::Button, "No");
+    assert!(!rev(&origin, "refs/heads/topic").is_empty());
+    click(&mut h, Role::Button, "Delete");
+    click(&mut h, Role::Button, "Yes");
+    wait_remote(&mut h, "topic to go", || {
+        rev(&origin, "refs/heads/topic").is_empty()
+    });
+    assert!(!has(&h, Role::TreeItem, topic));
+    assert!(!has(&h, Role::TextInput, "Select branches"));
+
+    // With the local branch that tracks it, which has its own dialog.
+    right_click(&mut h, tree_item("refs/remotes/origin/feature"));
+    click(&mut h, Role::MenuItem, "Delete remote branch...");
+    click(&mut h, Role::CheckBox, confirm);
+    click(
+        &mut h,
+        Role::CheckBox,
+        "Delete local tracking branch (if available)",
+    );
+    // Feature is merged into HEAD: no question.
+    click(&mut h, Role::Button, "Delete");
+    wait_for_label(&mut h, Role::Label, "Delete branch");
+    wait_for_label(&mut h, Role::TextInput, "Select branches");
+    assert_eq!(value_of(&h, "Select branches"), "feature");
+    assert!(rev(&origin, "refs/heads/feature").is_empty());
+    clean_up("rm-delete", dir);
+}
+
+#[test]
+fn aborting_a_fetch_stops_git() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut h, dir) = open_branch_fixture("rm-abort");
+    let pids = dir.join(".git/slow-pids");
+    let slow = dir.join(".git/slow-upload-pack");
+    std::fs::write(
+        &slow,
+        format!(
+            "#!/bin/sh\nsleep 60 &\necho \"$$ $!\" > '{0}.tmp'\nmv '{0}.tmp' '{0}'\nwait\n",
+            pids.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    run(
+        &dir,
+        &["config", "remote.origin.uploadpack", slow.to_str().unwrap()],
+    );
+
+    pull_menu(&mut h, "Fetch");
+    wait_until(&mut h, "upload-pack to start", |_| pids.exists());
+    assert!(button_disabled(&h, "OK"));
+    click(&mut h, Role::Button, "Abort");
+    wait_until(&mut h, "git to end", |app| !app.is_remote_busy());
+    wait_for_label(&mut h, Role::Label, "Aborted");
+    assert!(h.state().process_log().unwrap().ends_with("\nAborted\n"));
+    let running = |pid: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+        })
+    };
+    let pids = std::fs::read_to_string(&pids).unwrap();
+    for pid in pids.split_whitespace() {
+        wait_until(&mut h, "the process to die", |_| !running(pid));
+    }
+    click(&mut h, Role::Button, "OK");
+    assert!(h.state().process_log().is_none());
+    clean_up("rm-abort", dir);
+}
+
+/// Serves the files of `root` over HTTP behind basic authentication (`alice:s3cret`), as
+/// `tests/askpass.rs` does. Returns the port.
+fn serve_with_password(root: PathBuf) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+
+    const AUTHORIZATION: &str = "Basic YWxpY2U6czNjcmV0";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(stream.try_clone().ok()?).lines();
+                let request = lines.next()?.ok()?;
+                let path = request.split(' ').nth(1)?.split('?').next()?.to_owned();
+                let mut authorised = false;
+                for line in lines {
+                    let line = line.ok()?;
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        authorised |= name.eq_ignore_ascii_case("authorization")
+                            && value.trim() == AUTHORIZATION;
+                    }
+                }
+                let file = std::fs::read(root.join(path.trim_start_matches('/')));
+                let (status, body) = match file {
+                    _ if !authorised => (
+                        "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"",
+                        Vec::new(),
+                    ),
+                    Ok(body) => ("200 OK", body),
+                    Err(_) => ("404 Not Found", Vec::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).ok()?;
+                stream.write_all(&body).ok()
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn a_password_is_asked_for_over_the_process_window() {
+    let (mut h, dir) = open_branch_fixture("rm-password");
+    let origin = temp_path("rm-password-origin");
+    let other = Other::new("rm-password");
+    other.push("secret.txt", "s\n", "Behind a password");
+    run(&origin, &["update-server-info"]);
+    let port = serve_with_password(origin.clone());
+    let url = format!("http://127.0.0.1:{port}/");
+    run(&dir, &["remote", "set-url", "origin", &url]);
+    run(&dir, &["config", "credential.helper", ""]);
+    h.state_mut()
+        .set_askpass_program(env!("CARGO_BIN_EXE_gitextrust").into());
+    let user = format!("Username for 'http://127.0.0.1:{port}':");
+    let password = format!("Password for 'http://alice@127.0.0.1:{port}':");
+
+    // Cancel and Escape end the command cleanly.
+    for escape in [false, true] {
+        pull_menu(&mut h, "Fetch");
+        wait_for_label(&mut h, Role::TextInput, &user);
+        if escape {
+            h.key_press(Key::Escape);
+            h.step();
+        } else {
+            click(&mut h, Role::Button, "Cancel");
+        }
+        wait_for_label(&mut h, Role::Label, "Failed");
+        assert!(!has(&h, Role::Label, "Authentication"));
+        let log = h.state().process_log().unwrap();
+        assert!(log.contains("could not read Username"), "{log}");
+        click(&mut h, Role::Button, "OK");
+    }
+
+    pull_menu(&mut h, "Fetch");
+    wait_for_label(&mut h, Role::TextInput, &user);
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, &user)
+        .type_text("alice");
+    h.step();
+    h.key_press(Key::Enter);
+    h.step();
+    wait_for_label(&mut h, Role::PasswordInput, &password);
+    h.step();
+    h.get_by_role_and_label(Role::PasswordInput, &password)
+        .type_text("s3cret");
+    h.step();
+    let shown = h
+        .get_by_role_and_label(Role::PasswordInput, &password)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default();
+    assert_eq!(shown.chars().count(), 6, "{shown}");
+    assert!(!shown.contains("s3cret"), "the field is masked");
+    // The process window underneath has an OK button too, a disabled one.
+    h.query_all_by_role_and_label(Role::Button, "OK")
+        .find(|n| !n.accesskit_node().is_disabled())
+        .unwrap()
+        .click();
+    h.step();
+    h.step();
+    wait_remote(&mut h, "the fetch", || {
+        rev(&dir, "refs/remotes/origin/main") == rev(&origin, "refs/heads/main")
+    });
+    assert!(h.state().process_log().is_none());
+    wait_for_label(&mut h, Role::ListItem, "Behind a password");
+    clean_up("rm-password", dir);
+}
+
+#[test]
+fn counts_beside_branches_follow_commits_and_fetches() {
+    let (mut h, dir) = open_branch_fixture("rm-counts");
+    let other = Other::new("rm-counts");
+    wait_for_label(&mut h, Role::Label, "refs/heads/main (0↑↓)");
+    wait_for_label(&mut h, Role::Label, "refs/remotes/origin/main (0↓↑)");
+    // Without an upstream there is nothing to count.
+    assert!(!has(&h, Role::Label, "refs/heads/unmerged (0↑↓)"));
+
+    commit_file(&dir, "mine.txt", "m\n", "Mine");
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_for_label(&mut h, Role::Label, "refs/heads/main (1↑)");
+    wait_for_label(&mut h, Role::Label, "refs/remotes/origin/main (1↓)");
+
+    other.push("theirs.txt", "t\n", "Theirs");
+    press(
+        &mut h,
+        Modifiers::COMMAND | Modifiers::SHIFT,
+        Key::ArrowDown,
+    );
+    wait_for_label(&mut h, Role::Label, "refs/heads/main (1↑ 1↓)");
+    wait_for_label(&mut h, Role::Label, "refs/remotes/origin/main (1↓ 1↑)");
+    wait_for_label(&mut h, Role::Button, "1↑ 1↓");
+
+    // An upstream that is gone.
+    run(&dir, &["update-ref", "-d", "refs/remotes/origin/feature"]);
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_for_label(&mut h, Role::Label, "refs/heads/feature (✖)");
+    clean_up("rm-counts", dir);
+}
+
+/// egui keeps the old order of windows that appear in the same frame.
+#[test]
+fn a_quick_pushs_window_lies_over_the_dialog_that_appears_with_it() {
+    let (mut h, dir) = open_branch_fixture("rm-stacking");
+    pull_menu(&mut h, "Fetch");
+    wait_remote(&mut h, "the fetch", || true);
+    run(&dir, &["remote", "set-url", "origin", "/nowhere.git"]);
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowUp);
+    wait_for_label(&mut h, Role::Label, "Failed");
+    wait_remote(&mut h, "the push", || true);
+    click(&mut h, Role::Button, "OK");
+    assert!(h.state().process_log().is_none());
+    // The push dialog is left, to try again.
+    wait_for_label(&mut h, Role::TextInput, "Branch to push");
+    clean_up("rm-stacking", dir);
 }

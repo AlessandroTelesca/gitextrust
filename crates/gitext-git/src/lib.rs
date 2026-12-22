@@ -139,7 +139,7 @@ pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
 pub use remote::{
     FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions, PushResult,
     PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteResult, TagMode,
-    ahead_behind, delete_remote_branch, fetch, list_remotes, pull, push,
+    ahead_behind, delete_remote_branch, fetch, list_remotes, prune_remote, pull, push,
 };
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};

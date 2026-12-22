@@ -570,6 +570,18 @@ pub fn push(
     Ok(PushResult { result, refs })
 }
 
+/// `git remote prune`: drops the remote-tracking branches whose branch is gone on `remote`.
+pub fn prune_remote(
+    runner: &GitRunner,
+    remote: &str,
+    context: &RemoteContext,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<RemoteResult> {
+    let remote = argument(remote, "remote")?;
+    let args = ["remote", "prune", remote].map(str::to_owned);
+    Ok(run(runner, &args, context, on_event)?.0)
+}
+
 /// Deletes `branch` (its name on the remote) from `remote`.
 pub fn delete_remote_branch(
     runner: &GitRunner,

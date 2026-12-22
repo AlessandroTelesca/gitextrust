@@ -19,6 +19,7 @@ use gitext_ui::{Icon, fonts, icons, widgets};
 use crate::Action;
 use crate::branch_menu::tree_menu;
 use crate::branch_ops::BranchCommand;
+use crate::remote_ops::RemoteCommand;
 use crate::repo::{RefNode, RepoView};
 use crate::ui_chrome::context_menu;
 
@@ -682,7 +683,7 @@ fn label_font(bold: bool) -> FontId {
 
 /// Content width of the tree: measures only the row that is probably the widest, so a frame does
 /// not lay out every row.
-fn content_width(ui: &Ui, rows: &[Row]) -> f32 {
+fn content_width(ui: &Ui, view: &RepoView, rows: &[Row]) -> f32 {
     let guess = |r: &Row| r.depth as f32 * INDENT + r.name.chars().count() as f32 * 7.0;
     let Some(widest) = rows.iter().max_by(|a, b| guess(a).total_cmp(&guess(b))) else {
         return 0.0;
@@ -691,27 +692,47 @@ fn content_width(ui: &Ui, rows: &[Row]) -> f32 {
     let galley =
         ui.painter()
             .layout_no_wrap(widest.name.to_owned(), label_font(bold), palette().text);
+    // Room for the counts, which any row may have.
+    let counts = if view
+        .upstreams
+        .as_ref()
+        .is_some_and(|u| !u.branches.is_empty())
+    {
+        60.0
+    } else {
+        0.0
+    };
     row_content_x(widest.depth)
         + SELECTION_INSET
         + ICON_SIZE
         + ICON_TEXT_GAP
         + galley.size().x.ceil()
+        + counts
         + SELECTION_INSET
         + 4.0
 }
 
-/// F2 renames and Delete deletes the selected local branch (GE's `OnRename`, `OnDelete`).
+/// F2 renames and Delete deletes the selected local branch, Delete also a remote branch
+/// (GE's `OnRename`, `OnDelete`).
 fn node_hotkeys(ui: &Ui, st: &TreeState, rows: &[Row], actions: &mut Vec<Action>) {
     let Some(r) = st
         .selected
         .as_ref()
         .and_then(|k| rows.iter().find(|row| &row.key == k))
         .and_then(|row| row.leaf)
-        .filter(|r| r.kind == RefKind::LocalBranch)
+        .filter(|r| matches!(r.kind, RefKind::LocalBranch | RefKind::RemoteBranch))
     else {
         return;
     };
     ui.input_mut(|i| {
+        if r.kind == RefKind::RemoteBranch {
+            if i.consume_key(Modifiers::NONE, Key::Delete) {
+                actions.push(Action::Remote(RemoteCommand::DeleteBranch {
+                    name: r.short_name().to_owned(),
+                }));
+            }
+            return;
+        }
         let name = r.short_name().to_owned();
         if i.consume_key(Modifiers::NONE, Key::F2) {
             actions.push(Action::Branch(BranchCommand::Rename { name }));
@@ -772,7 +793,7 @@ fn tree(
         }
         node_hotkeys(ui, st, &rows, actions);
     }
-    let content_w = content_width(ui, &rows);
+    let content_w = content_width(ui, view, &rows);
 
     let area = ScrollArea::both()
         .id_salt("left_panel_scroll")
@@ -813,9 +834,13 @@ fn tree(
             );
 
             let bold = row.leaf.is_some_and(|r| r.is_checked_out);
-            let galley = ui
-                .painter()
-                .layout_no_wrap(row.name.to_owned(), label_font(bold), p.text);
+            // GE's `BaseBranchLeafNode.DisplayText`: `name (2↑ 1↓)`.
+            let counts = row.leaf.and_then(|r| view.ahead_behind_of(r));
+            let text = match &counts {
+                Some(counts) => format!("{} ({counts})", row.name),
+                None => row.name.to_owned(),
+            };
+            let galley = ui.painter().layout_no_wrap(text, label_font(bold), p.text);
             let label_w = SELECTION_INSET
                 + ICON_SIZE
                 + ICON_TEXT_GAP
@@ -836,6 +861,17 @@ fn tree(
                 Some(r) => resp.on_hover_text(&r.full_name),
                 None => resp,
             };
+            // The counts have a node of their own; the row is still named after its ref.
+            if let Some(counts) = &counts {
+                let node = ui.interact(
+                    label_rect,
+                    tree_id.with(("counts", &row.key)),
+                    Sense::empty(),
+                );
+                node.widget_info(|| {
+                    WidgetInfo::labeled(Role::Label, true, format!("{label} ({counts})"))
+                });
+            }
             let expandable = row.kind != Kind::Leaf && row.has_children;
             let chevron_clicked = expandable
                 && ui

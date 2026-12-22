@@ -70,6 +70,13 @@ pub fn definitions() -> FontDefinitions {
     // Skip the entry we just inserted at the front of the proportional list in `proportional_fallbacks`
     // (it was cloned before the insert, so it only holds egui's own fonts).
     bold.extend(proportional_fallbacks);
+    // Selawik and egui's proportional fonts have no arrows (the ahead/behind counts).
+    bold.push(CASCADIA_MONO.to_owned());
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .push(CASCADIA_MONO.to_owned());
     fonts.families.insert(bold_family(), bold);
     fonts
 }
@@ -182,6 +189,16 @@ mod kittest_tests {
             })
         };
         assert!((w("iiiiii") - w("WWWWWW")).abs() < 0.01);
+        // The symbols of the ahead/behind counts, the process window and the menu marks.
+        for symbol in ['↑', '↓', '✖', '✓', '⏵', '⏷', '…'] {
+            for family in [FontFamily::Proportional, bold_family()] {
+                let font = FontId::new(12.0, family.clone());
+                assert!(
+                    ctx.fonts_mut(|f| f.has_glyph(&font, symbol)),
+                    "{symbol:?} in {family:?}"
+                );
+            }
+        }
         // Emoji as READMEs use them have a glyph in the code views too.
         for emoji in [
             '\u{1F4CD}',

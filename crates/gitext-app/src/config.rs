@@ -1,5 +1,5 @@
 //! Persistent user settings: the recent repositories list, the window geometry and the answers
-//! of the checkout dialog.
+//! of the checkout, pull and push dialogs.
 //!
 //! Files live in `$XDG_CONFIG_HOME/gitextrust/` (default `~/.config/gitextrust/`). The directory
 //! is injectable ([`ConfigDir::new`]) so tests never touch the real home.
@@ -155,6 +155,165 @@ impl CheckoutPrefs {
     }
 }
 
+/// What the toolbar's Pull button or the pull dialog does (GE's `GitPullAction`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PullAction {
+    /// Open the pull dialog (only as the button's default).
+    OpenDialog,
+    /// Fetch and merge.
+    #[default]
+    Merge,
+    /// Fetch and rebase.
+    Rebase,
+    /// Fetch from the current branch's remote.
+    Fetch,
+    /// Fetch from every remote.
+    FetchAll,
+    /// Fetch from every remote and drop the branches that are gone.
+    FetchPruneAll,
+}
+
+impl PullAction {
+    const NAMES: [(PullAction, &'static str); 6] = [
+        (PullAction::OpenDialog, "dialog"),
+        (PullAction::Merge, "merge"),
+        (PullAction::Rebase, "rebase"),
+        (PullAction::Fetch, "fetch"),
+        (PullAction::FetchAll, "fetch_all"),
+        (PullAction::FetchPruneAll, "fetch_prune_all"),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(a, _)| *a == self)
+            .map_or("merge", |(_, n)| n)
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|(_, n)| *n == name)
+            .map(|(a, _)| *a)
+    }
+}
+
+/// What to do about a rejected push without asking (GE's `AutoPullOnPushRejectedAction`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RejectedAction {
+    /// Nothing: leave the failure as it is.
+    Stop,
+    /// Pull with the default pull action, then push again.
+    DefaultPull,
+    /// Pull with merge, then push again.
+    Merge,
+    /// Pull with rebase, then push again.
+    Rebase,
+}
+
+impl RejectedAction {
+    const NAMES: [(RejectedAction, &'static str); 4] = [
+        (RejectedAction::Stop, "stop"),
+        (RejectedAction::DefaultPull, "default"),
+        (RejectedAction::Merge, "merge"),
+        (RejectedAction::Rebase, "rebase"),
+    ];
+}
+
+/// The settings of fetch, pull and push (`remote.txt`), under GE's names where it has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemotePrefs {
+    /// `DefaultPullAction`: what the toolbar's Pull button does.
+    pub default_pull: PullAction,
+    /// `FormPullAction`: the last choice made in the pull dialog (merge, rebase or fetch).
+    pub form_pull: PullAction,
+    /// `AutoStash` of the pull dialog.
+    pub autostash: bool,
+    /// "Keep dialog open" of the process dialog (GE's `CloseProcessDialog`, inverted).
+    pub keep_dialog_open: bool,
+    /// Ask before pushing a branch that the remote does not have yet.
+    pub confirm_new_branch: bool,
+    /// Ask before making a pushed branch track the remote one.
+    pub confirm_tracking: bool,
+    /// Ask before "Fetch and prune all" from the toolbar.
+    pub confirm_fetch_prune: bool,
+    /// What a rejected push does; `None` asks.
+    pub on_rejected: Option<RejectedAction>,
+}
+
+impl Default for RemotePrefs {
+    fn default() -> Self {
+        Self {
+            default_pull: PullAction::Merge,
+            form_pull: PullAction::Merge,
+            autostash: false,
+            keep_dialog_open: false,
+            confirm_new_branch: true,
+            confirm_tracking: true,
+            confirm_fetch_prune: true,
+            on_rejected: None,
+        }
+    }
+}
+
+impl RemotePrefs {
+    const FILE: &'static str = "remote.txt";
+
+    /// Read the saved preferences; anything absent or unknown keeps its default.
+    pub fn load(dir: &ConfigDir) -> Self {
+        let mut prefs = Self::default();
+        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
+        for line in text.lines() {
+            let Some((key, value)) = line.trim().split_once('=') else {
+                continue;
+            };
+            let yes = value == "yes";
+            match key {
+                "default_pull" => {
+                    prefs.default_pull = PullAction::parse(value).unwrap_or_default();
+                }
+                "form_pull" => prefs.form_pull = PullAction::parse(value).unwrap_or_default(),
+                "autostash" => prefs.autostash = yes,
+                "keep_dialog_open" => prefs.keep_dialog_open = yes,
+                "confirm_new_branch" => prefs.confirm_new_branch = yes,
+                "confirm_tracking" => prefs.confirm_tracking = yes,
+                "confirm_fetch_prune" => prefs.confirm_fetch_prune = yes,
+                "on_rejected" => {
+                    prefs.on_rejected = RejectedAction::NAMES
+                        .iter()
+                        .find(|(_, n)| *n == value)
+                        .map(|(a, _)| *a);
+                }
+                _ => {}
+            }
+        }
+        prefs
+    }
+
+    /// Save the preferences (errors are ignored).
+    pub fn save(&self, dir: &ConfigDir) {
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        let mut text = format!(
+            "default_pull={}\nform_pull={}\nautostash={}\nkeep_dialog_open={}\n\
+             confirm_new_branch={}\nconfirm_tracking={}\nconfirm_fetch_prune={}\n",
+            self.default_pull.name(),
+            self.form_pull.name(),
+            yes(self.autostash),
+            yes(self.keep_dialog_open),
+            yes(self.confirm_new_branch),
+            yes(self.confirm_tracking),
+            yes(self.confirm_fetch_prune),
+        );
+        if let Some((_, name)) = RejectedAction::NAMES
+            .iter()
+            .find(|(a, _)| Some(*a) == self.on_rejected)
+        {
+            text.push_str(&format!("on_rejected={name}\n"));
+        }
+        let _ = dir.write(Self::FILE, &text);
+    }
+}
+
 /// Window size and position, remembered between runs (`window.txt`: `w h [x y]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowGeometry {
@@ -244,6 +403,26 @@ mod tests {
         };
         reset.save(&cfg);
         assert_eq!(CheckoutPrefs::load(&cfg), CheckoutPrefs::default());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remote_preferences_round_trip() {
+        let dir = temp("remote");
+        let cfg = ConfigDir::new(&dir);
+        assert_eq!(RemotePrefs::load(&cfg), RemotePrefs::default());
+        let prefs = RemotePrefs {
+            default_pull: PullAction::FetchPruneAll,
+            form_pull: PullAction::Rebase,
+            autostash: true,
+            keep_dialog_open: true,
+            confirm_new_branch: false,
+            confirm_tracking: false,
+            confirm_fetch_prune: false,
+            on_rejected: Some(RejectedAction::DefaultPull),
+        };
+        prefs.save(&cfg);
+        assert_eq!(RemotePrefs::load(&cfg), prefs);
         let _ = fs::remove_dir_all(dir);
     }
 

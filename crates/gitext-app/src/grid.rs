@@ -24,6 +24,7 @@ use crate::branch_menu::revision_menu;
 use crate::branch_ops::BranchCommand;
 use crate::fmt;
 use crate::graph_paint::{COLUMN_LEFT_MARGIN, cell_metrics, graph_column_width, paint_graph_row};
+use crate::remote_ops::RemoteCommand;
 use crate::repo::RepoView;
 use crate::ui_chrome::context_menu;
 
@@ -348,16 +349,31 @@ fn ref_hotkeys(ui: &mut Ui, view: &RepoView, actions: &mut Vec<Action>) {
             .is_none()
             .then(|| first.short_name().to_owned())
     };
+    // With no local branch at all, the only remote branch of the commit.
+    let only_remote = || {
+        let has_local = revision
+            .refs
+            .iter()
+            .any(|r| r.kind == GitRefKind::LocalBranch);
+        let mut found = revision
+            .refs
+            .iter()
+            .filter(|r| r.kind == GitRefKind::RemoteBranch && !r.is_remote_head());
+        let first = found.next()?;
+        (!has_local && found.next().is_none()).then(|| first.short_name().to_owned())
+    };
     ui.input_mut(|i| {
         if i.consume_key(Modifiers::NONE, Key::F2)
             && let Some(name) = only(false)
         {
             actions.push(Action::Branch(BranchCommand::Rename { name }));
         }
-        if i.consume_key(Modifiers::NONE, Key::Delete)
-            && let Some(name) = only(true)
-        {
-            actions.push(Action::Branch(BranchCommand::Delete { names: vec![name] }));
+        if i.consume_key(Modifiers::NONE, Key::Delete) {
+            if let Some(name) = only(true) {
+                actions.push(Action::Branch(BranchCommand::Delete { names: vec![name] }));
+            } else if let Some(name) = only_remote() {
+                actions.push(Action::Remote(RemoteCommand::DeleteBranch { name }));
+            }
         }
     });
 }

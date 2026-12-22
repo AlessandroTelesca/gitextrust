@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use gitext_git::{
     CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, RefKind,
-    RefsSnapshot, RepoInfo, Revision, read_revision,
+    RefsSnapshot, RepoInfo, Revision, list_branches, list_remotes, read_revision,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLORS;
@@ -132,6 +132,67 @@ impl RefTree {
     }
 }
 
+/// How far a local branch is from its upstream (`git for-each-ref`'s `upstream:track`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tracking {
+    /// The local branch, without `refs/heads/`.
+    pub branch: String,
+    /// Its upstream, e.g. `origin/main`.
+    pub upstream: String,
+    /// `None` if the upstream no longer exists.
+    pub ahead_behind: Option<(u32, u32)>,
+}
+
+impl Tracking {
+    /// GE's `AheadBehindData.ToDisplay`: `2↑ 1↓`, `0↑↓` when level, `✖` when gone (GE writes
+    /// U+2717, which none of the bundled fonts has). `reverse` is the view from the remote
+    /// branch.
+    pub fn display(&self, reverse: bool) -> String {
+        let Some((ahead, behind)) = self.ahead_behind else {
+            return "✖".to_owned();
+        };
+        let (up, down) = if reverse {
+            ('↓', '↑')
+        } else {
+            ('↑', '↓')
+        };
+        match (ahead, behind) {
+            (0, 0) => format!("0{up}{down}"),
+            (ahead, 0) => format!("{ahead}{up}"),
+            (0, behind) => format!("{behind}{down}"),
+            (ahead, behind) => format!("{ahead}{up} {behind}{down}"),
+        }
+    }
+}
+
+/// What the tracking thread reads.
+#[derive(Clone, Debug, Default)]
+pub struct Upstreams {
+    /// The local branches that have an upstream.
+    pub branches: Vec<Tracking>,
+    /// How many remotes are configured.
+    pub remotes: usize,
+}
+
+fn read_upstreams(runner: &GitRunner) -> Option<Upstreams> {
+    let branches = list_branches(runner)
+        .ok()?
+        .into_iter()
+        .filter(|b| !b.is_remote)
+        .filter_map(|b| {
+            Some(Tracking {
+                branch: b.name,
+                upstream: b.upstream?,
+                ahead_behind: b.ahead_behind,
+            })
+        })
+        .collect();
+    Some(Upstreams {
+        branches,
+        remotes: list_remotes(runner).ok()?.len(),
+    })
+}
+
 /// Result of loading one commit with its full message.
 type DetailResult = (ObjectId, Result<Option<Revision>, String>);
 
@@ -196,6 +257,9 @@ pub struct RepoView {
     pub refs: Option<Arc<RefsSnapshot>>,
     /// Ref trees for the left panel.
     pub ref_tree: RefTree,
+    /// Ahead and behind counts; those of the previous load until the new ones arrive.
+    pub upstreams: Option<Upstreams>,
+    upstreams_rx: Receiver<Upstreams>,
     /// Revisions in arrival (log) order.
     pub revisions: Vec<Revision>,
     index: HashMap<ObjectId, usize>,
@@ -241,6 +305,8 @@ impl RepoView {
             wake,
             refs: None,
             ref_tree: RefTree::default(),
+            upstreams: None,
+            upstreams_rx: mpsc::channel().1,
             revisions: Vec::new(),
             index: HashMap::new(),
             graph: new_graph(),
@@ -271,6 +337,19 @@ impl RepoView {
             tx,
             move || wake(),
         ));
+        // A fresh channel again, for the same reason.
+        let (tx, rx) = mpsc::channel();
+        self.upstreams_rx = rx;
+        let (runner, wake) = (self.runner.clone(), Arc::clone(&self.wake));
+        let spawned = std::thread::Builder::new()
+            .name("git-upstreams".into())
+            .spawn(move || {
+                if let Some(upstreams) = read_upstreams(&runner) {
+                    let _ = tx.send(upstreams);
+                    wake();
+                }
+            });
+        drop(spawned);
         self.state = LoadState::Loading;
         self.started = Instant::now();
         self.first_batch_after = None;
@@ -320,11 +399,41 @@ impl RepoView {
         }
     }
 
+    /// The tracking data of the local branch `name`.
+    pub fn tracking(&self, name: &str) -> Option<&Tracking> {
+        let upstreams = self.upstreams.as_ref()?;
+        upstreams.branches.iter().find(|t| t.branch == name)
+    }
+
+    /// The tracking data of the checked-out branch.
+    pub fn current_tracking(&self) -> Option<&Tracking> {
+        self.tracking(self.refs.as_ref()?.head.branch_short_name()?)
+    }
+
+    /// What the left panel writes after the name of `r`: a local branch's counts, or a remote
+    /// branch's as seen from the local branch that tracks it.
+    pub fn ahead_behind_of(&self, r: &GitRef) -> Option<String> {
+        match r.kind {
+            RefKind::LocalBranch => Some(self.tracking(r.short_name())?.display(false)),
+            RefKind::RemoteBranch => {
+                let upstreams = self.upstreams.as_ref()?;
+                let name = r.short_name();
+                let tracked = upstreams.branches.iter().find(|t| t.upstream == name)?;
+                Some(tracked.display(true))
+            }
+            _ => None,
+        }
+    }
+
     /// Drain the log channel. Returns `true` if anything changed.
     pub fn pump(&mut self) -> bool {
         self.detail.poll();
         self.browse.poll();
         let mut changed = false;
+        while let Ok(upstreams) = self.upstreams_rx.try_recv() {
+            self.upstreams = Some(upstreams);
+            changed = true;
+        }
         while let Ok(event) = self.rx.try_recv() {
             changed = true;
             match event {

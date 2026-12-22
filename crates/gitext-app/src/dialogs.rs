@@ -124,7 +124,7 @@ pub(crate) fn dialog<T>(
         .backdrop_color(Color32::TRANSPARENT)
         .show(ctx, |ui| {
             ui.set_width(width);
-            close_button = caption(ui, title);
+            close_button = caption(ui, title, Id::unique((id, "close")));
             Frame::NONE
                 .inner_margin(Margin::same(DIALOG_PADDING))
                 .show(ui, |ui| {
@@ -138,7 +138,7 @@ pub(crate) fn dialog<T>(
 }
 
 /// The caption strip. Returns `true` when the close button was clicked.
-fn caption(ui: &mut Ui, title: &str) -> bool {
+fn caption(ui: &mut Ui, title: &str, close_id: Id) -> bool {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), CAPTION_HEIGHT), Sense::hover());
     let p = palette();
@@ -165,7 +165,7 @@ fn caption(ui: &mut Ui, title: &str) -> bool {
         pos2(rect.right() - CLOSE_WIDTH, rect.top()),
         vec2(CLOSE_WIDTH, CAPTION_HEIGHT - 1.0),
     );
-    let resp = ui.interact(close_rect, Id::unique("dialog_close"), Sense::click());
+    let resp = ui.interact(close_rect, close_id, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
     let hovered = resp.hovered();
     if hovered {

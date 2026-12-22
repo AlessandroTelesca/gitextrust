@@ -1,7 +1,7 @@
 //! Menu bar, toolbar, tab strip and the start page of the main window.
 //!
 //! Menu items and toolbar buttons follow `FormBrowse.axaml` and the `Menus/*ToolStripMenuItem.axaml`
-//! files. Everything that needs later phases (pull, push, ...) is shown but inert.
+//! files. Everything that needs later phases (stash, merge, ...) is shown but inert.
 //!
 //! Paths in comments are relative to `src/app/GitUI.Avalonia/` of the C# port.
 
@@ -19,7 +19,9 @@ use gitext_ui::{Icon, icons, widgets};
 use crate::branch_menu;
 use crate::branch_ops::BranchCommand;
 use crate::browse::Tab;
-use crate::repo::{LoadState, RepoView};
+use crate::config::PullAction;
+use crate::remote_ops::RemoteCommand;
+use crate::repo::{LoadState, RepoView, Tracking};
 use crate::{Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
 
 /// Build a [`Color32`] from `0xRRGGBB`.
@@ -546,12 +548,28 @@ fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
         actions.push(Action::OpenCommit);
         ui.close();
     }
+    menu_item(ui, None, "Undo last commit...", None, false);
+    let pull = menu_item(
+        ui,
+        Some(Icon::Pull),
+        "Pull/Fetch...",
+        Some("Ctrl+Down"),
+        has_repo,
+    );
+    if pull.clicked() {
+        actions.push(Action::Remote(RemoteCommand::PullDialog));
+        ui.close();
+    }
+    let push = menu_item(ui, Some(Icon::Push), "Push...", Some("Ctrl+Up"), has_repo);
+    if push.clicked() {
+        // As GE: with Shift, push at once.
+        let now = ui.input(|i| i.modifiers.shift);
+        actions.push(Action::Remote(RemoteCommand::Push { now }));
+        ui.close();
+    }
     stub_entries(
         ui,
         &[
-            (None, "Undo last commit..."),
-            (Some(Icon::Pull), "Pull/Fetch..."),
-            (Some(Icon::Push), "Push..."),
             SEP,
             (Some(Icon::Stash), "Manage stashes..."),
             (None, "Reset changes..."),
@@ -660,7 +678,6 @@ fn help_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
 /// A toolbar split button (`IconSplitButton`): icon, optional caption and a drop-down part.
 /// Icon-only ones are 32 px wide ([`metrics::TOOLBAR_SPLIT_BUTTON_WIDTH`]).
 fn split_button(ui: &mut Ui, icon: Icon, text: Option<&str>, tooltip: &str) -> Response {
-    let p = palette();
     let enabled = ui.is_enabled();
     let galley = text.map(|t| {
         ui.painter()
@@ -680,6 +697,20 @@ fn split_button(ui: &mut Ui, icon: Icon, text: Option<&str>, tooltip: &str) -> R
     );
     let response = response.on_hover_text(tooltip);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text.unwrap_or(tooltip)));
+    paint_split_button(ui, rect, icon, galley, &response);
+    response
+}
+
+/// Draw a split button into `rect`; `response` says whether it is hovered or pressed.
+fn paint_split_button(
+    ui: &Ui,
+    rect: Rect,
+    icon: Icon,
+    galley: Option<std::sync::Arc<egui::Galley>>,
+    response: &Response,
+) {
+    let p = palette();
+    let enabled = ui.is_enabled();
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let pressed = response.is_pointer_button_down_on();
@@ -752,7 +783,120 @@ fn split_button(ui: &mut Ui, icon: Icon, text: Option<&str>, tooltip: &str) -> R
             Stroke::NONE,
         ));
     }
-    response
+}
+
+/// The icon and tooltip of the Pull button for its default action (`RefreshDefaultPullAction`).
+fn pull_button_look(action: PullAction) -> (Icon, &'static str) {
+    match action {
+        PullAction::OpenDialog => (Icon::Pull, "Open pull dialog (F8)"),
+        PullAction::Merge => (Icon::PullMerge, "Pull - merge (F8)"),
+        PullAction::Rebase => (Icon::PullRebase, "Pull - rebase (F8)"),
+        PullAction::Fetch => (Icon::Fetch, "Fetch (F8)"),
+        PullAction::FetchAll => (Icon::FetchAll, "Fetch all (F8)"),
+        PullAction::FetchPruneAll => (Icon::FetchAll, "Fetch and prune all (F8)"),
+    }
+}
+
+/// The entries of the Pull button's drop-down; `None` is the pull dialog.
+const PULL_ENTRIES: [(PullAction, &str); 6] = [
+    (PullAction::OpenDialog, "Open pull dialog..."),
+    (PullAction::Merge, "Pull - merge"),
+    (PullAction::Rebase, "Pull - rebase"),
+    (PullAction::Fetch, "Fetch"),
+    (PullAction::FetchAll, "Fetch all"),
+    (PullAction::FetchPruneAll, "Fetch and prune all"),
+];
+
+/// GE's Pull split button: the button runs the default action, the arrow opens the choices.
+fn pull_button(ui: &mut Ui, default: PullAction, one_remote: bool, actions: &mut Vec<Action>) {
+    let enabled = ui.is_enabled();
+    let (icon, tooltip) = pull_button_look(default);
+    let width = metrics::TOOLBAR_SPLIT_BUTTON_WIDTH;
+    let (slot, _) = ui.allocate_exact_size(vec2(width, metrics::TOOLBAR_HEIGHT), Sense::hover());
+    let rect = Rect::from_min_size(
+        slot.min + vec2(0.0, 1.0),
+        vec2(width, metrics::TOOLBAR_BUTTON_HEIGHT),
+    );
+    let (main_rect, arrow_rect) = rect.split_left_right_at_x(rect.right() - SPLIT_ARROW_WIDTH);
+    let id = ui.scope_id().with("pull_button");
+    let main = ui
+        .interact(main_rect, id, Sense::click())
+        .on_hover_text(tooltip);
+    main.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tooltip));
+    let arrow = ui
+        .interact(arrow_rect, id.with("arrow"), Sense::click())
+        .on_hover_text("Pull options");
+    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Pull options"));
+    let shown = if arrow.hovered() || arrow.is_pointer_button_down_on() {
+        &arrow
+    } else {
+        &main
+    };
+    paint_split_button(ui, rect, icon, None, shown);
+    if main.clicked() {
+        actions.push(Action::Remote(RemoteCommand::PullDefault));
+    }
+    // With a single remote "Fetch all" is the same as "Fetch" (`UpdateFetchAllVisibility`).
+    let entries = || {
+        PULL_ENTRIES
+            .iter()
+            .filter(move |(a, _)| !(one_remote && *a == PullAction::FetchAll))
+    };
+    let entry_icon = |action| match action {
+        PullAction::OpenDialog => Icon::Pull,
+        other => pull_button_look(other).0,
+    };
+    Popup::menu(&arrow).style(popup_style).show(|ui| {
+        for &(action, text) in entries() {
+            if menu_item(ui, Some(entry_icon(action)), text, None, true).clicked() {
+                actions.push(Action::Remote(RemoteCommand::Pull(action)));
+                ui.close();
+            }
+            if action == PullAction::OpenDialog {
+                menu_separator(ui);
+            }
+        }
+        menu_separator(ui);
+        submenu(ui, None, "Set default Pull button action", |ui| {
+            for &(action, text) in entries() {
+                let mark = (action == default).then_some("✓");
+                if menu_item(ui, Some(entry_icon(action)), text, mark, true).clicked() {
+                    actions.push(Action::Remote(RemoteCommand::SetDefaultPull(action)));
+                    ui.close();
+                }
+            }
+        });
+    });
+}
+
+/// GE's `ToolStripPushButton`: the counts of the checked-out branch next to the icon.
+fn push_button(ui: &mut Ui, tracking: Option<&Tracking>, actions: &mut Vec<Action>) {
+    let response = match tracking {
+        None => widgets::toolbar_button(ui, Icon::Push, "Push (Ctrl+Up)"),
+        Some(tracking) => {
+            let (ahead, behind) = tracking.ahead_behind.unwrap_or_default();
+            let mut tooltip = String::new();
+            if tracking.ahead_behind.is_some() {
+                tooltip = format!("{ahead} new commit(s) will be pushed\n");
+            }
+            if behind > 0 {
+                tooltip += &format!(
+                    "{behind} commit(s) should be integrated (or will be lost if force pushed)\n"
+                );
+            }
+            tooltip += "Push (Ctrl+Up)";
+            let icon = if behind > 0 {
+                Icon::Unstage
+            } else {
+                Icon::Push
+            };
+            widgets::toolbar_button_text(ui, icon, &tracking.display(false), &tooltip)
+        }
+    };
+    if response.clicked() {
+        let now = ui.input(|i| i.modifiers.shift);
+        actions.push(Action::Remote(RemoteCommand::Push { now }));
+    }
 }
 
 /// A combo-box look-alike of the filter strip (white, 1 px grey border, chevron at the right).
@@ -923,8 +1067,11 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         });
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(has_repo, |ui| {
-            split_button(ui, Icon::Pull, None, &not_yet("Pull"));
-            widgets::toolbar_button(ui, Icon::Push, &not_yet("Push"));
+            let upstreams = app.repo.as_ref().and_then(|r| r.upstreams.as_ref());
+            let one_remote = upstreams.is_some_and(|u| u.remotes <= 1);
+            pull_button(ui, app.remotes.prefs.default_pull, one_remote, actions);
+            let tracking = app.repo.as_ref().and_then(RepoView::current_tracking);
+            push_button(ui, tracking, actions);
             let tooltip = "Commit (Ctrl+Space)";
             if widgets::toolbar_button_text(ui, Icon::CommitClean, "Commit", tooltip).clicked() {
                 actions.push(Action::OpenCommit);

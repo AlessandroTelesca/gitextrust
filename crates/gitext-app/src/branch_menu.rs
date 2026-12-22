@@ -12,9 +12,9 @@ use gitext_ui::{Icon, widgets};
 
 use crate::Action;
 use crate::branch_ops::BranchCommand;
+use crate::remote_ops::RemoteCommand;
 use crate::ui_chrome::{disabled_submenu, menu_item, menu_separator, submenu};
 
-const REMOTE_DELETE: &str = "Deleting remote branches is not implemented yet";
 /// GE lists at most 100 branches under its toolbar button.
 const DROPDOWN_LIMIT: usize = 100;
 
@@ -43,6 +43,12 @@ fn branch_icon(r: &GitRef) -> Icon {
     } else {
         Icon::BranchLocal
     }
+}
+
+fn delete_remote(r: &GitRef) -> Action {
+    Action::Remote(RemoteCommand::DeleteBranch {
+        name: r.short_name().to_owned(),
+    })
 }
 
 /// The rows of a submenu, in a scroll area if there are many.
@@ -155,8 +161,10 @@ pub(crate) fn revision_menu(
                     menu_separator(ui);
                 }
                 for r in &remotes {
-                    menu_item(ui, Some(branch_icon(r)), r.short_name(), None, false)
-                        .on_hover_text(REMOTE_DELETE);
+                    if menu_item(ui, Some(branch_icon(r)), r.short_name(), None, true).clicked() {
+                        actions.push(delete_remote(r));
+                        ui.close();
+                    }
                 }
             });
         });
@@ -222,14 +230,11 @@ pub(crate) fn tree_menu(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
     inert(ui, None, "Reset current branch to here...");
     menu_separator(ui);
     if remote {
-        menu_item(
-            ui,
-            Some(Icon::BranchDelete),
-            "Delete remote branch...",
-            None,
-            false,
-        )
-        .on_hover_text(REMOTE_DELETE);
+        let delete = "Delete remote branch...";
+        if menu_item(ui, Some(Icon::BranchDelete), delete, None, true).clicked() {
+            actions.push(delete_remote(r));
+            ui.close();
+        }
         return;
     }
     entry(ui, Icon::Renamed, "Rename branch...", None, actions, || {

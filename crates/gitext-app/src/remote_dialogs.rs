@@ -1,0 +1,913 @@
+//! The Pull, Push and Delete remote branch dialogs: state and layout. The questions and git
+//! commands are in [`crate::remote_ops`].
+//!
+//! Labels, sizes and defaults follow `CommandsDialogs/Form{Pull,Push,DeleteRemoteBranch}` of GE.
+
+use std::sync::Arc;
+
+use egui::{
+    Context, Frame, Id, Key, Margin, Popup, PopupCloseBehavior, Rect, ScrollArea, Stroke, Ui, vec2,
+};
+use gitext_git::{ForceMode, TagMode};
+use gitext_ui::theme::{metrics, palette};
+use gitext_ui::{Icon, icons, widgets};
+
+use crate::branch_dialogs::{
+    COMBO_ARROW_WIDTH, combo_arrow, combo_box, default_button, error_line, group, labeled,
+};
+use crate::config::{PullAction, RemotePrefs};
+use crate::remote_ops::{
+    ALL_REFS, ALL_REMOTES, DeletePlan, HEAD, PullPlan, PushPlan, PushWhat, RemoteData,
+};
+
+/// `FormPull.axaml`: `Width="674"`.
+const PULL_WIDTH: f32 = 674.0;
+/// `FormPush.axaml`: `Width="584"`.
+const PUSH_WIDTH: f32 = 584.0;
+/// `FormDeleteRemoteBranch`: `ClientSize` 403.
+const DELETE_WIDTH: f32 = 403.0;
+
+/// What a dialog asks for.
+pub(crate) enum DialogOutcome {
+    Open,
+    Close,
+    /// A message box over the dialog.
+    Refuse(&'static str, String),
+    /// The push dialog's "Pull" button.
+    OpenPull,
+    Pull(PullPlan),
+    Push(PushPlan),
+    Delete(DeletePlan),
+}
+
+pub(crate) struct PullDialog {
+    data: Arc<RemoteData>,
+    from_url: bool,
+    url: String,
+    remote: String,
+    branch: String,
+    local_branch: String,
+    action: PullAction,
+    tags: TagMode,
+    prune: bool,
+    autostash: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PushTab {
+    Branch,
+    Tag,
+}
+
+pub(crate) struct PushDialog {
+    data: Arc<RemoteData>,
+    tab: PushTab,
+    to_url: bool,
+    url: String,
+    remote: String,
+    branch: String,
+    remote_branch: String,
+    /// Branch, remote and destination `remote_branch` was proposed for.
+    proposed: (String, String, bool),
+    show_options: bool,
+    force_with_lease: bool,
+    force: bool,
+    replace_tracking: bool,
+    tag: String,
+    force_tags: bool,
+}
+
+pub(crate) struct DeleteRemoteDialog {
+    data: Arc<RemoteData>,
+    /// The names, separated by spaces.
+    text: String,
+    delete_remote: bool,
+    delete_local: bool,
+    error: Option<String>,
+}
+
+pub(crate) enum RemoteDialog {
+    Pull(Box<PullDialog>),
+    Push(Box<PushDialog>),
+    Delete(DeleteRemoteDialog),
+}
+
+impl RemoteDialog {
+    /// `FormPull` as its constructor leaves it for `action`.
+    pub(crate) fn pull(data: &Arc<RemoteData>, prefs: &RemotePrefs, action: PullAction) -> Self {
+        Self::Pull(Box::new(PullDialog::new(data, prefs, action)))
+    }
+
+    pub(crate) fn push(data: &Arc<RemoteData>) -> Self {
+        Self::Push(Box::new(PushDialog::new(data)))
+    }
+
+    pub(crate) fn delete(data: &Arc<RemoteData>, name: String) -> Self {
+        Self::Delete(DeleteRemoteDialog {
+            data: Arc::clone(data),
+            text: name,
+            delete_remote: false,
+            delete_local: false,
+            error: None,
+        })
+    }
+
+    /// What the default button does.
+    pub(crate) fn submit(&mut self) -> DialogOutcome {
+        match self {
+            Self::Pull(d) => d.submit(),
+            Self::Push(d) => d.submit(),
+            Self::Delete(d) => d.submit(),
+        }
+    }
+
+    /// Draw the dialog. A dialog that is `covered` by another window takes no input.
+    pub(crate) fn show(&mut self, ctx: &Context, covered: bool) -> DialogOutcome {
+        let (id, title, width) = match self {
+            Self::Pull(d) => (
+                "pull_dialog",
+                format!(
+                    "{} ({})",
+                    if d.action == PullAction::Fetch {
+                        "Fetch"
+                    } else {
+                        "Pull"
+                    },
+                    d.data.work_tree.display()
+                ),
+                PULL_WIDTH,
+            ),
+            Self::Push(d) => (
+                "push_dialog",
+                format!("Push ({})", d.data.work_tree.display()),
+                PUSH_WIDTH,
+            ),
+            Self::Delete(_) => (
+                "delete_remote_branch_dialog",
+                "Delete branch".to_owned(),
+                DELETE_WIDTH,
+            ),
+        };
+        let (outcome, close) = crate::dialogs::dialog(ctx, id, &title, width, |ui| {
+            if covered {
+                ui.disable();
+            }
+            // Enter is the default button, unless a focused widget takes it itself.
+            let enter = !covered
+                && ui.memory(|m| m.focused().is_none())
+                && ui.input(|i| i.key_pressed(Key::Enter));
+            match self {
+                Self::Pull(d) => d.show(ui, enter),
+                Self::Push(d) => d.show(ui, enter),
+                Self::Delete(d) => d.show(ui, enter),
+            }
+        });
+        if close && matches!(outcome, DialogOutcome::Open) {
+            return DialogOutcome::Close;
+        }
+        outcome
+    }
+}
+
+impl PullDialog {
+    fn new(data: &Arc<RemoteData>, prefs: &RemotePrefs, action: PullAction) -> Self {
+        let action = match action {
+            PullAction::OpenDialog => prefs.default_pull,
+            action => action,
+        };
+        let configured = data.current_remote().filter(|r| data.has_remote(r));
+        let mut remote = configured
+            .map(str::to_owned)
+            .or_else(|| data.remotes.first().map(|r| r.name.clone()))
+            .unwrap_or_else(|| ALL_REMOTES.to_owned());
+        let (mode, prune) = match action {
+            PullAction::Rebase => (PullAction::Rebase, false),
+            PullAction::Fetch => (PullAction::Fetch, false),
+            PullAction::FetchAll => {
+                ALL_REMOTES.clone_into(&mut remote);
+                (PullAction::Fetch, false)
+            }
+            PullAction::FetchPruneAll => {
+                ALL_REMOTES.clone_into(&mut remote);
+                (PullAction::Fetch, true)
+            }
+            PullAction::Merge | PullAction::OpenDialog => (PullAction::Merge, false),
+        };
+        let local_branch = if mode == PullAction::Fetch {
+            String::new()
+        } else {
+            data.current.clone().unwrap_or_default()
+        };
+        Self {
+            data: Arc::clone(data),
+            from_url: false,
+            url: String::new(),
+            remote,
+            branch: String::new(),
+            local_branch,
+            action: mode,
+            tags: TagMode::Default,
+            prune,
+            autostash: prefs.autostash,
+        }
+    }
+
+    fn all(&self) -> bool {
+        !self.from_url && self.remote == ALL_REMOTES
+    }
+
+    fn show(&mut self, ui: &mut Ui, enter: bool) -> DialogOutcome {
+        const LABEL: f32 = 130.0;
+        const FIELD: f32 = 320.0;
+        let mut submit = enter;
+        ui.spacing_mut().item_spacing.y = 3.0;
+        group(ui, "Pull from", |ui| {
+            ui.horizontal(|ui| {
+                let radio = ui
+                    .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
+                        ui.set_min_width(LABEL);
+                        ui.radio_value(&mut self.from_url, false, "Remote")
+                    })
+                    .inner;
+                let mut items = vec![ALL_REMOTES.to_owned()];
+                items.extend(self.data.remotes.iter().map(|r| r.name.clone()));
+                let before = self.remote.clone();
+                ui.add_enabled_ui(!self.from_url, |ui| {
+                    combo_box(
+                        ui,
+                        &mut self.remote,
+                        "pull_remote",
+                        "Remote list",
+                        radio.id,
+                        FIELD,
+                        &items,
+                    );
+                });
+                if before != self.remote {
+                    self.branch.clear();
+                }
+                ui.add_enabled(
+                    false,
+                    egui::Button::image_and_text(
+                        icons::image(ui.ctx(), Icon::Remotes),
+                        "Manage remotes",
+                    )
+                    .min_size(vec2(150.0, metrics::DIALOG_BUTTON_HEIGHT)),
+                )
+                .on_disabled_hover_text("Managing remotes is not implemented yet");
+            });
+            ui.horizontal(|ui| {
+                let radio = ui
+                    .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
+                        ui.set_min_width(LABEL);
+                        ui.radio_value(&mut self.from_url, true, "URL")
+                    })
+                    .inner;
+                ui.add_enabled_ui(self.from_url, |ui| {
+                    let field = ui
+                        .add_sized(
+                            vec2(FIELD, metrics::TEXT_BOX_HEIGHT),
+                            widgets::text_box(&mut self.url).id(Id::unique("pull_url")),
+                        )
+                        .labelled_by(radio.id);
+                    submit |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                });
+            });
+        });
+        // `IsPullAll`: every remote can only be fetched.
+        if self.all() && self.action != PullAction::Fetch {
+            self.set_action(PullAction::Fetch);
+        }
+        group(ui, "Branch", |ui| {
+            labeled(ui, "Local branch", LABEL, |ui, label| {
+                ui.add_enabled_ui(self.action == PullAction::Fetch, |ui| {
+                    ui.add_sized(
+                        vec2(FIELD, metrics::TEXT_BOX_HEIGHT),
+                        widgets::text_box(&mut self.local_branch)
+                            .id(Id::unique("pull_local_branch")),
+                    )
+                    .labelled_by(label);
+                });
+            });
+            labeled(ui, "Remote branch", LABEL, |ui, label| {
+                let mut items = vec![String::new()];
+                items.extend(self.data.branches_of(&self.remote).map(str::to_owned));
+                let field = combo_box(
+                    ui,
+                    &mut self.branch,
+                    "pull_remote_branch",
+                    "Remote branch list",
+                    label,
+                    FIELD,
+                    &items,
+                );
+                submit |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
+        });
+        group(ui, "Merge options", |ui| {
+            let all = self.all();
+            let mut action = self.action;
+            ui.add_enabled_ui(!all, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(icons::image(ui.ctx(), Icon::Merge));
+                    ui.radio_value(
+                        &mut action,
+                        PullAction::Merge,
+                        "Merge remote branch into current branch",
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.add(icons::image(ui.ctx(), Icon::Rebase));
+                    ui.radio_value(
+                        &mut action,
+                        PullAction::Rebase,
+                        "Rebase current branch on top of remote branch, creates linear history \
+                         (use with caution)",
+                    );
+                });
+            });
+            ui.radio_value(
+                &mut action,
+                PullAction::Fetch,
+                "Do not merge, only fetch remote changes",
+            );
+            if action != self.action {
+                self.set_action(action);
+            }
+        });
+        let fetch = self.action == PullAction::Fetch;
+        group(ui, "Tag options", |ui| {
+            ui.radio_value(
+                &mut self.tags,
+                TagMode::Default,
+                "Follow tagopt, if not specified, fetch tags reachable from remote HEAD",
+            );
+            ui.radio_value(&mut self.tags, TagMode::None, "Fetch no tag");
+            ui.add_enabled_ui(fetch, |ui| {
+                ui.radio_value(&mut self.tags, TagMode::All, "Fetch all tags");
+            });
+        });
+        ui.add_enabled(
+            fetch,
+            egui::Checkbox::new(&mut self.prune, "Prune remote branches"),
+        );
+        ui.add_enabled(
+            false,
+            egui::Checkbox::new(&mut false, "Prune remote branches and tags"),
+        )
+        .on_disabled_hover_text("Not implemented yet");
+        ui.add_space(8.0);
+        let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
+        ui.allocate_ui_with_layout(
+            row,
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let text = if fetch { "Fetch" } else { "Pull" };
+                let button =
+                    egui::Button::image_and_text(icons::image(ui.ctx(), Icon::ArrowDown), text)
+                        .min_size(vec2(124.0, metrics::DIALOG_BUTTON_HEIGHT));
+                submit |= ui.add(button).clicked();
+                ui.add_space(8.0);
+                ui.checkbox(&mut self.autostash, "Auto stash");
+                for (text, width) in [("Stash changes", 132.0), ("Solve conflicts", 141.0)] {
+                    ui.add_enabled(
+                        false,
+                        egui::Button::new(text)
+                            .min_size(vec2(width, metrics::DIALOG_BUTTON_HEIGHT)),
+                    )
+                    .on_disabled_hover_text("Not implemented yet");
+                }
+            },
+        );
+        if submit {
+            self.submit()
+        } else {
+            DialogOutcome::Open
+        }
+    }
+
+    fn set_action(&mut self, action: PullAction) {
+        self.action = action;
+        if action == PullAction::Fetch {
+            self.local_branch.clear();
+        } else {
+            self.local_branch = self.data.current.clone().unwrap_or_default();
+            if self.tags == TagMode::All {
+                self.tags = TagMode::Default;
+            }
+        }
+    }
+
+    /// `ShouldPullChanges`.
+    fn submit(&mut self) -> DialogOutcome {
+        let source = if self.from_url {
+            self.url.trim()
+        } else {
+            self.remote.trim()
+        };
+        if self.from_url && source.is_empty() {
+            return DialogOutcome::Refuse("Error", "Please select a source directory".to_owned());
+        }
+        if source.is_empty() {
+            return DialogOutcome::Refuse("Error", "Please select a remote repository".to_owned());
+        }
+        let fetch = self.action == PullAction::Fetch;
+        let branch = self.branch.trim();
+        if !fetch && branch == "*" {
+            return DialogOutcome::Refuse(
+                "Error",
+                "You can only fetch all remote branches (*) without merge or rebase.\nIf you \
+                 want to fetch all remote branches, choose fetch.\nIf you want to fetch and \
+                 merge a branch, choose a specific branch."
+                    .to_owned(),
+            );
+        }
+        let all = self.all();
+        // Without any remote the box says "[ All ]", which only a fetch understands.
+        if all && !fetch {
+            return DialogOutcome::Refuse("Error", "Please select a remote repository".to_owned());
+        }
+        DialogOutcome::Pull(PullPlan {
+            source: source.to_owned(),
+            is_url: self.from_url,
+            all,
+            branch: if all {
+                String::new()
+            } else {
+                branch.to_owned()
+            },
+            local_branch: self.local_branch.trim().to_owned(),
+            action: self.action,
+            tags: self.tags,
+            prune: fetch && self.prune,
+            autostash: self.autostash,
+            merge_commit_checked: false,
+            detached_accepted: false,
+        })
+    }
+}
+
+impl PushDialog {
+    fn new(data: &Arc<RemoteData>) -> Self {
+        let branch = data.current.clone().unwrap_or_else(|| HEAD.to_owned());
+        let configured = data.current_remote().filter(|r| data.has_remote(r));
+        let remote = configured
+            .or_else(|| data.has_remote("origin").then_some("origin"))
+            .map(str::to_owned)
+            .or_else(|| data.remotes.first().map(|r| r.name.clone()))
+            .unwrap_or_default();
+        let mut dialog = Self {
+            data: Arc::clone(data),
+            tab: PushTab::Branch,
+            to_url: false,
+            url: String::new(),
+            remote,
+            branch,
+            remote_branch: String::new(),
+            proposed: (String::new(), String::new(), false),
+            show_options: false,
+            force_with_lease: false,
+            force: false,
+            replace_tracking: false,
+            tag: String::new(),
+            force_tags: false,
+        };
+        dialog.propose();
+        dialog
+    }
+
+    /// `BranchSelectedValueChanged`: the remote branch name follows the branch and the remote.
+    fn propose(&mut self) {
+        let now = (self.branch.clone(), self.remote.clone(), self.to_url);
+        if self.proposed == now {
+            return;
+        }
+        self.proposed = now;
+        if self.branch == ALL_REFS {
+            self.remote_branch.clear();
+        } else if self.branch != HEAD {
+            self.remote_branch = if self.to_url {
+                self.branch.clone()
+            } else {
+                self.data.push_target(&self.remote, &self.branch)
+            };
+        }
+    }
+
+    fn show(&mut self, ui: &mut Ui, enter: bool) -> DialogOutcome {
+        const LABEL: f32 = 110.0;
+        let mut submit = enter;
+        group(ui, "Push to", |ui| {
+            let field = ui.available_width() - LABEL - 150.0 - 2.0 * ui.spacing().item_spacing.x;
+            ui.horizontal(|ui| {
+                let radio = ui
+                    .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
+                        ui.set_min_width(LABEL);
+                        ui.radio_value(&mut self.to_url, false, "Remote")
+                    })
+                    .inner;
+                let items: Vec<String> = self.data.remotes.iter().map(|r| r.name.clone()).collect();
+                ui.add_enabled_ui(!self.to_url, |ui| {
+                    combo_box(
+                        ui,
+                        &mut self.remote,
+                        "push_remote",
+                        "Remote list",
+                        radio.id,
+                        field,
+                        &items,
+                    );
+                });
+                ui.add_enabled(
+                    false,
+                    egui::Button::image_and_text(
+                        icons::image(ui.ctx(), Icon::Remotes),
+                        "Manage remotes",
+                    )
+                    .min_size(vec2(150.0, metrics::DIALOG_BUTTON_HEIGHT)),
+                )
+                .on_disabled_hover_text("Managing remotes is not implemented yet");
+            });
+            ui.horizontal(|ui| {
+                let radio = ui
+                    .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
+                        ui.set_min_width(LABEL);
+                        ui.radio_value(&mut self.to_url, true, "Url")
+                    })
+                    .inner;
+                ui.add_enabled_ui(self.to_url, |ui| {
+                    let url = ui
+                        .add_sized(
+                            vec2(field, metrics::TEXT_BOX_HEIGHT),
+                            widgets::text_box(&mut self.url).id(Id::unique("push_url")),
+                        )
+                        .labelled_by(radio.id);
+                    submit |= url.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                });
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tab, PushTab::Branch, "Push branches")
+                .on_hover_text("Push branches and commits to remote repository.");
+            ui.selectable_value(&mut self.tab, PushTab::Tag, "Push tags")
+                .on_hover_text("Push tags to remote repository");
+            ui.add_enabled(
+                false,
+                egui::Button::selectable(false, "Push multiple branches"),
+            )
+            .on_disabled_hover_text("Not implemented yet");
+        });
+        Frame::NONE
+            .stroke(Stroke::new(1.0, palette().control_border))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(120.0);
+                match self.tab {
+                    PushTab::Branch => submit |= self.branch_tab(ui),
+                    PushTab::Tag => submit |= self.tag_tab(ui),
+                }
+            });
+        self.propose();
+        ui.add_space(8.0);
+        let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
+        let mut pull = false;
+        ui.allocate_ui_with_layout(
+            row,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                let size = vec2(101.0, metrics::DIALOG_BUTTON_HEIGHT);
+                pull = ui.add(egui::Button::new("Pull").min_size(size)).clicked();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let button =
+                        egui::Button::image_and_text(icons::image(ui.ctx(), Icon::ArrowUp), "Push")
+                            .min_size(size);
+                    submit |= ui.add(button).clicked();
+                });
+            },
+        );
+        if pull {
+            DialogOutcome::OpenPull
+        } else if submit {
+            self.submit()
+        } else {
+            DialogOutcome::Open
+        }
+    }
+
+    /// Returns whether Enter was pressed in a box.
+    fn branch_tab(&mut self, ui: &mut Ui) -> bool {
+        const LABEL: f32 = 110.0;
+        const TO: f32 = 20.0;
+        let mut entered = false;
+        labeled(ui, "Branch to push", LABEL, |ui, label| {
+            let width = (ui.available_width() - TO - 2.0 * ui.spacing().item_spacing.x) / 2.0;
+            let mut items = vec![ALL_REFS.to_owned(), HEAD.to_owned()];
+            items.extend(self.data.locals().map(|b| b.name.clone()));
+            let field = combo_box(
+                ui,
+                &mut self.branch,
+                "push_branch",
+                "Branch list",
+                label,
+                width,
+                &items,
+            );
+            entered |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            self.propose();
+            let to = ui.add_sized(vec2(TO, metrics::TEXT_BOX_HEIGHT), egui::Label::new("to"));
+            let mut items = Vec::new();
+            if !self.branch.is_empty() && self.branch != HEAD && self.branch != ALL_REFS {
+                items.push(self.branch.clone());
+            }
+            items.extend(
+                self.data
+                    .branches_of(&self.remote)
+                    .filter(|b| *b != self.branch)
+                    .map(str::to_owned),
+            );
+            let field = combo_box(
+                ui,
+                &mut self.remote_branch,
+                "push_remote_branch",
+                "Remote branch list",
+                to.id,
+                width,
+                &items,
+            );
+            entered |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        });
+        if !self.show_options {
+            if ui.link("Show options").clicked() {
+                self.show_options = true;
+            }
+            return entered;
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut self.force_with_lease, "Force with lease")
+                .on_hover_text(
+                    "Force with lease is a safer way to force push. It ensures you only \
+                     overwrite work that you have seen in your local repository",
+                )
+                .changed()
+                && self.force_with_lease
+            {
+                self.force = false;
+            }
+            ui.add_space(6.0);
+            if ui.checkbox(&mut self.force, "Force push").changed() && self.force {
+                self.force_with_lease = false;
+            }
+            ui.add_space(6.0);
+            ui.add_enabled_ui(false, |ui| {
+                ui.label("Recursive submodules");
+                let _ = ui.button("None");
+            });
+        });
+        ui.checkbox(&mut self.replace_tracking, "Replace tracking reference");
+        ui.add_enabled(
+            false,
+            egui::Checkbox::new(&mut false, "Create pull request after push"),
+        )
+        .on_disabled_hover_text("Not implemented yet");
+        entered
+    }
+
+    fn tag_tab(&mut self, ui: &mut Ui) -> bool {
+        const LABEL: f32 = 110.0;
+        let mut entered = false;
+        labeled(ui, "Tag to push", LABEL, |ui, label| {
+            let mut items = vec![ALL_REFS.to_owned()];
+            items.extend(self.data.tags.iter().cloned());
+            let field = combo_box(
+                ui,
+                &mut self.tag,
+                "push_tag",
+                "Tag list",
+                label,
+                280.0,
+                &items,
+            );
+            entered |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        });
+        labeled(ui, "", LABEL, |ui, _| {
+            ui.checkbox(&mut self.force_tags, "Force push");
+        });
+        entered
+    }
+
+    /// The checks of `PushChanges`.
+    fn submit(&mut self) -> DialogOutcome {
+        self.propose();
+        if self.to_url && self.url.trim().is_empty() {
+            return DialogOutcome::Refuse(
+                "Error",
+                "Please select a destination directory".to_owned(),
+            );
+        }
+        if !self.to_url && self.data.remotes.is_empty() {
+            return DialogOutcome::Refuse(
+                "Push to remote",
+                "Please configure a remote repository first.\n\nAdd one with \"git remote add\"; \
+                 managing remotes is not implemented yet."
+                    .to_owned(),
+            );
+        }
+        let destination = if self.to_url {
+            self.url.trim()
+        } else {
+            self.remote.trim()
+        };
+        if destination.is_empty() {
+            return DialogOutcome::Refuse("Error", "Please select a remote repository".to_owned());
+        }
+        let (what, force) = match self.tab {
+            PushTab::Branch => {
+                let local = self.branch.trim();
+                let remote_branch = self.remote_branch.trim();
+                if local != ALL_REFS && (local.is_empty() || remote_branch.is_empty()) {
+                    return DialogOutcome::Refuse(
+                        "Error",
+                        "No branch is selected, cannot push.".to_owned(),
+                    );
+                }
+                let force = if self.force {
+                    ForceMode::Force
+                } else if self.force_with_lease {
+                    ForceMode::WithLease
+                } else {
+                    ForceMode::None
+                };
+                let what = PushWhat::Branch {
+                    local: local.to_owned(),
+                    remote_branch: remote_branch.to_owned(),
+                };
+                (what, force)
+            }
+            PushTab::Tag => {
+                let tag = self.tag.trim();
+                if tag.is_empty() {
+                    return DialogOutcome::Refuse(
+                        "Error",
+                        "You need to select a tag to push or select \"Push all tags\".".to_owned(),
+                    );
+                }
+                // Tags cannot be pushed with force-with-lease.
+                let force = if self.force_tags {
+                    ForceMode::Force
+                } else {
+                    ForceMode::None
+                };
+                let tag = (tag != ALL_REFS).then(|| tag.to_owned());
+                (PushWhat::Tag(tag), force)
+            }
+        };
+        DialogOutcome::Push(PushPlan {
+            destination: destination.to_owned(),
+            is_url: self.to_url,
+            what,
+            force,
+            set_upstream: self.tab == PushTab::Branch && self.replace_tracking,
+            new_branch_accepted: false,
+            tracking_answered: false,
+            force_answered: false,
+        })
+    }
+}
+
+/// The names in the delete dialog's box; only spaces separate them.
+fn typed_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(' ').filter(|n| !n.is_empty())
+}
+
+impl DeleteRemoteDialog {
+    /// The local branches that track one of the selected remote branches.
+    fn tracking(&self) -> Vec<String> {
+        let names: Vec<&str> = typed_names(&self.text).collect();
+        self.data
+            .locals()
+            .filter(|b| b.upstream.as_deref().is_some_and(|u| names.contains(&u)))
+            .map(|b| b.name.clone())
+            .collect()
+    }
+
+    fn show(&mut self, ui: &mut Ui, enter: bool) -> DialogOutcome {
+        const LABEL: f32 = 95.0;
+        const MAX_SHOWN: usize = 8;
+        let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
+        let field = labeled(ui, "Select branches", LABEL, |ui, label| {
+            let mut margin = widgets::TEXT_BOX_MARGIN;
+            margin.right += COMBO_ARROW_WIDTH as i8;
+            ui.add_sized(
+                vec2(width, metrics::TEXT_BOX_HEIGHT),
+                widgets::text_box(&mut self.text)
+                    .margin(margin)
+                    .id(Id::unique("delete_remote_names")),
+            )
+            .labelled_by(label)
+        });
+        if field.changed() {
+            self.error = None;
+        }
+        self.check_list(ui, field.rect);
+        if let Some(error) = &self.error {
+            error_line(ui, error);
+        }
+        ui.checkbox(
+            &mut self.delete_remote,
+            "Delete branch(es) from remote repository",
+        );
+        let tracking = self.tracking();
+        ui.add_enabled(
+            !tracking.is_empty(),
+            egui::Checkbox::new(
+                &mut self.delete_local,
+                "Delete local tracking branch (if available)",
+            ),
+        );
+        if tracking.is_empty() {
+            self.delete_local = false;
+        } else {
+            let mut text = "Local tracking branche(s) candidate to deletion:".to_owned();
+            for name in tracking.iter().take(MAX_SHOWN) {
+                text += &format!("\n - {name}");
+            }
+            if tracking.len() > MAX_SHOWN {
+                text += &format!("\nand {} more...", tracking.len() - MAX_SHOWN);
+            }
+            ui.label(text);
+        }
+        let clicked = default_button(ui, None, "Delete", 75.0, self.delete_remote);
+        if (clicked || enter) && self.delete_remote {
+            self.submit()
+        } else {
+            DialogOutcome::Open
+        }
+    }
+
+    fn check_list(&mut self, ui: &mut Ui, field: Rect) {
+        let arrow = combo_arrow(ui, field, Id::unique("delete_remote_arrow"), "Branch list");
+        let p = palette();
+        Popup::from_toggle_button_response(&arrow)
+            .anchor(field)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .width(field.width())
+            .frame(
+                Frame::NONE
+                    .fill(p.window_bg)
+                    .stroke(Stroke::new(1.0, p.text))
+                    .inner_margin(Margin::same(4)),
+            )
+            .show(|ui| {
+                ui.set_width(field.width() - 10.0);
+                widgets::scroll_area(ui, ScrollArea::vertical().max_height(200.0), |ui| {
+                    for branch in self.data.branches.iter().filter(|b| b.is_remote) {
+                        let mut names: Vec<&str> = typed_names(&self.text).collect();
+                        let mut checked = names.contains(&branch.name.as_str());
+                        if ui.checkbox(&mut checked, &branch.name).changed() {
+                            if checked {
+                                names.push(&branch.name);
+                            } else {
+                                names.retain(|n| *n != branch.name);
+                            }
+                            self.text = names.join(" ");
+                            self.error = None;
+                        }
+                    }
+                });
+            });
+    }
+
+    fn submit(&mut self) -> DialogOutcome {
+        if !self.delete_remote {
+            return DialogOutcome::Open;
+        }
+        let mut plan = DeletePlan::default();
+        for name in typed_names(&self.text) {
+            let known = self
+                .data
+                .branches
+                .iter()
+                .find(|b| b.is_remote && b.name == name);
+            let split = known.and_then(|b| Some((b, self.data.split_remote(name)?)));
+            let Some((branch, (remote, short))) = split else {
+                self.error = Some(format!("“{name}” is not a remote branch."));
+                return DialogOutcome::Open;
+            };
+            plan.unmerged |= !self.data.merged_remotes.contains(&branch.full_ref);
+            match plan.groups.iter_mut().find(|(r, _)| *r == remote) {
+                Some((_, names)) => names.push(short),
+                None => plan.groups.push_back((remote, vec![short])),
+            }
+        }
+        if plan.groups.is_empty() {
+            return DialogOutcome::Open;
+        }
+        if self.delete_local {
+            plan.locals = self.tracking();
+        }
+        DialogOutcome::Delete(plan)
+    }
+}

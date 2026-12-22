@@ -30,7 +30,7 @@ const REVISION_WIDTH: f32 = 481.0;
 const DELETE_WIDTH: f32 = 412.0;
 /// `FormRenameBranch.axaml`: `Width="484"`.
 const RENAME_WIDTH: f32 = 484.0;
-const COMBO_ARROW_WIDTH: f32 = 18.0;
+pub(crate) const COMBO_ARROW_WIDTH: f32 = 18.0;
 /// Height of the commit summary (GE's `CommitSummaryUserControl` is 150; five lines need less).
 const SUMMARY_HEIGHT: f32 = 100.0;
 
@@ -452,7 +452,13 @@ impl Dialog {
 }
 
 /// The default button, right-aligned at the bottom. `true` when clicked.
-fn default_button(ui: &mut Ui, icon: Option<Icon>, text: &str, width: f32, enabled: bool) -> bool {
+pub(crate) fn default_button(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: &str,
+    width: f32,
+    enabled: bool,
+) -> bool {
     ui.add_space(8.0);
     // A row of its own height: a plain right-to-left layout would take all the height the dialog
     // had last frame, so every row under it (the spinner) would make the dialog grow for good.
@@ -473,7 +479,12 @@ fn default_button(ui: &mut Ui, icon: Option<Icon>, text: &str, width: f32, enabl
 
 /// A caption in a column of `width`, then what `add` puts next to it. `add` gets the caption's
 /// id to label its widget with.
-fn labeled<R>(ui: &mut Ui, caption: &str, width: f32, add: impl FnOnce(&mut Ui, Id) -> R) -> R {
+pub(crate) fn labeled<R>(
+    ui: &mut Ui,
+    caption: &str,
+    width: f32,
+    add: impl FnOnce(&mut Ui, Id) -> R,
+) -> R {
     ui.horizontal(|ui| {
         let label = ui
             .allocate_ui_with_layout(
@@ -490,7 +501,7 @@ fn labeled<R>(ui: &mut Ui, caption: &str, width: f32, add: impl FnOnce(&mut Ui, 
     .inner
 }
 
-fn error_line(ui: &mut Ui, text: &str) {
+pub(crate) fn error_line(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add(icons::image(ui.ctx(), Icon::Warning));
         ui.add(
@@ -517,7 +528,7 @@ fn error_slot(ui: &mut Ui, error: Option<&str>) {
 }
 
 /// A GE group box: a header over a bordered area.
-fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(4.0);
     ui.label(title);
     Frame::NONE
@@ -530,12 +541,12 @@ fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 /// The arrow inside the right edge of a combo box.
-fn combo_arrow(ui: &mut Ui, field: Rect, id: &'static str, label: &str) -> Response {
+pub(crate) fn combo_arrow(ui: &mut Ui, field: Rect, id: Id, label: &str) -> Response {
     let rect = Rect::from_min_max(
         pos2(field.right() - COMBO_ARROW_WIDTH, field.top() + 1.0),
         pos2(field.right() - 1.0, field.bottom() - 1.0),
     );
-    let response = ui.interact(rect, Id::unique(id), Sense::click());
+    let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let p = palette();
     if response.hovered() {
@@ -555,10 +566,11 @@ fn combo_arrow(ui: &mut Ui, field: Rect, id: &'static str, label: &str) -> Respo
 }
 
 /// An editable combo box: a text box whose drop-down lists `items`.
-fn combo_box(
+pub(crate) fn combo_box(
     ui: &mut Ui,
     text: &mut String,
     id: &'static str,
+    list: &str,
     label: Id,
     width: f32,
     items: &[String],
@@ -571,7 +583,7 @@ fn combo_box(
             widgets::text_box(text).margin(margin).id(Id::unique(id)),
         )
         .labelled_by(label);
-    let arrow = combo_arrow(ui, field.rect, "branch_combo_arrow", "Branch list");
+    let arrow = combo_arrow(ui, field.rect, Id::unique((id, "arrow")), list);
     let p = palette();
     let mut pick = None;
     Popup::from_toggle_button_response(&arrow)
@@ -822,6 +834,7 @@ impl CheckoutDialog {
                 ui,
                 &mut self.branch,
                 "checkout_branch_name",
+                "Branch list",
                 label,
                 width,
                 items,
@@ -1016,7 +1029,7 @@ impl DeleteDialog {
 
     /// The drop-down of the box: a check box per local branch.
     fn check_list(&mut self, ui: &mut Ui, field: Rect) {
-        let arrow = combo_arrow(ui, field, "delete_branch_arrow", "Branch list");
+        let arrow = combo_arrow(ui, field, Id::unique("delete_branch_arrow"), "Branch list");
         let p = palette();
         Popup::from_toggle_button_response(&arrow)
             .anchor(field)

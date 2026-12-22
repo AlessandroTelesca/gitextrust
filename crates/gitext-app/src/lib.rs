@@ -13,6 +13,9 @@
 //! | `branch_menu` | the branch entries of the context menus and of the toolbar's branch button |
 //! | `branch_dialogs` | the Create, Checkout, Delete and Rename branch dialogs |
 //! | `branch_ops` | the branch actions: their git commands and questions |
+//! | `remote_dialogs` | the Pull, Push and Delete remote branch dialogs |
+//! | `remote_ops` | fetch, pull and push: their git commands and questions |
+//! | `process_dialog` | the window of a running fetch, pull or push, and the password prompt |
 //! | [`graph_paint`] | stroking `gitext-graph` rows with egui, graph column width |
 //! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
 //! | [`left_panel`] | branches / remotes / tags tree |
@@ -56,6 +59,9 @@ pub mod graph_paint;
 pub mod grid;
 mod history_window;
 pub mod left_panel;
+mod process_dialog;
+mod remote_dialogs;
+mod remote_ops;
 pub mod repo;
 mod tree_tab;
 mod ui_chrome;
@@ -69,9 +75,10 @@ use gitext_ui::theme::metrics;
 use gitext_ui::{Icon, fonts, theme, widgets};
 
 use branch_ops::{BranchCommand, BranchOps};
-use config::{ConfigDir, RecentRepos, WindowGeometry};
+use config::{ConfigDir, PullAction, RecentRepos, WindowGeometry};
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
+use remote_ops::{RemoteCommand, RemoteOps};
 use repo::{LoadState, RepoView};
 
 /// Window title when no repository is open.
@@ -122,6 +129,7 @@ pub(crate) enum Action {
     OpenCommit,
     GoTo(gitext_git::ObjectId),
     Branch(BranchCommand),
+    Remote(RemoteCommand),
 }
 
 /// Top-level application state.
@@ -147,6 +155,8 @@ pub struct GitExtApp {
     windows: windows::Windows,
     /// The branch dialog, question or command in progress.
     branches: BranchOps,
+    /// The fetch, pull or push in progress.
+    remotes: RemoteOps,
 }
 
 impl Default for GitExtApp {
@@ -191,6 +201,7 @@ impl GitExtApp {
     pub fn with_options(options: AppOptions) -> Self {
         let recent = RecentRepos::load(options.config_dir.clone());
         let branches = BranchOps::new(options.config_dir.clone());
+        let remotes = RemoteOps::new(options.config_dir.clone());
         let pending_open = options
             .initial_path
             .clone()
@@ -210,6 +221,7 @@ impl GitExtApp {
             geometry: None,
             windows: windows::Windows::default(),
             branches,
+            remotes,
         }
     }
 
@@ -249,6 +261,23 @@ impl GitExtApp {
     /// Whether a git command of a branch action is running.
     pub fn is_branch_busy(&self) -> bool {
         self.branches.is_busy()
+    }
+
+    /// Whether a fetch, pull or push (or the reading before its dialog) is running.
+    pub fn is_remote_busy(&self) -> bool {
+        self.remotes.is_busy()
+    }
+
+    /// The output shown in the fetch, pull and push window, if it is open.
+    pub fn process_log(&self) -> Option<&str> {
+        self.remotes.log()
+    }
+
+    /// The program git and ssh ask for passwords, instead of this one. For the headless tests,
+    /// where this program is the test binary.
+    #[doc(hidden)]
+    pub fn set_askpass_program(&mut self, program: PathBuf) {
+        self.remotes.askpass = Some(program);
     }
 
     /// The titles of the open blame, file history and commit windows, oldest first.
@@ -332,8 +361,18 @@ impl GitExtApp {
                 Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Action::About => self.dialog = Some(Dialog::About),
                 Action::ToggleLeftPanel => self.show_left_panel = !self.show_left_panel,
+                Action::Remote(command) => {
+                    if let Some(r) = &self.repo
+                        && !self.branches.is_active()
+                    {
+                        let outcome = self.remotes.run(ctx, r, command);
+                        self.after_remote_action(ctx, outcome);
+                    }
+                }
                 Action::Branch(command) => {
-                    if let Some(r) = &self.repo {
+                    if let Some(r) = &self.repo
+                        && !self.remotes.is_active()
+                    {
                         let outcome = self.branches.run(ctx, r, command);
                         self.after_branch_action(ctx, outcome);
                     }
@@ -378,8 +417,44 @@ impl GitExtApp {
         }
     }
 
+    fn after_remote_action(&mut self, ctx: &Context, outcome: remote_ops::Outcome) {
+        if outcome.reload {
+            if let Some(r) = &mut self.repo {
+                r.reload_after_commit();
+            }
+            self.windows.reload();
+            ctx.request_repaint();
+        }
+        if let Some((title, text, icon)) = outcome.message {
+            self.dialog = Some(Dialog::Message {
+                title: title.to_owned(),
+                text,
+                icon,
+            });
+            ctx.request_repaint();
+        }
+        let mut actions = Vec::new();
+        if outcome.open_commit {
+            actions.push(Action::OpenCommit);
+        }
+        if outcome.checkout {
+            actions.push(Action::Branch(BranchCommand::Checkout {
+                branch: None,
+                remote: false,
+            }));
+        }
+        if !outcome.delete_branches.is_empty() {
+            actions.push(Action::Branch(BranchCommand::Delete {
+                names: outcome.delete_branches,
+            }));
+        }
+        if !actions.is_empty() {
+            self.apply(ctx, actions);
+        }
+    }
+
     fn shortcuts(&self, ctx: &Context, actions: &mut Vec<Action>) {
-        if self.dialog.is_some() || self.branches.is_active() {
+        if self.dialog.is_some() || self.branches.is_active() || self.remotes.is_active() {
             return;
         }
         ctx.input_mut(|i| {
@@ -396,6 +471,32 @@ impl GitExtApp {
                 actions.push(Action::OpenCommit);
             }
             if let Some(r) = &self.repo {
+                // With Shift first: a plain Ctrl pattern also matches Ctrl+Shift.
+                let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+                for (modifiers, key, command) in [
+                    (shift, Key::ArrowUp, RemoteCommand::Push { now: true }),
+                    (
+                        shift,
+                        Key::ArrowDown,
+                        RemoteCommand::Pull(PullAction::Fetch),
+                    ),
+                    (shift, Key::P, RemoteCommand::Pull(PullAction::Merge)),
+                    (Modifiers::NONE, Key::F8, RemoteCommand::PullDefault),
+                    (
+                        Modifiers::COMMAND,
+                        Key::ArrowDown,
+                        RemoteCommand::PullDialog,
+                    ),
+                    (
+                        Modifiers::COMMAND,
+                        Key::ArrowUp,
+                        RemoteCommand::Push { now: false },
+                    ),
+                ] {
+                    if i.consume_key(modifiers, key) {
+                        actions.push(Action::Remote(command));
+                    }
+                }
                 if i.consume_key(Modifiers::COMMAND, Key::B) {
                     actions.push(Action::Branch(BranchCommand::Create { start: r.selected }));
                 }
@@ -444,6 +545,10 @@ impl GitExtApp {
             .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
         let outcome = self.branches.poll();
         self.after_branch_action(&ctx, outcome);
+        self.remotes
+            .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
+        let outcome = self.remotes.poll();
+        self.after_remote_action(&ctx, outcome);
         self.select_head_initially(&ctx);
         let title = self.compute_title();
         if title != self.title {
@@ -485,6 +590,8 @@ impl GitExtApp {
         } else {
             let outcome = self.branches.show(&ctx, self.repo.as_ref());
             self.after_branch_action(&ctx, outcome);
+            let outcome = self.remotes.show(&ctx);
+            self.after_remote_action(&ctx, outcome);
         }
         self.apply(&ctx, actions);
 
@@ -538,6 +645,7 @@ impl eframe::App for GitExtApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.remotes.shutdown();
         self.windows.save_messages();
         self.save_geometry();
     }
