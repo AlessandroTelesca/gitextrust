@@ -19,14 +19,17 @@
 //! * Pushes pass `--porcelain`, to know which refs were rejected (GE searches the text).
 //! * Auto stash is git's `--autostash`, not a separate `git stash`.
 
+use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use crate::askpass::{Listener, Prompt};
+use crate::askpass::{Listener, Prompt, UserAskpass};
 use crate::error::{GitError, Result};
 use crate::progress::{ProgressEvent, ProgressParser};
 use crate::runner::{CancelToken, GitRunner};
@@ -68,7 +71,8 @@ pub struct RemoteContext {
     /// The program git and ssh ask for passwords, usually
     /// [`askpass::current_program`](crate::askpass::current_program). It must call
     /// [`askpass::run_helper`](crate::askpass::run_helper). Questions arrive as
-    /// [`ProgressEvent::Prompt`]. `None` leaves the user's own askpass settings alone.
+    /// [`ProgressEvent::Prompt`]. It only stands in where the user has no helper of their own
+    /// (see [`askpass`](crate::askpass)). `None` changes nothing.
     pub askpass: Option<PathBuf>,
     /// Stops the operation: git and its children are killed and the result is
     /// [`GitError::Cancelled`]. A cancelled token stays cancelled: use a new one per operation.
@@ -598,6 +602,80 @@ pub fn delete_remote_branch(
     push(runner, &options, context, on_event)
 }
 
+/// `text` with the password of every `scheme://user:password@` in it replaced by `***`: for
+/// everything that is shown or logged.
+pub fn redact_passwords(text: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, separator) in text.match_indices("://") {
+        let start = at + separator.len();
+        let authority = text[start..]
+            .split(|c: char| c == '/' || c.is_whitespace())
+            .next()
+            .unwrap_or_default();
+        // The last `@`: a password may contain one.
+        let Some((user_info, _)) = authority.rsplit_once('@') else {
+            continue;
+        };
+        let Some((user, _)) = user_info.split_once(':') else {
+            continue;
+        };
+        let password = start + user.len() + 1;
+        if password < copied {
+            continue;
+        }
+        out.push_str(&text[copied..password]);
+        out.push_str("***");
+        copied = start + user_info.len();
+    }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
+}
+
+/// What a pull that was stopped or failed can leave behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Unfinished {
+    /// A rebase (`rebase-merge` or `rebase-apply`).
+    pub rebase: bool,
+    /// A merge (`MERGE_HEAD`).
+    pub merge: bool,
+    /// Uncommitted changes are set aside in the autostash of a rebase or merge.
+    pub autostash: bool,
+}
+
+/// Looks for an unfinished rebase or merge and for a saved autostash.
+pub fn unfinished(runner: &GitRunner) -> Result<Unfinished> {
+    const PATHS: [&str; 6] = [
+        "rebase-merge",
+        "rebase-apply",
+        "MERGE_HEAD",
+        "rebase-merge/autostash",
+        "rebase-apply/autostash",
+        "MERGE_AUTOSTASH",
+    ];
+    // `--git-path` knows which of them a linked work tree has of its own.
+    let mut args = vec!["rev-parse"];
+    for path in PATHS {
+        args.extend(["--git-path", path]);
+    }
+    let out = runner.run_ok(args)?;
+    let found: Vec<bool> = out
+        .stdout
+        .split(|&b| b == b'\n')
+        .take(PATHS.len())
+        .map(|line| runner.cwd().join(OsStr::from_bytes(line)).exists())
+        .collect();
+    let has = |i: usize| found.get(i) == Some(&true);
+    Ok(Unfinished {
+        rebase: has(0) || has(1),
+        merge: has(2),
+        autostash: has(3) || has(4) || has(5),
+    })
+}
+
 /// The ref lines of `git push --porcelain`: `flag TAB from:to TAB summary (reason)`.
 fn parse_push_porcelain(text: &str) -> Vec<PushedRef> {
     text.lines().filter_map(parse_pushed_ref).collect()
@@ -725,7 +803,7 @@ fn run(
     let runner = runner.clone().with_read_only(false).with_user_locale();
     let (mut command, _) = runner.command(args);
     if let Some((listener, program)) = &listener {
-        listener.set_env(&mut command, program);
+        listener.set_env(&mut command, program, UserAskpass::of(&runner));
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     // SAFETY: the closure only calls setsid, which is async-signal-safe.
@@ -748,7 +826,13 @@ fn run(
     }
 
     let mut log = String::new();
-    let mut emit = |event: ProgressEvent| {
+    let mut emit = |mut event: ProgressEvent| {
+        // A URL with a password in it may be echoed, by git, a hook or the server.
+        if let ProgressEvent::Line(text) | ProgressEvent::Phase { name: text, .. } = &mut event
+            && let Cow::Owned(redacted) = redact_passwords(text)
+        {
+            *text = redacted;
+        }
         if let ProgressEvent::Line(line) = &event
             && log.len() < MAX_LOG
         {
@@ -878,6 +962,40 @@ mod tests {
             push_line(head),
             "push --progress remote HEAD:refs/heads/to-branch"
         );
+    }
+
+    #[test]
+    fn passwords_in_urls_are_not_shown() {
+        for (text, shown) in [
+            (
+                "git push https://me:s3cret@host/repo.git main:main",
+                "git push https://me:***@host/repo.git main:main",
+            ),
+            (
+                "fatal: unable to access 'http://me:p@ss:w@host:8080/r/': refused",
+                "fatal: unable to access 'http://me:***@host:8080/r/': refused",
+            ),
+            (
+                "ssh://me:x@h and ftp://you:y@h",
+                "ssh://me:***@h and ftp://you:***@h",
+            ),
+            ("https://:token@host", "https://:***@host"),
+        ] {
+            assert_eq!(redact_passwords(text), shown);
+        }
+        for harmless in [
+            "https://host:8080/path@x",
+            "https://me@host/repo.git",
+            "ssh://git@host:22/repo",
+            "git@host:path/repo.git",
+            "From https://host/repo\n me:x@y",
+            "://",
+        ] {
+            assert!(
+                matches!(redact_passwords(harmless), Cow::Borrowed(_)),
+                "{harmless}"
+            );
+        }
     }
 
     // `CommandsTests.PushAllCmd`.

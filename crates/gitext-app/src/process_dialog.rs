@@ -4,7 +4,7 @@
 use egui::text_edit::TextEditState;
 use egui::{Align, Context, FontFamily, FontId, Id, Key, Layout, ScrollArea, TextEdit, vec2};
 use gitext_git::askpass::Prompt;
-use gitext_git::{CancelToken, ProgressEvent};
+use gitext_git::{CancelToken, ProgressEvent, redact_passwords};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
@@ -14,6 +14,12 @@ use crate::remote_ops::{Done, Job};
 /// `FormStatus.axaml`: `Width="549" Height="327"`.
 const PROCESS_WIDTH: f32 = 549.0;
 const LOG_HEIGHT: f32 = 180.0;
+/// The most the log keeps of a very long output, and how much of that is its beginning.
+const MAX_LOG: usize = 4 << 20;
+const LOG_HEAD: usize = 1 << 20;
+/// An aborted push may have been done by then: git cannot take it back.
+const ABORTED_PUSH: &str =
+    "Aborted. The remote may already have received the push; fetch to check.";
 /// How much of a very long output is shown (the end of it).
 const SHOWN_LOG: usize = 200_000;
 const PROMPT_WIDTH: f32 = 420.0;
@@ -37,6 +43,39 @@ pub(crate) enum ProcessResult {
     KeepOpen(bool),
 }
 
+/// What was left out of the middle of the log.
+#[derive(Default)]
+struct Cut {
+    /// Where the marker line starts, and its length.
+    at: usize,
+    marker: usize,
+    lines: usize,
+}
+
+impl Cut {
+    /// Keep `log` under [`MAX_LOG`]: its beginning, a marker and its end.
+    fn apply(&mut self, log: &mut String) {
+        if log.len() <= MAX_LOG {
+            return;
+        }
+        let line_end = |from: usize| {
+            let rest = &log.as_bytes()[from..];
+            let end = rest.iter().position(|&b| b == b'\n');
+            end.map_or(log.len(), |i| from + i + 1)
+        };
+        if self.lines == 0 {
+            self.at = line_end(LOG_HEAD);
+        }
+        // Well below the limit, or every further line would move the whole end again.
+        let from = self.at + self.marker;
+        let to = line_end((log.len() - MAX_LOG / 2).max(from));
+        self.lines += log[from..to].bytes().filter(|&b| b == b'\n').count();
+        let marker = format!("… {} lines omitted …\n", self.lines);
+        log.replace_range(self.at..to, &marker);
+        self.marker = marker.len();
+    }
+}
+
 pub(crate) struct Process {
     /// Tells the events of this command from those of an earlier one in the same window.
     pub(crate) serial: u64,
@@ -44,6 +83,7 @@ pub(crate) struct Process {
     pub(crate) job: Job,
     pub(crate) cancel: CancelToken,
     pub(crate) log: String,
+    cut: Cut,
     /// The running phase and how far it got.
     phase: Option<(String, Option<u8>)>,
     pub(crate) state: ProcessState,
@@ -60,10 +100,11 @@ impl Process {
     ) -> Self {
         Self {
             serial,
-            title,
+            title: redact_passwords(&title).into_owned(),
             job,
             cancel,
-            log: format!("{command}\n"),
+            log: format!("{}\n", redact_passwords(command)),
+            cut: Cut::default(),
             phase: None,
             state: ProcessState::Running,
             show_log: true,
@@ -77,12 +118,15 @@ impl Process {
     pub(crate) fn progress(&mut self, event: ProgressEvent) {
         match event {
             ProgressEvent::Phase { name, percent, .. } => self.phase = Some((name, percent)),
-            ProgressEvent::Line(line) => {
-                self.log.push_str(&line);
-                self.log.push('\n');
-            }
+            ProgressEvent::Line(line) => self.push_line(&line),
             ProgressEvent::Prompt(_) => {}
         }
+    }
+
+    fn push_line(&mut self, line: &str) {
+        self.log.push_str(line);
+        self.log.push('\n');
+        self.cut.apply(&mut self.log);
     }
 
     pub(crate) fn abort(&mut self) {
@@ -95,19 +139,27 @@ impl Process {
     pub(crate) fn finish(&mut self, done: &Done, error: Option<&str>) {
         self.phase = None;
         if let Some(error) = error {
-            self.log.push_str(error);
-            self.log.push('\n');
+            self.push_line(&redact_passwords(error));
         }
         self.state = if done.success {
             ProcessState::Succeeded
         } else if done.cancelled {
-            self.log.push_str("\nAborted\n");
+            let text = self.aborted_text();
+            self.push_line("");
+            self.push_line(text);
             ProcessState::Aborted
         } else {
             ProcessState::Failed
         };
         if !done.success {
             self.show_log = true;
+        }
+    }
+
+    fn aborted_text(&self) -> &'static str {
+        match self.job {
+            Job::Push(_) | Job::Delete { .. } => ABORTED_PUSH,
+            Job::Pull { .. } | Job::Prune(_) => "Aborted",
         }
     }
 
@@ -143,7 +195,7 @@ impl Process {
                     ProcessState::Aborting => (None, "Aborting…".to_owned()),
                     ProcessState::Succeeded => (Some(Icon::Information), "Done".to_owned()),
                     ProcessState::Failed => (Some(Icon::Warning), "Failed".to_owned()),
-                    ProcessState::Aborted => (Some(Icon::Warning), "Aborted".to_owned()),
+                    ProcessState::Aborted => (Some(Icon::Warning), self.aborted_text().to_owned()),
                 };
                 match icon {
                     Some(icon) => {
@@ -255,7 +307,8 @@ impl CredentialPrompt {
         let Some(prompt) = &self.prompt else {
             return true;
         };
-        let (text, secret) = (prompt.text.trim_end().to_owned(), prompt.is_secret);
+        let text = redact_passwords(prompt.text.trim_end()).into_owned();
+        let secret = prompt.is_secret;
         let field_id = Id::unique(("credential_answer", self.serial));
         let (answer, close) = dialogs::dialog(
             ctx,
@@ -309,5 +362,36 @@ impl CredentialPrompt {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_very_long_log_keeps_its_beginning_and_its_end() {
+        let mut log = String::from("git push\n");
+        let mut cut = Cut::default();
+        let total = 300_000;
+        for i in 0..total {
+            log.push_str(&format!("line {i:0>60}\n"));
+            cut.apply(&mut log);
+            assert!(log.len() <= MAX_LOG);
+        }
+        assert!(log.starts_with("git push\nline 000"));
+        assert!(log.ends_with(&format!("line {:0>60}\n", total - 1)));
+        // One marker, and it counts what is missing.
+        let lines: Vec<&str> = log.lines().collect();
+        let markers: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].contains("lines omitted"))
+            .collect();
+        assert_eq!(markers.len(), 1, "{markers:?}");
+        assert_eq!(
+            lines[markers[0]],
+            format!("… {} lines omitted …", cut.lines)
+        );
+        assert_eq!(cut.lines + lines.len() - 1, total + 1);
+        assert!(log.len() > MAX_LOG / 2);
     }
 }

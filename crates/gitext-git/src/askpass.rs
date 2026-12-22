@@ -13,6 +13,13 @@
 //!    [`ProgressEvent::Prompt`](crate::ProgressEvent::Prompt) of the running operation.
 //! 4. The answer goes back the same way and the helper prints it for git to read.
 //!
+//! A helper the user already has is left alone, as GE leaves `SSH_ASKPASS` alone unless it is
+//! empty. git takes the first of `GIT_ASKPASS`, `core.askPass` and `SSH_ASKPASS` that is there;
+//! its questions go to the program only if that one is missing or empty. ssh knows only
+//! `SSH_ASKPASS`; its questions go to the program only if that is missing or empty. With their
+//! own `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` is set to `force`, as GE does, unless the user set
+//! it too.
+//!
 //! Nothing is stored or logged; git's own credential helpers, which git asks first, and
 //! ssh-agent are what remember secrets.
 
@@ -21,7 +28,7 @@ use std::fmt;
 use std::fs::DirBuilder;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -31,6 +38,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+use crate::runner::GitRunner;
 
 /// Set to the socket of the waiting operation when the program is started as askpass helper.
 pub const SOCKET_ENV: &str = "GITEXTRUST_ASKPASS_SOCKET";
@@ -98,10 +107,53 @@ pub fn current_program() -> Option<PathBuf> {
     Some(PathBuf::from(format!("/proc/{}/exe", std::process::id())))
 }
 
-/// `true` if git or ssh started this process to ask a question. The program must then call
+/// The program's own options: none of them is a question.
+const OPTIONS: [&str; 5] = ["-h", "--help", "-V", "--version", "--bench-load"];
+
+/// `true` if git or ssh started this process to ask a question: [`SOCKET_ENV`] is set and the
+/// only argument is not one of the program's options. The program must then call
 /// [`run_helper`] and exit, before it does anything else.
 pub fn is_helper_invocation() -> bool {
+    let mut args = std::env::args_os().skip(1);
     std::env::var_os(SOCKET_ENV).is_some()
+        && matches!(
+            (args.next(), args.next()),
+            (Some(question), None) if !OPTIONS.iter().any(|o| question == *o)
+        )
+}
+
+/// The askpass settings the user already has; see the module documentation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct UserAskpass {
+    /// git finds a helper of theirs.
+    git: bool,
+    /// ssh does.
+    ssh: bool,
+    /// `SSH_ASKPASS_REQUIRE` is theirs.
+    require: bool,
+}
+
+impl UserAskpass {
+    /// What the commands of `runner` would find.
+    pub(crate) fn of(runner: &GitRunner) -> Self {
+        let set = |v: OsString| !v.is_empty();
+        let configured = || {
+            let out = runner.run(["config", "--get", "core.askPass"]).ok()?;
+            out.success()
+                .then(|| OsString::from_vec(out.stdout.trim_ascii().to_vec()))
+        };
+        let ssh = runner.env_var("SSH_ASKPASS");
+        // As git chooses (`prompt.c`): the first of these that is there, even if it is empty.
+        let git = runner
+            .env_var("GIT_ASKPASS")
+            .or_else(configured)
+            .or_else(|| ssh.clone());
+        Self {
+            git: git.is_some_and(set),
+            ssh: ssh.is_some_and(set),
+            require: runner.env_var("SSH_ASKPASS_REQUIRE").is_some_and(set),
+        }
+    }
 }
 
 /// The askpass helper: asks the question in the first argument over the socket in
@@ -194,14 +246,19 @@ impl Listener {
         Ok(this)
     }
 
-    /// Makes git and ssh ask through `program`.
-    pub(crate) fn set_env(&self, command: &mut Command, program: &Path) {
-        command
-            .env("GIT_ASKPASS", program)
-            .env("SSH_ASKPASS", program)
-            // Also with a terminal (OpenSSH 8.4 and newer).
-            .env("SSH_ASKPASS_REQUIRE", "force")
-            .env(SOCKET_ENV, &self.socket);
+    /// Makes git and ssh ask through `program`, where the user has no helper of their own.
+    pub(crate) fn set_env(&self, command: &mut Command, program: &Path, user: UserAskpass) {
+        command.env(SOCKET_ENV, &self.socket);
+        if !user.git {
+            command.env("GIT_ASKPASS", program);
+        }
+        if !user.ssh {
+            command.env("SSH_ASKPASS", program);
+        }
+        // Also with a terminal (OpenSSH 8.4 and newer).
+        if !user.ssh || !user.require {
+            command.env("SSH_ASKPASS_REQUIRE", "force");
+        }
         // Older ssh only uses askpass if DISPLAY is set (as GE does).
         if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
             command.env("DISPLAY", ":");

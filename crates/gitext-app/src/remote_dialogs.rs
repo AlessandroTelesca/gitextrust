@@ -422,6 +422,16 @@ impl PullDialog {
                     .to_owned(),
             );
         }
+        // git would take `theirs:mine` as a refspec, and move the local `mine` by force.
+        if branch.contains(':') {
+            return DialogOutcome::Refuse(
+                "Error",
+                format!(
+                    "\"{branch}\" is not the name of a remote branch: \":\" is not allowed here.\n\
+                     Enter only the name of the branch on the remote."
+                ),
+            );
+        }
         let all = self.all();
         // Without any remote the box says "[ All ]", which only a fetch understands.
         if all && !fetch {
@@ -773,6 +783,7 @@ impl PushDialog {
             new_branch_accepted: false,
             tracking_answered: false,
             force_answered: false,
+            retried: false,
         })
     }
 }

@@ -3960,3 +3960,397 @@ fn a_quick_pushs_window_lies_over_the_dialog_that_appears_with_it() {
     wait_for_label(&mut h, Role::TextInput, "Branch to push");
     clean_up("rm-stacking", dir);
 }
+
+/// The branch fixture, opened with these remote preferences.
+fn open_remote_fixture(name: &str, prefs: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
+    let (h, dir) = open_branch_fixture(name);
+    drop(h);
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("remote.txt"), prefs).unwrap();
+    let app = GitExtApp::with_options(options(Some(&conf), Some(&dir)));
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1400.0, 900.0))
+        .with_step_dt(0.05)
+        .build_eframe(|_cc| app);
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    (h, dir)
+}
+
+fn hook(dir: &Path, name: &str, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn read(path: PathBuf) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Wait for a message box, return its text and close it.
+fn close_message(h: &mut Harness<'_, GitExtApp>) -> String {
+    wait_until(h, "a message box", |app| app.message_text().is_some());
+    let text = h.state().message_text().unwrap().to_owned();
+    click(h, Role::Button, "OK");
+    text
+}
+
+/// Someone else changes the first line of `lines.txt`, and so does the work tree here.
+fn clash_with_uncommitted_change(name: &str, dir: &Path) {
+    Other::new(name).push("lines.txt", &LINES.replacen('1', "theirs", 1), "Theirs");
+    std::fs::write(dir.join("lines.txt"), LINES.replacen('1', "dirty", 1)).unwrap();
+}
+
+#[test]
+fn a_rejected_push_is_not_repeated_after_a_pull_with_conflicts() {
+    let prefs = "autostash=yes\non_rejected=merge\n";
+    let (mut h, dir) = open_remote_fixture("fx-no-push", prefs);
+    let origin = temp_path("fx-no-push-origin");
+    clash_with_uncommitted_change("fx-no-push", &dir);
+    commit_file(&dir, "mine.txt", "m\n", "Mine");
+    let theirs = rev(&origin, "refs/heads/main");
+
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowUp);
+    wait_until(&mut h, "the warning", |app| app.message_text().is_some());
+    assert!(!h.state().is_remote_busy(), "nothing runs behind it");
+    let text = close_message(&mut h);
+    assert!(text.contains("stash list"), "{text}");
+    assert!(text.contains("The push was not repeated."), "{text}");
+
+    wait_for_label(&mut h, Role::Label, "Merge conflicts");
+    assert!(!h.state().is_remote_busy());
+    click(&mut h, Role::Button, "Yes");
+    wait_for_label(&mut h, Role::Button, "There are unresolved merge conflicts");
+    assert!(h.state().process_log().is_none());
+    assert_eq!(rev(&origin, "refs/heads/main"), theirs);
+    clean_up("fx-no-push", dir);
+}
+
+/// Start a pull that waits in the hook `name`, and abort it there.
+fn abort_pull_in_hook(h: &mut Harness<'_, GitExtApp>, dir: &Path, name: &str, item: &str) {
+    let marker = dir.join(".git/in-hook");
+    hook(
+        &dir.join(".git/hooks"),
+        name,
+        "touch .git/in-hook\nsleep 60",
+    );
+    pull_menu(h, item);
+    wait_until(h, "the hook", |_| marker.exists());
+    click(h, Role::Button, "Abort");
+}
+
+/// The message about what the pull left, then the window of the pull is closed. The hook is
+/// removed, so that the way out can be taken.
+fn pull_left(h: &mut Harness<'_, GitExtApp>, dir: &Path, hook: &str) -> String {
+    let text = close_message(h);
+    click(h, Role::Button, "OK");
+    assert!(h.state().process_log().is_none());
+    std::fs::remove_file(dir.join(".git/hooks").join(hook)).unwrap();
+    text
+}
+
+#[test]
+fn an_aborted_rebase_says_where_the_uncommitted_changes_are() {
+    let (mut h, dir) = open_remote_fixture("fx-rebase", "autostash=yes\n");
+    Other::new("fx-rebase").push("theirs.txt", "t\n", "Theirs");
+    commit_file(&dir, "mine.txt", "m\n", "Mine");
+    let dirty = LINES.replacen('1', "dirty", 1);
+    std::fs::write(dir.join("lines.txt"), &dirty).unwrap();
+
+    abort_pull_in_hook(&mut h, &dir, "post-checkout", "Pull - rebase");
+    let text = pull_left(&mut h, &dir, "post-checkout");
+    assert!(text.contains("A rebase is not finished"), "{text}");
+    assert!(text.contains("saved in its autostash"), "{text}");
+    assert!(text.contains("\"git rebase --abort\""), "{text}");
+    assert_eq!(read(dir.join("lines.txt")), LINES);
+
+    run(&dir, &["rebase", "--abort"]);
+    assert_eq!(read(dir.join("lines.txt")), dirty);
+    assert_eq!(head_branch(&dir), "main");
+    clean_up("fx-rebase", dir);
+}
+
+#[test]
+fn a_stopped_or_refused_merge_says_how_to_get_the_uncommitted_changes_back() {
+    let dirty = LINES.replacen('1', "dirty", 1);
+    // Whether the pull is a real merge, and the hook it stops in.
+    for (name, local_commit, stop) in [
+        ("fx-merge", true, "post-merge"),
+        ("fx-merge-ff", false, "post-merge"),
+        ("fx-merge-refused", true, "pre-merge-commit"),
+    ] {
+        let (mut h, dir) = open_remote_fixture(name, "autostash=yes\n");
+        Other::new(name).push("theirs.txt", "t\n", "Theirs");
+        if local_commit {
+            commit_file(&dir, "mine.txt", "m\n", "Mine");
+        }
+        std::fs::write(dir.join("lines.txt"), &dirty).unwrap();
+
+        if stop == "pre-merge-commit" {
+            // The hook refuses: a failure, not an Abort.
+            hook(&dir.join(".git/hooks"), stop, "exit 1");
+            pull_menu(&mut h, "Pull - merge");
+        } else {
+            abort_pull_in_hook(&mut h, &dir, stop, "Pull - merge");
+        }
+        let text = pull_left(&mut h, &dir, stop);
+        assert!(text.contains("MERGE_AUTOSTASH"), "{name}: {text}");
+        assert_eq!(read(dir.join("lines.txt")), LINES, "{name}");
+
+        // The way out that the message names works.
+        if local_commit {
+            assert!(text.contains("\"git merge --abort\""), "{name}: {text}");
+            run(&dir, &["merge", "--abort"]);
+        } else {
+            assert!(text.contains("\"git reset --merge\""), "{name}: {text}");
+            assert!(text.contains("\"git stash pop\""), "{name}: {text}");
+            run(&dir, &["reset", "--merge"]);
+            run(&dir, &["stash", "pop"]);
+        }
+        assert_eq!(read(dir.join("lines.txt")), dirty, "{name}");
+        assert_eq!(run(&dir, &["stash", "list"]), "", "{name}");
+        clean_up(name, dir);
+    }
+}
+
+#[test]
+fn a_conflict_of_a_configured_autostash_is_reported() {
+    for (name, key, item) in [
+        ("fx-conf-merge", "merge.autostash", "Pull - merge"),
+        ("fx-conf-rebase", "rebase.autostash", "Pull - rebase"),
+    ] {
+        // "Auto stash" is not ticked.
+        let (mut h, dir) = open_remote_fixture(name, "autostash=no\n");
+        clash_with_uncommitted_change(name, &dir);
+        commit_file(&dir, "mine.txt", "m\n", "Mine");
+        run(&dir, &["config", key, "true"]);
+
+        pull_menu(&mut h, item);
+        let text = close_message(&mut h);
+        assert!(text.contains("stash list"), "{name}: {text}");
+        wait_for_label(&mut h, Role::Label, "Merge conflicts");
+        assert!(run(&dir, &["status", "--porcelain"]).starts_with("UU"));
+        clean_up(name, dir);
+    }
+}
+
+#[test]
+fn a_question_stays_on_top_after_a_message_box() {
+    let prefs = "autostash=yes\nkeep_dialog_open=yes\n";
+    let (mut h, dir) = open_remote_fixture("fx-layers", prefs);
+    // A first question makes the question window older than the process window.
+    run(&dir, &["checkout", "-q", "-b", "fresh"]);
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_until(&mut h, "the refresh", loaded);
+    press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+    click(&mut h, Role::Button, "Push");
+    wait_for_label(&mut h, Role::Button, "Yes");
+    for _ in 0..2 {
+        h.key_press(Key::Escape);
+        for _ in 0..4 {
+            h.step();
+        }
+    }
+    assert!(!has(&h, Role::TextInput, "Branch to push"));
+    run(&dir, &["checkout", "-q", "main"]);
+    clash_with_uncommitted_change("fx-layers", &dir);
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_until(&mut h, "the refresh", loaded);
+
+    pull_menu(&mut h, "Pull - merge");
+    close_message(&mut h);
+    wait_for_label(&mut h, Role::Button, "Yes");
+    for _ in 0..6 {
+        h.step();
+    }
+    assert!(h.state().process_log().is_some(), "kept open");
+    let top = h.ctx.memory(|m| m.top_modal_layer()).map(|l| l.id);
+    assert_eq!(top, Some(egui::Id::unique("choice_dialog")));
+    clean_up("fx-layers", dir);
+}
+
+/// The lines of a log, with those that were cut out.
+fn lines_reported(log: &str) -> usize {
+    let omitted = log.lines().find_map(|line| {
+        line.strip_prefix("… ")?
+            .strip_suffix(" lines omitted …")?
+            .parse::<usize>()
+            .ok()
+    });
+    log.lines().count() + omitted.unwrap_or(0)
+}
+
+#[test]
+fn a_flood_of_output_is_taken_over_in_portions_and_capped() {
+    const LINES_SENT: usize = 200_000;
+    let (mut h, dir) = open_remote_fixture("fx-flood", "keep_dialog_open=yes\n");
+    let origin = temp_path("fx-flood-origin");
+    let flood = format!("yes {} | head -n {LINES_SENT}", "x".repeat(60));
+    hook(&origin.join("hooks"), "pre-receive", &flood);
+    commit_file(&dir, "f.txt", "f\n", "Flood");
+
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowUp);
+    wait_until(&mut h, "the push", |app| app.process_log().is_some());
+    let mut before = lines_reported(h.state().process_log().unwrap());
+    let start = Instant::now();
+    // Let the output pile up before the first frames.
+    let mut pause = Duration::from_secs(1);
+    while h.state().is_remote_busy() {
+        std::thread::sleep(pause);
+        pause = Duration::from_millis(2);
+        h.step();
+        let now = lines_reported(h.state().process_log().unwrap());
+        // A step may draw more than once.
+        assert!(now - before <= 30_000, "{} lines in a frame", now - before);
+        before = now;
+        assert!(start.elapsed() < Duration::from_secs(60), "{before}");
+    }
+    let log = h.state().process_log().unwrap();
+    assert!(lines_reported(log) > LINES_SENT);
+    assert!(log.len() <= 4 << 20, "{}", log.len());
+    assert!(log.starts_with("git push origin main:main\n"));
+    assert!(log.contains(" lines omitted …\n"));
+    assert!(
+        log.contains("refs/heads/main:refs/heads/main"),
+        "the end is there"
+    );
+    clean_up("fx-flood", dir);
+}
+
+#[test]
+fn aborting_a_push_that_the_server_has_accepted_says_so() {
+    const TEXT: &str = "Aborted. The remote may already have received the push; fetch to check.";
+    let (mut h, dir) = open_branch_fixture("fx-abort-push");
+    let origin = temp_path("fx-abort-push-origin");
+    let marker = dir.join(".git/received");
+    let script = format!("touch '{}'\nsleep 60", marker.display());
+    hook(&origin.join("hooks"), "post-receive", &script);
+    commit_file(&dir, "f.txt", "f\n", "Sent");
+
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowUp);
+    wait_until(&mut h, "the hook", |_| marker.exists());
+    click(&mut h, Role::Button, "Abort");
+    wait_until(&mut h, "git to end", |app| !app.is_remote_busy());
+    wait_for_label(&mut h, Role::Label, TEXT);
+    assert!(
+        h.state()
+            .process_log()
+            .unwrap()
+            .ends_with(&format!("\n{TEXT}\n"))
+    );
+    assert_eq!(
+        rev(&origin, "refs/heads/main"),
+        rev(&dir, "refs/heads/main")
+    );
+    clean_up("fx-abort-push", dir);
+}
+
+#[test]
+fn a_push_url_that_differs_does_not_loop_pulling_and_pushing() {
+    let (mut h, dir) = open_remote_fixture("fx-pushurl", "on_rejected=merge\n");
+    let origin = temp_path("fx-pushurl-origin");
+    // Where git pushes has a commit that where it pulls from does not.
+    let elsewhere = temp_path("fx-pushurl-elsewhere");
+    let _ = std::fs::remove_dir_all(&elsewhere);
+    let (from, to) = (origin.to_str().unwrap(), elsewhere.to_str().unwrap());
+    run(&std::env::temp_dir(), &["clone", "-q", "--bare", from, to]);
+    let other = temp_path("fx-pushurl-work");
+    let _ = std::fs::remove_dir_all(&other);
+    let work = other.to_str().unwrap();
+    run(
+        &std::env::temp_dir(),
+        &["clone", "-q", "-b", "main", to, work],
+    );
+    commit_file(&other, "only-there.txt", "o\n", "Only there");
+    run(&other, &["push", "-q", "origin", "main"]);
+    run(&dir, &["config", "remote.origin.pushurl", to]);
+    hook(
+        &dir.join(".git/hooks"),
+        "pre-push",
+        "echo push >> .git/pushes",
+    );
+    commit_file(&dir, "f.txt", "f\n", "Mine");
+
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowUp);
+    let title = "Push was rejected from \"origin\"";
+    wait_for_label(&mut h, Role::Label, title);
+    // Pushed, pulled and pushed once more, then asked.
+    assert_eq!(read(dir.join(".git/pushes")), "push\npush\n");
+    // The same holds for a pull that was chosen in the question.
+    click(&mut h, Role::Button, "Pull with merge");
+    wait_until(&mut h, "the next push", |_| {
+        read(dir.join(".git/pushes")).lines().count() == 3
+    });
+    wait_for_label(&mut h, Role::Label, title);
+    assert_eq!(read(dir.join(".git/pushes")).lines().count(), 3);
+    click(&mut h, Role::Button, "Cancel");
+    let _ = std::fs::remove_dir_all(&elsewhere);
+    let _ = std::fs::remove_dir_all(&other);
+    clean_up("fx-pushurl", dir);
+}
+
+#[test]
+fn a_password_in_a_url_is_not_shown() {
+    let (mut h, dir) = open_branch_fixture("fx-redact");
+    press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+    click(&mut h, Role::RadioButton, "Url");
+    // Nothing listens there.
+    replace_text(&mut h, "Url", "http://me:s3cret@127.0.0.1:1/x.git");
+    click(&mut h, Role::Button, "Push");
+    wait_for_label(&mut h, Role::Label, "Failed");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "Push to http://me:***@127.0.0.1:1/x.git",
+    );
+    let log = h.state().process_log().unwrap();
+    assert!(
+        log.starts_with("git push http://me:***@127.0.0.1:1/x.git main:main\n"),
+        "{log}"
+    );
+    assert!(!log.contains("s3cret"), "{log}");
+    clean_up("fx-redact", dir);
+}
+
+#[test]
+fn force_pushing_tags_asks_first() {
+    let (mut h, dir) = open_branch_fixture("fx-tags");
+    let origin = temp_path("fx-tags-origin");
+    let question = "Force push replaces tags that already exist on the remote. Do you want to \
+                    force push?";
+    press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+    click(&mut h, Role::Button, "Push tags");
+    replace_text(&mut h, "Tag to push", "v1.0");
+    click(&mut h, Role::CheckBox, "Force push");
+    click(&mut h, Role::Button, "Push");
+    wait_for_label(&mut h, Role::Label, question);
+    click(&mut h, Role::Button, "No");
+    assert!(!h.state().is_remote_busy());
+    assert!(rev(&origin, "refs/tags/v1.0").is_empty());
+    // The dialog is still there.
+    click(&mut h, Role::Button, "Push");
+    wait_for_label(&mut h, Role::Label, question);
+    click(&mut h, Role::Button, "Yes");
+    wait_remote(&mut h, "the tag", || {
+        !rev(&origin, "refs/tags/v1.0").is_empty()
+    });
+    clean_up("fx-tags", dir);
+}
+
+#[test]
+fn the_pull_dialog_refuses_a_refspec_as_remote_branch() {
+    let (mut h, dir) = open_branch_fixture("fx-refspec");
+    run(&dir, &["branch", "victim", "v1.0"]);
+    let victim = rev(&dir, "refs/heads/victim");
+    press(&mut h, Modifiers::COMMAND, Key::ArrowDown);
+    replace_text(&mut h, "Remote branch", "main:victim");
+    click(&mut h, Role::Button, "Pull");
+    let text = close_message(&mut h);
+    assert!(text.contains("\":\" is not allowed"), "{text}");
+    assert_eq!(rev(&dir, "refs/heads/victim"), victim);
+    assert!(h.state().process_log().is_none());
+    clean_up("fx-refspec", dir);
+}

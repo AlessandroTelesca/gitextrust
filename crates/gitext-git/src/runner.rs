@@ -132,6 +132,12 @@ impl GitRunner {
         &self.cwd
     }
 
+    /// The environment variable `key` as the git processes of this runner see it.
+    pub(crate) fn env_var(&self, key: &str) -> Option<OsString> {
+        let own = self.env.iter().rev().find(|(k, _)| k == key);
+        own.map_or_else(|| std::env::var_os(key), |(_, v)| Some(v.clone()))
+    }
+
     pub(crate) fn command<I, S>(&self, args: I) -> (Command, String)
     where
         I: IntoIterator<Item = S>,

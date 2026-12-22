@@ -138,8 +138,9 @@ pub use progress::{ProgressEvent, ProgressParser};
 pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
 pub use remote::{
     FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions, PushResult,
-    PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteResult, TagMode,
+    PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteResult, TagMode, Unfinished,
     ahead_behind, delete_remote_branch, fetch, list_remotes, prune_remote, pull, push,
+    redact_passwords, unfinished,
 };
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};

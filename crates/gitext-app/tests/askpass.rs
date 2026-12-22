@@ -51,7 +51,15 @@ impl Fixture {
         self.root.join("work")
     }
 
+    /// A runner that sees no askpass helper of the developer's own.
     fn runner(&self) -> GitRunner {
+        self.plain_runner()
+            .with_env("GIT_ASKPASS", "")
+            .with_env("SSH_ASKPASS", "")
+    }
+
+    /// A runner that takes `GIT_ASKPASS` and `SSH_ASKPASS` from the environment.
+    fn plain_runner(&self) -> GitRunner {
         GitRunner::new(self.work())
             .with_env("HOME", &self.root)
             .with_env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -246,9 +254,9 @@ fn cancelling_while_a_question_is_open() {
     open.expect("a question").reply.answer("alice".into());
 }
 
-#[test]
-fn passphrase_asked_by_openssh() {
-    let fixture = Fixture::new("ssh");
+/// An `origin` over a script that stands in for ssh: unlock a key, then run the command git
+/// wants on the "server". Returns the script.
+fn fake_ssh(fixture: &Fixture) -> PathBuf {
     let key = fixture.root.join("key");
     let made = Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "open sesame", "-f"])
@@ -256,7 +264,6 @@ fn passphrase_asked_by_openssh() {
         .status()
         .expect("ssh-keygen");
     assert!(made.success());
-    // Stands in for ssh: unlock the key, then run the command git wants on the "server".
     let ssh = fixture.root.join("ssh");
     let script = format!(
         "#!/bin/sh\nssh-keygen -y -f '{}' >/dev/null || exit 255\neval \"$2\"\n",
@@ -266,6 +273,13 @@ fn passphrase_asked_by_openssh() {
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let url = format!("ssh://host{}/repo.git", fixture.root.display());
     git(&fixture.work(), &["remote", "add", "origin", &url]);
+    ssh
+}
+
+#[test]
+fn passphrase_asked_by_openssh() {
+    let fixture = Fixture::new("ssh");
+    let ssh = fake_ssh(&fixture);
     let runner = fixture
         .runner()
         .with_env("GIT_SSH_COMMAND", format!("'{}'", ssh.display()))
@@ -282,4 +296,79 @@ fn passphrase_asked_by_openssh() {
     assert!(asked[0].0.starts_with("Enter passphrase"), "{asked:?}");
     assert!(asked[0].1);
     assert!(fixture.fetched());
+}
+
+/// A helper of the user's own that answers like `alice`.
+fn own_helper(root: &Path) -> PathBuf {
+    let path = root.join("own-askpass");
+    let script = "#!/bin/sh\ncase \"$1\" in\nUsername*) echo alice ;;\n\
+                  *passphrase*) echo open sesame ;;\n*) echo s3cret ;;\nesac\n";
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn a_helper_of_the_users_is_left_alone() {
+    for way in ["GIT_ASKPASS", "SSH_ASKPASS", "core.askPass"] {
+        let fixture = Fixture::new(way);
+        let port = serve(fixture.root.clone());
+        let url = format!("http://127.0.0.1:{port}/repo.git");
+        git(&fixture.work(), &["remote", "add", "origin", &url]);
+        let helper = own_helper(&fixture.root);
+        let helper = helper.to_str().unwrap();
+        // Not `runner()`: its empty `GIT_ASKPASS` would hide the other two from git.
+        let mut runner = fixture.plain_runner();
+        if way == "core.askPass" {
+            git(&fixture.work(), &["config", way, helper]);
+        } else {
+            runner = runner.with_env(way, helper);
+        }
+        let mut asked = Vec::new();
+        let result = fetch_asking(&runner, &context(), |prompt| {
+            asked.push(prompt.text.clone());
+            prompt.reply.cancel();
+        })
+        .unwrap();
+        assert!(asked.is_empty(), "{way}: {asked:?}");
+        assert!(result.success(), "{way}: {}", result.output_log);
+        assert!(fixture.fetched(), "{way}");
+    }
+}
+
+/// An HTTP remote does not ask ssh: `GIT_ASKPASS` alone leaves ssh's questions to the program,
+/// and `SSH_ASKPASS` takes them away.
+#[test]
+fn ssh_asks_the_helper_in_ssh_askpass_only() {
+    for (way, ours) in [("GIT_ASKPASS", true), ("SSH_ASKPASS", false)] {
+        let fixture = Fixture::new(&format!("ssh-{way}"));
+        let ssh = fake_ssh(&fixture);
+        let helper = own_helper(&fixture.root);
+        let runner = fixture
+            .plain_runner()
+            .with_env("SSH_ASKPASS", "")
+            .with_env("GIT_SSH_COMMAND", format!("'{}'", ssh.display()))
+            .with_env("GIT_SSH_VARIANT", "simple")
+            .with_env(way, helper);
+        let mut asked = 0;
+        let result = fetch_asking(&runner, &context(), |prompt| {
+            asked += 1;
+            prompt.reply.answer("open sesame".into());
+        })
+        .unwrap();
+        assert!(result.success(), "{way}: {}", result.output_log);
+        assert_eq!(asked, usize::from(ours), "{way}");
+    }
+}
+
+#[test]
+fn an_option_is_not_a_question() {
+    let out = Command::new(BINARY)
+        .arg("--version")
+        .env("GITEXTRUST_ASKPASS_SOCKET", "/nowhere")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.starts_with("gitextrust "), "{text}");
 }

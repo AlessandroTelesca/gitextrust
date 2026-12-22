@@ -18,8 +18,8 @@ use gitext_git::askpass;
 use gitext_git::{
     BranchInfo, CancelToken, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner,
     ProgressEvent, PullMode, PullOptions, PushOptions, PushStatus, RejectReason, Remote,
-    RemoteContext, StatusOptions, TagMode, fetch, list_branches, list_remotes, prune_remote, pull,
-    push, status,
+    RemoteContext, StatusOptions, TagMode, Unfinished, fetch, list_branches, list_remotes,
+    prune_remote, pull, push, redact_passwords, status, unfinished,
 };
 use gitext_ui::Icon;
 
@@ -34,6 +34,8 @@ pub(crate) const ALL_REMOTES: &str = "[ All ]";
 /// The branch choice "every branch" of the push dialog (`FormPush.AllRefs`).
 pub(crate) const ALL_REFS: &str = "[ All ]";
 pub(crate) const HEAD: &str = "HEAD";
+/// What the commands report is taken over in portions, so that a flood cannot stall a frame.
+const EVENTS_PER_FRAME: usize = 10_000;
 
 /// What a menu, a button or a hotkey asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -282,6 +284,8 @@ pub(crate) struct PushPlan {
     pub(crate) new_branch_accepted: bool,
     pub(crate) tracking_answered: bool,
     pub(crate) force_answered: bool,
+    /// The push is repeated after a pull: a second rejection is not answered without asking.
+    pub(crate) retried: bool,
 }
 
 /// The branches "Delete remote branch" removes, one push per remote.
@@ -458,7 +462,8 @@ pub(crate) struct Done {
     /// A rebase would rewrite a merge commit of the rejected branch.
     merge_commit: bool,
     conflicts: bool,
-    rebasing: bool,
+    /// What the pull left in the repository.
+    unfinished: Unfinished,
     /// The auto stash could not be applied again and is still in the stash list.
     stash_kept: bool,
     upstream_removed: bool,
@@ -485,9 +490,82 @@ fn merge_commit_exists(runner: &GitRunner, onto: &str, branch: &str) -> bool {
         .is_ok_and(|out| out.success() && !out.stdout.is_empty())
 }
 
+impl Done {
+    /// Whether the pull did all it was asked to: what a repeated push needs.
+    fn is_clean_pull(&self) -> bool {
+        self.success
+            && !self.conflicts
+            && !self.stash_kept
+            && self.unfinished == Unfinished::default()
+    }
+
+    /// The message box about what a pull left behind. `then_push`: a push was to follow.
+    fn pull_report(&self, then_push: bool) -> Option<(&'static str, String)> {
+        let mut title = "Push";
+        let mut parts = Vec::new();
+        if let Some(text) = self.unfinished_text() {
+            title = "Pull not finished";
+            parts.push(text);
+        }
+        if self.stash_kept {
+            title = "Auto stash";
+            parts.push(
+                "The stashed changes could not be applied again. They are still in the stash \
+                 list (git stash list).",
+            );
+        }
+        if then_push && !self.is_clean_pull() && (self.success || !parts.is_empty()) {
+            parts.push("The push was not repeated.");
+        }
+        (!parts.is_empty()).then(|| (title, parts.join("\n\n")))
+    }
+
+    /// The state of the repository and the way out of it, if the pull's own report and the
+    /// question about conflicts do not say it.
+    fn unfinished_text(&self) -> Option<&'static str> {
+        let Unfinished {
+            rebase,
+            merge,
+            autostash,
+        } = self.unfinished;
+        // Changes that were set aside are always worth a word. A rebase or merge alone is not
+        // when the pull succeeded, or stopped in conflicts.
+        if !autostash && (self.success || (self.conflicts && !self.cancelled)) {
+            return None;
+        }
+        Some(match (rebase, merge, autostash) {
+            (true, _, true) => {
+                "A rebase is not finished, and HEAD is detached until it is. Your uncommitted \
+                 changes are saved in its autostash.\n\n\"git rebase --abort\" undoes the rebase \
+                 and puts them back. \"git rebase --continue\" finishes it and puts them back \
+                 afterwards."
+            }
+            (true, _, false) => {
+                "A rebase is not finished. Finish it with \"git rebase --continue\" or undo it \
+                 with \"git rebase --abort\"."
+            }
+            (false, true, true) => {
+                "A merge is not finished. Your uncommitted changes are saved in its autostash \
+                 (MERGE_AUTOSTASH).\n\n\"git merge --abort\" puts them back; so does committing \
+                 the merge once it is resolved."
+            }
+            (false, true, false) => {
+                "A merge is not finished. Commit it, or undo it with \"git merge --abort\"."
+            }
+            // git was stopped before it noted the merge, or after it was done with it.
+            (false, false, true) => {
+                "The pull was stopped before the end. Your uncommitted changes are saved in the \
+                 merge autostash (MERGE_AUTOSTASH).\n\n\"git reset --merge\" moves them to the \
+                 stash list (and drops what the pull had staged); \"git stash pop\" then puts \
+                 them back."
+            }
+            (false, false, false) => return None,
+        })
+    }
+}
+
 struct JobRunner {
     runner: GitRunner,
-    git_dir: PathBuf,
     context: RemoteContext,
     ff_only: bool,
     /// The checked-out branch.
@@ -531,17 +609,18 @@ impl JobRunner {
                     prune: false,
                     tags: plan.tags,
                 };
-                let stashes = plan.autostash.then(|| stash_count(runner));
-                let result = pull(runner, &options, context, emit)?;
+                let stashes = stash_count(runner);
+                let result = pull(runner, &options, context, emit);
+                // Looked at however git ended, also after an Abort: it may have been stopped
+                // half way. And whatever the dialog said: the configuration can turn auto
+                // stash on by itself.
+                done.stash_kept = stash_count(runner) > stashes;
+                done.unfinished = unfinished(runner).unwrap_or_default();
+                done.conflicts =
+                    status(runner, &StatusOptions::default()).is_ok_and(|s| s.has_conflicts());
+                let result = result?;
                 done.success = result.success();
                 done.upstream_removed = !done.success && result.upstream_was_removed();
-                done.stash_kept = stashes.is_some_and(|before| stash_count(runner) > before);
-                done.rebasing = self.git_dir.join("rebase-merge").exists()
-                    || self.git_dir.join("rebase-apply").exists();
-                if !done.success || done.stash_kept {
-                    done.conflicts =
-                        status(runner, &StatusOptions::default()).is_ok_and(|s| s.has_conflicts());
-                }
             }
             Job::Push(plan) => {
                 let result = push(runner, &push_options(plan), context, emit)?;
@@ -608,6 +687,7 @@ enum Question {
     },
     Tracking(PushPlan),
     ForceWithLease(PushPlan),
+    ForceTags(PushPlan),
     Rejected {
         plan: PushPlan,
         merge_commit: bool,
@@ -632,7 +712,6 @@ struct Session {
     id: u64,
     runner: GitRunner,
     work_tree: PathBuf,
-    git_dir: PathBuf,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// The text of the progress box while the repository is read.
     loading: Option<&'static str>,
@@ -646,6 +725,17 @@ struct Session {
     then_delete: Vec<String>,
     /// Password questions of the running command, shown one at a time.
     prompts: VecDeque<CredentialPrompt>,
+}
+
+impl Session {
+    /// Close the process window. Never while its command runs: that would go on unseen.
+    fn close_process(&mut self) {
+        let running = self.process.as_ref().is_some_and(Process::is_running);
+        debug_assert!(!running, "the session loses a running command");
+        if !running {
+            self.process = None;
+        }
+    }
 }
 
 /// What the app has to do after [`RemoteOps::poll`] or [`RemoteOps::show`].
@@ -680,7 +770,8 @@ pub(crate) struct RemoteOps {
 }
 
 fn warning(title: &'static str, text: impl Into<String>) -> Option<(&'static str, String, Icon)> {
-    Some((title, text.into(), Icon::Warning))
+    let text = redact_passwords(&text.into()).into_owned();
+    Some((title, text, Icon::Warning))
 }
 
 impl RemoteOps {
@@ -738,6 +829,14 @@ impl RemoteOps {
         }
     }
 
+    /// Something else lies over the session: its windows appear anew afterwards, one at a
+    /// time, so that each lands over the ones before.
+    pub(crate) fn hidden(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.drawn = (false, false);
+        }
+    }
+
     /// Drop a session that belongs to another repository than the one shown.
     pub(crate) fn retain(&mut self, work_tree: Option<&Path>) {
         if let Some(session) = self
@@ -783,7 +882,6 @@ impl RemoteOps {
             id,
             runner: repo.info.runner(),
             work_tree: repo.work_tree(),
-            git_dir: repo.info.git_dir.clone(),
             wake: Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT)),
             loading: Some("Loading…"),
             data: Arc::default(),
@@ -818,7 +916,11 @@ impl RemoteOps {
     /// Take over what the threads sent.
     pub(crate) fn poll(&mut self) -> Outcome {
         let mut out = Outcome::default();
-        while let Ok((id, event)) = self.rx.try_recv() {
+        let mut budget = EVENTS_PER_FRAME;
+        while budget > 0
+            && let Ok((id, event)) = self.rx.try_recv()
+        {
+            budget -= 1;
             // A dropped prompt is cancelled, so events of an old session need nothing.
             let Some(session) = self.session.as_mut().filter(|s| s.id == id) else {
                 continue;
@@ -863,6 +965,12 @@ impl RemoteOps {
                     }
                 }
             }
+        }
+        if budget == 0
+            && let Some(session) = &self.session
+        {
+            // The rest in the next frame.
+            (session.wake)();
         }
         self.threads.retain(|(_, t)| !t.is_finished());
         self.drop_finished(&mut out);
@@ -1082,11 +1190,11 @@ impl RemoteOps {
                 plan.set_upstream = true;
             }
         }
-        if !plan.force_answered
-            && plan.force == ForceMode::Force
-            && matches!(plan.what, PushWhat::Branch { .. })
-        {
-            session.question = Some(Question::ForceWithLease(plan));
+        if !plan.force_answered && plan.force == ForceMode::Force {
+            session.question = Some(match plan.what {
+                PushWhat::Branch { .. } => Question::ForceWithLease(plan),
+                PushWhat::Tag(_) => Question::ForceTags(plan),
+            });
             return;
         }
         self.start(Job::Push(plan), out);
@@ -1133,7 +1241,6 @@ impl RemoteOps {
         let command = command_line(&job, ff_only);
         let job_runner = JobRunner {
             runner: session.runner.clone(),
-            git_dir: session.git_dir.clone(),
             context: RemoteContext {
                 askpass: self.askpass.clone().or_else(askpass::current_program),
                 cancel: cancel.clone(),
@@ -1143,6 +1250,10 @@ impl RemoteOps {
         };
         let (tx, wake, id) = (self.tx.clone(), Arc::clone(&session.wake), session.id);
         session.prompts.clear();
+        debug_assert!(
+            !session.process.as_ref().is_some_and(Process::is_running),
+            "one command at a time"
+        );
         let show_log = session.process.as_ref().is_none_or(|p| p.show_log);
         let mut process = Process::new(serial, title, &command, job.clone(), cancel.clone());
         process.show_log = show_log;
@@ -1181,21 +1292,17 @@ impl RemoteOps {
         let job = process.job.clone();
         match job {
             Job::Pull { plan, then_push } => {
-                if done.stash_kept {
-                    out.message = warning(
-                        "Auto stash",
-                        "The stashed changes could not be applied again. They are still in the \
-                         stash list (git stash list).",
-                    );
+                if let Some((title, text)) = done.pull_report(then_push.is_some()) {
+                    out.message = warning(title, text);
                 }
                 if done.conflicts {
                     session.question = Some(Question::Conflicts {
-                        rebasing: done.rebasing,
+                        rebasing: done.unfinished.rebase,
                     });
                 } else if done.upstream_removed && !plan.is_url {
                     session.question = Some(Question::PruneStale(plan.source.clone()));
                 }
-                if done.success
+                if done.is_clean_pull()
                     && let Some(push) = then_push
                 {
                     self.start(Job::Push(push), out);
@@ -1206,7 +1313,9 @@ impl RemoteOps {
                 if done.success {
                     session.dialog = None;
                 } else if done.rejected {
-                    match self.prefs.on_rejected {
+                    // One pull and push without asking: where git pushes need not be where it
+                    // pulls from (`pushurl`), and then this would go round for ever.
+                    match self.prefs.on_rejected.filter(|_| !plan.retried) {
                         Some(action) => self.pull_and_push(plan, action, done.merge_commit, out),
                         None => {
                             session.question = Some(Question::Rejected {
@@ -1282,6 +1391,8 @@ impl RemoteOps {
             );
             return;
         }
+        let mut plan = plan;
+        plan.retried = true;
         let PushWhat::Branch { remote_branch, .. } = &plan.what else {
             return;
         };
@@ -1316,6 +1427,7 @@ impl RemoteOps {
         if let Some(text) = session.loading
             && session.dialog.is_none()
         {
+            session.drawn = (false, false);
             dialogs::progress(ctx, text);
             return out;
         }
@@ -1359,7 +1471,7 @@ impl RemoteOps {
         match result {
             ProcessResult::Open => {}
             ProcessResult::Close => {
-                session.process = None;
+                session.close_process();
                 ctx.request_repaint();
             }
             ProcessResult::Abort => {
@@ -1459,6 +1571,12 @@ impl RemoteOps {
                     self.advance_push(plan, out);
                 }
             }
+            Some(Question::ForceTags(mut plan)) => {
+                if yes {
+                    plan.force_answered = true;
+                    self.advance_push(plan, out);
+                }
+            }
             Some(Question::Rejected {
                 mut plan,
                 merge_commit,
@@ -1482,6 +1600,7 @@ impl RemoteOps {
                         if plan.force == ForceMode::None {
                             plan.force = ForceMode::WithLease;
                         }
+                        plan.retried = false;
                         self.start(Job::Push(plan), out);
                     }
                 }
@@ -1493,7 +1612,7 @@ impl RemoteOps {
             }
             Some(Question::Conflicts { .. }) => {
                 if yes {
-                    session.process = None;
+                    session.close_process();
                     session.dialog = None;
                     out.open_commit = true;
                 }
@@ -1519,7 +1638,11 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             ctx,
             &format!(
                 "Prune remote branches from {}",
-                if plan.all { ALL_REMOTES } else { &plan.source }
+                if plan.all {
+                    ALL_REMOTES.into()
+                } else {
+                    redact_passwords(&plan.source)
+                }
             ),
             "Warning! The fetch with prune will remove all the remote-tracking references which \
              no longer exist on remotes. Do you want to proceed?",
@@ -1557,16 +1680,16 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
                     "Because this is not the default configured remote for your local branch",
                 )
             };
-            let button = format!("{verb} from {}/{local}", plan.source);
+            let source = redact_passwords(&plan.source);
+            let button = format!("{verb} from {source}/{local}");
             dialogs::choose(
                 ctx,
                 "Remote branch not specified",
                 &format!(
                     "You didn't specify a remote branch\n\nYou asked to {} from the remote \
-                     '{}',\nbut did not specify a remote branch.\n{why},\nyou must specify a \
+                     '{source}',\nbut did not specify a remote branch.\n{why},\nyou must specify a \
                      remote branch.",
                     verb.to_lowercase(),
-                    plan.source
                 ),
                 Icon::Information,
                 None,
@@ -1611,6 +1734,15 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             None,
             &YES_NO_CANCEL,
         ),
+        Question::ForceTags(_) => dialogs::choose(
+            ctx,
+            "Question",
+            "Force push replaces tags that already exist on the remote. Do you want to force \
+             push?",
+            Icon::Warning,
+            None,
+            &YES_NO,
+        ),
         Question::Rejected { plan, dont_ask, .. } => {
             let default_pull = format!(
                 "Pull with the default pull action ({})",
@@ -1623,7 +1755,10 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             );
             dialogs::choose(
                 ctx,
-                &format!("Push was rejected from \"{}\"", plan.destination),
+                &format!(
+                    "Push was rejected from \"{}\"",
+                    redact_passwords(&plan.destination)
+                ),
                 "Pull latest changes from remote repository\n\nThe push was rejected because the tip \
              of your current branch is behind its remote counterpart. Merge the remote changes \
              before pushing again.",

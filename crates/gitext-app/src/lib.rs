@@ -586,6 +586,7 @@ impl GitExtApp {
         // A message box about a failed command lies over the branch dialog, which comes back
         // when it is closed.
         if self.dialog.is_some() {
+            self.remotes.hidden();
             self.show_dialog(&ctx, &mut actions);
         } else {
             let outcome = self.branches.show(&ctx, self.repo.as_ref());
