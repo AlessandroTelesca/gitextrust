@@ -675,7 +675,7 @@ fn show_inner(
                         .hover_pos()
                         .is_some_and(|p| message_cell.x_range().contains(p.x)) =>
                 {
-                    resp.on_hover_text(summary)
+                    resp.on_hover_text_at_pointer(summary)
                 }
                 _ => resp,
             };

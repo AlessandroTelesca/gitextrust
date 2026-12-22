@@ -4862,12 +4862,18 @@ fn the_artificial_rows_count_and_show_their_changes() {
         &["Working directory: Changed 1", "Commit index: Changed 2"],
     );
     // The tooltip names the files.
-    h.get_by_role_and_label(Role::Label, "Commit index: Changed 2")
-        .hover();
-    wait_for_label(
-        &mut h,
-        Role::Label,
-        "2 changed files\n- gone.txt\n- noeol.txt",
+    let counts = h.get_by_role_and_label(Role::Label, "Commit index: Changed 2");
+    let pointer = counts.rect().center();
+    counts.hover();
+    let tooltip = "2 changed files\n- gone.txt\n- noeol.txt";
+    wait_for_label(&mut h, Role::Label, tooltip);
+    // It opens at the pointer, not at the row's left edge over the graph.
+    h.step();
+    let left = h.get_by_role_and_label(Role::Label, tooltip).rect().left();
+    assert!(
+        left >= pointer.x - 1.0 && left <= pointer.x + 40.0,
+        "tooltip at {left}, pointer at {}",
+        pointer.x
     );
 
     // Unstaged changes: the work tree against the index.
