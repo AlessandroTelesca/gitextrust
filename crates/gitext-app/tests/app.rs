@@ -1584,7 +1584,9 @@ fn file_history_gives_the_list_the_share_git_extensions_does() {
     // The list pane (its 1 px border above the first row), the 6 px splitter and the pages'
     // tabs: `101*,6,314*`. Below the pages are the content margin (6) and egui's window frame (8).
     let window = h.get_by_role(Role::Window).rect();
-    let list_top = in_window(&h, Role::Row, "Add other").unwrap().rect().top() - 1.0;
+    // The filter toolbar is the top of the list.
+    let toolbar = in_window(&h, Role::Button, "Filter type").unwrap();
+    let list_top = toolbar.rect().top() - 1.0;
     let tabs_top = in_window(&h, Role::Tab, "Commit").unwrap().rect().top();
     let height = window.bottom() - 14.0 - list_top;
     let share = (tabs_top - list_top - 6.0) / (height - 6.0);
@@ -4406,6 +4408,27 @@ fn enter_presses_the_default_button_of_a_question_and_escape_cancels_it() {
     clean_up("dflt-choice", dir);
 }
 
+/// Hover the submenu row `menu`, click `item` in it and return what that copied.
+fn copy_from_submenu(h: &mut Harness<'_, GitExtApp>, menu: &str, item: &str) -> String {
+    wait_for_label(h, Role::MenuItem, menu);
+    h.get_by_role_and_label(Role::MenuItem, menu).hover();
+    h.step();
+    h.step();
+    wait_for_label(h, Role::MenuItem, item);
+    h.get_by_role_and_label(Role::MenuItem, item).click();
+    // The clipboard command is in the output of the frame that sees the click.
+    h.step();
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("something copied")
+}
+
 /// Type into whatever has the keyboard.
 fn type_keys(h: &mut Harness<'_, GitExtApp>, text: &str) {
     h.event(egui::Event::Text(text.to_owned()));
@@ -4440,4 +4463,140 @@ fn branch_dialogs_open_with_the_keyboard_in_their_first_box() {
     type_keys(&mut h, "renamed");
     assert_eq!(value_of(&h, "New name"), "renamed");
     clean_up("br-focus", dir);
+}
+
+/// Replace what the filter box of the File history window holds and press Enter.
+fn filter_history(h: &mut Harness<'_, GitExtApp>, text: &str) {
+    click_in_window(h, Role::TextInput, "Filter:");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.key_press(Key::Backspace);
+    h.step();
+    in_window(h, Role::TextInput, "Filter:")
+        .unwrap()
+        .type_text(text);
+    h.step();
+    h.key_press(Key::Enter);
+    h.run();
+}
+
+/// The subjects the File history window lists, of those of the fixture.
+fn history_rows(h: &Harness<'_, GitExtApp>) -> Vec<&'static str> {
+    ["Append delta", "Rename notes", "Change bravo", "Add notes"]
+        .into_iter()
+        .filter(|s| in_window(h, Role::Row, s).is_some())
+        .collect()
+}
+
+#[test]
+fn the_file_history_filter_keeps_the_matching_commits() {
+    let (mut h, dir) = open_history_fixture("history-filter");
+    click(&mut h, Role::Tab, "Diff");
+    row(&h, "Append delta").click();
+    h.step();
+    pick_from_menu(&mut h, Role::ListItem, JOURNAL, "File history");
+    wait_in_window(&mut h, Role::Row, "Add notes");
+
+    // By message, the only field checked at first.
+    filter_history(&mut h, "bravo");
+    assert_eq!(history_rows(&h), ["Change bravo"]);
+    // The selection follows to a row that is left.
+    wait_in_window(&mut h, Role::ListItem, "+BRAVO");
+    filter_history(&mut h, "Ada");
+    assert_eq!(history_rows(&h), [""; 0]);
+    // By id, whatever the fields say.
+    let id = commit_hex(&dir, "Rename notes");
+    filter_history(&mut h, &id[..10]);
+    assert_eq!(history_rows(&h), ["Rename notes"]);
+
+    // By author; like git, every checked field has to match.
+    click_in_window(&mut h, Role::Button, "Filter type");
+    click(&mut h, Role::CheckBox, "Author");
+    filter_history(&mut h, "Ada");
+    assert_eq!(history_rows(&h), [""; 0]);
+    click_in_window(&mut h, Role::Button, "Filter type");
+    click(&mut h, Role::CheckBox, "Commit message");
+    filter_history(&mut h, "Ada");
+    assert_eq!(history_rows(&h).len(), 4);
+    filter_history(&mut h, "");
+    assert_eq!(history_rows(&h).len(), 4);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_history_row_has_a_menu_to_copy_and_to_show_the_commit() {
+    let (mut h, dir) = open_history_fixture("history-menu");
+    click(&mut h, Role::Tab, "Diff");
+    row(&h, "Append delta").click();
+    h.step();
+    pick_from_menu(&mut h, Role::ListItem, JOURNAL, "File history");
+    wait_in_window(&mut h, Role::Row, "Change bravo");
+
+    let open_menu = |h: &mut Harness<'_, GitExtApp>| {
+        in_window(h, Role::Row, "Change bravo")
+            .unwrap()
+            .click_secondary();
+        h.step();
+        h.step();
+    };
+    open_menu(&mut h);
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Open with difftool")
+            .accesskit_node()
+            .is_disabled()
+    );
+    click(&mut h, Role::MenuItem, "Blame");
+    wait_in_window(&mut h, Role::Label, &blame_label(1, false));
+
+    open_menu(&mut h);
+    let hash = copy_from_submenu(&mut h, "Copy to clipboard", "Commit hash");
+    assert_eq!(hash, commit_hex(&dir, "Change bravo"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_grid_menu_copies_the_parts_of_a_commit_and_the_file_menus_copy_paths() {
+    let (mut h, dir) = open_history_fixture("copy-menu");
+    let hex = commit_hex(&dir, "Append delta");
+    for (item, value) in [
+        ("Commit hash", hex.as_str()),
+        ("Short hash", &hex[..8]),
+        ("Message", "Append delta"),
+        ("Author", "Ada Lovelace <ada@example.com>"),
+    ] {
+        right_click(&mut h, (Role::ListItem, "Append delta"));
+        assert_eq!(copy_from_submenu(&mut h, "Copy to clipboard", item), value);
+        h.run();
+    }
+    // Branch names are offered on the commit that has them.
+    right_click(&mut h, (Role::ListItem, "Add other"));
+    assert_eq!(
+        copy_from_submenu(&mut h, "Copy to clipboard", "main"),
+        "main"
+    );
+    h.run();
+
+    row(&h, "Append delta").click();
+    h.step();
+    let full = h.state().repo().unwrap().work_tree().join(JOURNAL);
+    for tab in ["Diff", "File tree"] {
+        click(&mut h, Role::Tab, tab);
+        let (role, label) = if tab == "Diff" {
+            (Role::ListItem, JOURNAL)
+        } else {
+            click(&mut h, Role::TreeItem, "docs");
+            h.key_press(Key::ArrowRight);
+            h.run();
+            (Role::TreeItem, JOURNAL)
+        };
+        right_click(&mut h, (role, label));
+        let copied = copy_from_submenu(&mut h, "Copy path(s)", "Copy full path");
+        assert_eq!(copied, full.display().to_string(), "{tab}");
+        h.run();
+        right_click(&mut h, (role, label));
+        let copied = copy_from_submenu(&mut h, "Copy path(s)", "Copy relative path");
+        assert_eq!(copied, JOURNAL, "{tab}");
+        h.run();
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }

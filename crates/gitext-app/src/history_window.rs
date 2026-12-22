@@ -4,6 +4,9 @@
 //! The history streams in from `git log --follow`; closing the window kills git. It opens with
 //! the commit it was opened from selected, or else that commit's nearest ancestor that touched the
 //! file.
+//!
+//! GE's filter box over the list keeps the commits that match; like `git log` with `--grep`,
+//! `--committer` and `--author`, every checked field has to.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -12,33 +15,39 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
 use egui::{
-    CentralPanel, EventFilter, FontFamily, FontId, Id, Key, Modifiers, Panel, Rect, Role, Sense,
-    Ui, WidgetInfo, pos2, vec2,
+    CentralPanel, EventFilter, FontFamily, FontId, Id, Key, Modifiers, Panel, Popup,
+    PopupCloseBehavior, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2,
 };
 use gitext_git::{
     CancelToken, ChangeStatus, FileHistory, FileRevision, GitRunner, HistoryOptions, ObjectId,
-    RefsSnapshot,
+    RefsSnapshot, Revision,
 };
 use gitext_ui::diff_view::DiffViewState;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
+use regex::Regex;
 
 use crate::blame_view::{BlameCommand, BlameKey, BlameView};
 use crate::browse::{ListScroll, Loaded, Loader, Recent, display, note};
 use crate::commit_info::{self, full_message};
-use crate::diff_tab::{DiffContent, DiffKey, patch_view};
+use crate::copy_menu;
+use crate::diff_tab::{DiffContent, DiffKey, filter_regex, patch_view};
 use crate::fmt;
 use crate::graph_paint::COLUMN_LEFT_MARGIN;
 use crate::grid::{Columns, GridState, id_chars_for_width, paint_message, paint_text};
 use crate::tree_tab::{FileContent, file_view};
-use crate::ui_chrome::{join_tab, tab_strip};
+use crate::ui_chrome::{context_menu, join_tab, menu_item, menu_separator, popup_style, tab_strip};
 use crate::windows::{OpenRequest, PathKind};
 
 /// Share of the window the revision list takes (`FormFileHistory.axaml`:
-/// `RowDefinitions="101*,6,314*"`). GE's filter toolbar, which covers the top of it, is not there.
+/// `RowDefinitions="101*,6,314*"`), GE's filter toolbar at its top included.
 const LIST_SHARE: f32 = 101.0 / (101.0 + 314.0);
 /// The splitter between the list and the pages.
 const GAP: f32 = 6.0;
+/// Width of the filter box.
+const FILTER_WIDTH: f32 = 200.0;
+/// A shorter run of hex digits is taken as a word, not as the start of a commit id.
+const HASH_MIN: usize = 4;
 
 /// What the reading thread sends.
 enum HistoryEvent {
@@ -62,6 +71,55 @@ enum HistoryTab {
     Blame,
 }
 
+/// GE's revision filter: what is typed, and what of it was last applied.
+struct Filter {
+    text: String,
+    message: bool,
+    committer: bool,
+    author: bool,
+    pattern: Option<Regex>,
+    /// The start of a commit id, which passes whatever the fields say.
+    hash: Option<String>,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        // GE starts with "Commit message" alone checked.
+        Self {
+            text: String::new(),
+            message: true,
+            committer: false,
+            author: false,
+            pattern: None,
+            hash: None,
+        }
+    }
+}
+
+impl Filter {
+    fn apply(&mut self) {
+        let text = self.text.trim();
+        self.pattern = filter_regex(text);
+        self.hash = (text.len() >= HASH_MIN && text.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| text.to_ascii_lowercase());
+    }
+
+    fn passes(&self, rev: &Revision) -> bool {
+        let Some(pattern) = &self.pattern else {
+            return true;
+        };
+        if let Some(hash) = &self.hash
+            && rev.id.to_hex().starts_with(hash.as_str())
+        {
+            return true;
+        }
+        let person = |name: &str, email: &str| pattern.is_match(&format!("{name} <{email}>"));
+        (!self.message || pattern.is_match(&full_message(rev)))
+            && (!self.committer || person(&rev.committer, &rev.committer_email))
+            && (!self.author || person(&rev.author, &rev.author_email))
+    }
+}
+
 /// The state of one File history window.
 pub(crate) struct HistoryWindow {
     runner: GitRunner,
@@ -77,7 +135,11 @@ pub(crate) struct HistoryWindow {
     events: Receiver<HistoryEvent>,
     cancel: CancelToken,
     entries: Vec<FileRevision>,
+    /// The entries the filter lets through, in order: the rows of the list.
+    shown: Vec<usize>,
+    filter: Filter,
     state: State,
+    /// An index into [`Self::entries`]; it counts only while the filter shows it.
     selected: Option<usize>,
     /// Commit to select when it arrives, until the user picks one. While it is [`Self::from`],
     /// its nearest ancestor in the history counts too.
@@ -137,6 +199,8 @@ impl HistoryWindow {
             events: mpsc::channel().1,
             cancel: CancelToken::new(),
             entries: Vec::new(),
+            shown: Vec::new(),
+            filter: Filter::default(),
             state: State::Loading,
             selected: None,
             wanted: Some(request.commit),
@@ -163,6 +227,7 @@ impl HistoryWindow {
         let (tx, rx) = mpsc::channel();
         self.events = rx;
         self.entries.clear();
+        self.shown.clear();
         self.selected = None;
         self.state = State::Loading;
 
@@ -231,16 +296,24 @@ impl HistoryWindow {
                     if let Some(refs) = &self.refs {
                         entry.revision.refs = refs.refs_at(&entry.revision.id).to_vec();
                     }
-                    if self.selected.is_none() {
-                        self.selected = Some(self.entries.len());
-                    }
+                    let index = self.entries.len();
+                    let shown = self.filter.passes(&entry.revision);
                     if self.wanted == Some(entry.revision.id) || (nearest && self.wanted.is_some())
                     {
                         self.wanted = None;
-                        self.selected = Some(self.entries.len());
-                        self.scroll.reveal = self.selected;
+                        self.selected = Some(index);
+                        if shown {
+                            self.scroll.reveal = Some(self.shown.len());
+                        }
                     }
                     self.entries.push(*entry);
+                    if shown {
+                        // The first row stands in until the wanted commit arrives.
+                        if self.selected.is_none() {
+                            self.selected = Some(index);
+                        }
+                        self.shown.push(index);
+                    }
                 }
                 HistoryEvent::Finished(result) => {
                     self.state = match result {
@@ -261,8 +334,28 @@ impl HistoryWindow {
         }
     }
 
+    /// The row of the entry `index`, if the filter shows it.
+    fn row_of(&self, index: usize) -> Option<usize> {
+        self.shown.binary_search(&index).ok()
+    }
+
     fn current(&self) -> Option<&FileRevision> {
-        self.entries.get(self.selected?)
+        let index = self.selected.filter(|&i| self.row_of(i).is_some())?;
+        self.entries.get(index)
+    }
+
+    /// Filter by what the box holds now.
+    fn apply_filter(&mut self) {
+        self.filter.apply();
+        self.shown = (0..self.entries.len())
+            .filter(|&i| self.filter.passes(&self.entries[i].revision))
+            .collect();
+        if self.current().is_none()
+            && let Some(&first) = self.shown.first()
+        {
+            self.select(first);
+        }
+        self.scroll.reveal = self.selected.and_then(|i| self.row_of(i));
     }
 
     /// `File History - <path> (<name at the selected commit>) - <repository>`.
@@ -277,9 +370,13 @@ impl HistoryWindow {
         format!("{title} - {}", self.work_tree.display())
     }
 
-    /// Select the commit `id` if it is in the history.
+    /// Select the commit `id` if it is in the list.
     fn select_commit(&mut self, id: ObjectId) -> bool {
-        let found = self.entries.iter().position(|e| e.revision.id == id);
+        let found = self
+            .shown
+            .iter()
+            .copied()
+            .find(|&i| self.entries[i].revision.id == id);
         if let Some(i) = found {
             self.select(i);
         }
@@ -289,7 +386,7 @@ impl HistoryWindow {
     fn select(&mut self, index: usize) {
         self.selected = Some(index);
         self.wanted = None;
-        self.scroll.reveal = Some(index);
+        self.scroll.reveal = self.row_of(index);
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, loader: &mut Loader) {
@@ -305,6 +402,7 @@ impl HistoryWindow {
                 })),
             |ui| {
                 ui.take_available_space();
+                self.filter_bar(ui);
                 self.list(ui);
             },
         );
@@ -331,6 +429,46 @@ impl HistoryWindow {
         }
     }
 
+    /// GE's `ToolStripFilters`: the text to look for and the fields to look in.
+    fn filter_bar(&mut self, ui: &mut Ui) {
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(4.0);
+            let label = ui.label("Filter:").id;
+            let field = ui
+                .add_sized(
+                    vec2(FILTER_WIDTH, metrics::TEXT_BOX_HEIGHT),
+                    widgets::text_box(&mut self.filter.text),
+                )
+                .labelled_by(label);
+            apply |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let types = widgets::toolbar_button(ui, Icon::Filter, "Filter type");
+            Popup::menu(&types)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .style(popup_style)
+                .show(|ui| {
+                    let filter = &mut self.filter;
+                    for (on, text) in [
+                        (&mut filter.message, "Commit message"),
+                        (&mut filter.committer, "Committer"),
+                        (&mut filter.author, "Author"),
+                    ] {
+                        apply |= ui.checkbox(on, text).changed();
+                    }
+                    ui.add_enabled(
+                        false,
+                        egui::Checkbox::new(&mut false, "Diff contains (SLOW)"),
+                    )
+                    .on_disabled_hover_text("Not implemented yet");
+                });
+        });
+        if apply {
+            self.apply_filter();
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn pages(&mut self, ui: &mut Ui, loader: &mut Loader) {
         let tabs = self.visible_tabs();
         // The chosen page stays chosen while a commit does not offer it.
@@ -351,7 +489,8 @@ impl HistoryWindow {
     }
 
     fn page(&mut self, ui: &mut Ui, loader: &mut Loader, tab: HistoryTab) {
-        let Some(entry) = self.selected.and_then(|i| self.entries.get(i)) else {
+        let shown = self.selected.filter(|&i| self.row_of(i).is_some());
+        let Some(entry) = shown.and_then(|i| self.entries.get(i)) else {
             return;
         };
         let id = entry.revision.id;
@@ -412,15 +551,13 @@ impl HistoryWindow {
             }
             BlameCommand::Previous { commit, key, line } => {
                 // The parent may not have touched the file: then the next older entry is it.
-                let older = || {
-                    let at = self.entries.iter().position(|e| e.revision.id == commit)?;
-                    (at + 1 < self.entries.len()).then_some(at + 1)
+                let row = |id: ObjectId| {
+                    self.shown
+                        .iter()
+                        .position(|&i| self.entries[i].revision.id == id)
                 };
-                let target = self
-                    .entries
-                    .iter()
-                    .position(|e| e.revision.id == key.commit)
-                    .or_else(older);
+                let older = || self.shown.get(row(commit)? + 1).copied();
+                let target = row(key.commit).map(|r| self.shown[r]).or_else(older);
                 if let Some(i) = target {
                     self.select(i);
                     self.blame.go_to(line);
@@ -438,7 +575,7 @@ impl HistoryWindow {
     /// its graph.
     fn list(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        if self.entries.is_empty() {
+        if self.shown.is_empty() {
             let text = match &self.state {
                 State::Loading => "Loading history…",
                 State::Finished => "No commits",
@@ -467,8 +604,8 @@ impl HistoryWindow {
                     },
                 );
             });
-            let at = self.selected.unwrap_or(0);
-            let last = self.entries.len() - 1;
+            let at = self.selected.and_then(|i| self.row_of(i)).unwrap_or(0);
+            let last = self.shown.len() - 1;
             let page = self.scroll.page(row_height);
             let target = ui.input_mut(|i| {
                 [
@@ -484,33 +621,41 @@ impl HistoryWindow {
                 .map(|(_, row)| row)
             });
             if let Some(row) = target {
-                self.select(row);
+                self.select(self.shown[row]);
                 ui.ctx().request_repaint();
             }
         }
 
         let now = fmt::now_unix();
         let selected = self.selected;
-        let entries = &self.entries;
+        let (entries, shown) = (&self.entries, &self.shown);
+        let tabs = self.visible_tabs();
         let mut clicked = None;
+        let mut page = None;
         self.scroll.show(
             ui,
             "history_scroll",
             row_height,
-            entries.len(),
+            shown.len(),
             |ui, range| {
-                for i in range {
-                    if revision_row(
+                for row in range {
+                    let i = shown[row];
+                    let response = revision_row(
                         ui,
                         list_id,
-                        i,
+                        row,
                         &entries[i],
                         selected == Some(i),
                         focused,
                         now,
-                    ) {
+                    );
+                    // A right click selects too, so the menu acts on what is highlighted.
+                    if response.clicked() || response.secondary_clicked() {
                         clicked = Some(i);
                     }
+                    context_menu(&response, |ui| {
+                        row_menu(ui, &entries[i].revision, &tabs, &mut page);
+                    });
                 }
             },
         );
@@ -518,6 +663,10 @@ impl HistoryWindow {
             ui.memory_mut(|m| m.request_focus(list_id));
             self.selected = Some(i);
             self.wanted = None;
+            ui.ctx().request_repaint();
+        }
+        if let Some(page) = page {
+            self.tab = page;
             ui.ctx().request_repaint();
         }
     }
@@ -529,7 +678,32 @@ impl Drop for HistoryWindow {
     }
 }
 
-/// One revision; `true` if it was clicked.
+/// The context menu of a row (`FileHistoryContextMenu`). The pages of this window show the
+/// commit; `tabs` are those the selected one offers.
+fn row_menu(
+    ui: &mut Ui,
+    rev: &Revision,
+    tabs: &[(HistoryTab, Icon, &'static str)],
+    page: &mut Option<HistoryTab>,
+) {
+    copy_menu::revision_submenu(ui, rev, &full_message(rev));
+    menu_separator(ui);
+    for (tab, icon, text) in [
+        (HistoryTab::Diff, Icon::Diff, "Diff"),
+        (HistoryTab::View, Icon::ViewFile, "View"),
+        (HistoryTab::Blame, Icon::Blame, "Blame"),
+    ] {
+        let offered = tabs.iter().any(|t| t.0 == tab);
+        if menu_item(ui, Some(icon), text, None, offered).clicked() {
+            *page = Some(tab);
+            ui.close();
+        }
+    }
+    menu_separator(ui);
+    menu_item(ui, None, "Open with difftool", Some("F3"), false);
+}
+
+/// One revision.
 fn revision_row(
     ui: &mut Ui,
     list: Id,
@@ -538,7 +712,7 @@ fn revision_row(
     selected: bool,
     focused: bool,
     now: i64,
-) -> bool {
+) -> egui::Response {
     let p = palette();
     let height = metrics::grid_row_height(metrics::text_line_height(metrics::UI_FONT_SIZE));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -608,7 +782,5 @@ fn revision_row(
         mono,
         color,
     );
-    let clicked = response.clicked();
-    response.on_hover_text(format!("{}\n{}", rev.subject, hex));
-    clicked
+    response.on_hover_text(format!("{}\n{}", rev.subject, hex))
 }
