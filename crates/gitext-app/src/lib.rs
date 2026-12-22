@@ -662,8 +662,8 @@ impl GitExtApp {
         if let Some(r) = &mut self.repo
             && let Some(mut request) = r.browse.open.take()
         {
-            // The history of a file of the work tree or the index is that of the checked-out
-            // commit.
+            // The history and the blame of a file of the work tree or the index are those of the
+            // checked-out commit (GE's `RevisionDiffControl` blames `CurrentCheckout`).
             let head = r.refs.as_ref().and_then(|refs| refs.head.id);
             if is_artificial(request.commit) {
                 request.commit = head.unwrap_or(request.commit);

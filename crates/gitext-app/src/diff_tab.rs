@@ -258,9 +258,10 @@ fn open_request(kind: WindowKind, commit: ObjectId, file: &ChangedFile) -> Optio
     })
 }
 
-/// Blaming the work tree or the index is not ported yet.
+/// For the work tree and the index it is the checked-out commit that is blamed, as in GE, so the
+/// file has to be there.
 fn can_blame(commit: ObjectId, file: &ChangedFile) -> bool {
-    !is_artificial(commit) && !file.is_submodule && file.status != ChangeStatus::Deleted
+    has_history(commit, file) && !file.is_submodule && file.status != ChangeStatus::Deleted
 }
 
 /// A new file of the work tree or the index has no history yet.

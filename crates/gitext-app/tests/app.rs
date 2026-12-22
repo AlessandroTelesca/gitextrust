@@ -4985,6 +4985,75 @@ fn the_counts_follow_the_commit_dialog_f5_and_the_window_focus() {
 }
 
 #[test]
+fn a_file_of_an_artificial_row_blames_the_checked_out_commit() {
+    let dir = make_dirty_repo("artificial-blame");
+    std::fs::write(dir.join("fresh.txt"), "fresh\n").unwrap();
+    run(&dir, &["add", "fresh.txt"]);
+    let mut h = open_app(&dir);
+    wait_counts(
+        &mut h,
+        4,
+        &[
+            "Working directory: Changed 1",
+            "Commit index: Changed 2",
+            "Commit index: New 1",
+        ],
+    );
+    let blame = |h: &mut Harness<'_, GitExtApp>, file: &str, committed: &str, pending: &str| {
+        pick_from_menu(h, Role::ListItem, file, "Blame");
+        assert_eq!(h.state().window_titles(), [format!("Blame ({file})")]);
+        wait_in_window(h, Role::ListItem, committed);
+        // What is not committed yet is not part of the blame, as in GE.
+        assert!(in_window(h, Role::ListItem, pending).is_none());
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(h.state().window_titles().is_empty());
+    };
+
+    row(&h, WORK_TREE_ROW).click();
+    h.run();
+    click(&mut h, Role::Tab, "Diff");
+    wait_for_label(&mut h, Role::ListItem, "+TWO");
+    blame(&mut h, "a.txt", "two", "TWO");
+
+    row(&h, INDEX_ROW).click();
+    wait_for_label(&mut h, Role::ListItem, "+fresh");
+    blame(&mut h, "gone.txt", "bye", "staged");
+    // A staged new file is in no commit.
+    h.get_by_role_and_label(Role::ListItem, "fresh.txt")
+        .click_secondary();
+    h.step();
+    h.step();
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Blame")
+            .accesskit_node()
+            .is_disabled()
+    );
+    h.key_press(Key::Escape);
+    h.run();
+
+    // The file tree of both rows too.
+    row(&h, WORK_TREE_ROW).click();
+    h.run();
+    click(&mut h, Role::Tab, "File tree");
+    wait_for_label(&mut h, Role::TreeItem, "a.txt");
+    pick_from_menu(&mut h, Role::TreeItem, "a.txt", "Blame");
+    assert_eq!(h.state().window_titles(), ["Blame (a.txt)"]);
+    wait_in_window(&mut h, Role::ListItem, "two");
+    h.key_press(Key::Escape);
+    h.run();
+    row(&h, INDEX_ROW).click();
+    h.run();
+    click(&mut h, Role::TreeItem, "gone.txt");
+    h.key_press(Key::B);
+    h.step();
+    h.step();
+    assert_eq!(h.state().window_titles(), ["Blame (gone.txt)"]);
+    wait_in_window(&mut h, Role::ListItem, "bye");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn the_menu_of_an_artificial_row_commits_and_resets() {
     let dir = make_dirty_repo("artificial-menu");
     std::fs::write(dir.join("untracked.txt"), "u\n").unwrap();

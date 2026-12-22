@@ -261,8 +261,7 @@ fn open_request(kind: WindowKind, commit: ObjectId, row: &Row) -> Option<OpenReq
         EntryKind::Commit => PathKind::Submodule,
         EntryKind::Blob | EntryKind::Symlink => PathKind::File,
     };
-    // Blaming the work tree or the index is not ported yet.
-    if kind == WindowKind::Blame && (path_kind != PathKind::File || is_artificial(commit)) {
+    if kind == WindowKind::Blame && path_kind != PathKind::File {
         return None;
     }
     Some(OpenRequest {
@@ -347,8 +346,7 @@ fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId, work_tree: &Path) -> O
                     if history.clicked() {
                         open = open_request(WindowKind::History, commit, row);
                     }
-                    let can_blame = !is_artificial(commit)
-                        && matches!(row.kind, EntryKind::Blob | EntryKind::Symlink);
+                    let can_blame = matches!(row.kind, EntryKind::Blob | EntryKind::Symlink);
                     let blame = menu_item(ui, Some(Icon::Blame), "Blame", Some("B"), can_blame);
                     if blame.clicked() {
                         open = open_request(WindowKind::Blame, commit, row);
