@@ -217,7 +217,8 @@ fn run_checkout(runner: &GitRunner, request: CheckoutRequest) -> Result<Event, G
     {
         return Ok(Event::ConfirmReset(request, warning));
     }
-    let done = checkout(runner, &request.target, request.changes)?;
+    // GE's default: an auto-stash leaves untracked files alone.
+    let done = checkout(runner, &request.target, request.changes, false)?;
     // A merging checkout succeeds with conflicts too.
     let conflicts = request.changes == LocalChanges::Merge
         && status(runner, &StatusOptions::default())?.has_conflicts();
@@ -227,9 +228,9 @@ fn run_checkout(runner: &GitRunner, request: CheckoutRequest) -> Result<Event, G
     })
 }
 
-/// git's refusal to switch to an empty branch over uncommitted changes. `create_branch` empties
-/// the work tree with `git rm --force`, which would drop them without asking; GE uses
-/// `git switch --orphan`, which refuses.
+/// git's refusal to switch to an empty branch over uncommitted changes, asked before
+/// `create_branch` runs `git switch --orphan`. Stricter than git, which lets newly added and
+/// deleted files through.
 fn changes_an_orphan_would_drop(runner: &GitRunner) -> Result<Option<String>, GitError> {
     let options = StatusOptions {
         untracked: false,

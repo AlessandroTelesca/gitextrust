@@ -88,6 +88,19 @@ fn branch_and_rename_arguments() {
     );
 }
 
+/// `CommandsTests.CreateOrphanCmd`, and the command that also clears the files.
+#[test]
+fn orphan_arguments() {
+    assert_eq!(
+        line(&orphan_args("new", Some("abc"), Orphan::KeepFiles)),
+        "checkout --orphan new abc --"
+    );
+    assert_eq!(
+        line(&orphan_args("new", Some("abc"), Orphan::ClearFiles)),
+        "switch --orphan new"
+    );
+}
+
 /// `GitRefNameTests.GetRemoteName` (with configured remotes) and `GetRemoteBranch`.
 #[test]
 fn remote_and_branch_of_a_remote_branch_name() {

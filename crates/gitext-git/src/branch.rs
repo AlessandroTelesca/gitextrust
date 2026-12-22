@@ -75,7 +75,8 @@ pub enum LocalChanges {
     /// `checkout --merge`: a three-way merge into the new branch. It **succeeds with
     /// conflicts** too: read the status afterwards.
     Merge,
-    /// Stash them first, untracked files included. They stay stashed, see [`stash_pop`].
+    /// Stash them first (untracked files only if [`checkout`] is told to). They stay stashed,
+    /// see [`stash_pop`].
     Stash,
     /// `checkout --force`. **Destructive and not undoable: all uncommitted changes of tracked
     /// files are lost, staged or not, and untracked files in the way are overwritten.** Only
@@ -93,17 +94,18 @@ pub struct CheckoutResult {
     pub stashed: bool,
 }
 
-/// Whether [`create_branch`] makes a branch without history (`checkout --orphan`).
+/// Whether [`create_branch`] makes a branch without history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Orphan {
     /// An ordinary branch.
     #[default]
     No,
-    /// Orphan; index and work tree stay, everything staged for the first commit.
+    /// `checkout --orphan`: index and work tree stay, everything staged for the first commit.
     KeepFiles,
-    /// Orphan, then `git rm --force -r .` (GE's "Clear working directory and index", on by
-    /// default in its dialog). **Destructive: deletes every tracked file, with its uncommitted
-    /// changes.** Untracked files stay.
+    /// `switch --orphan` (GE's "Clear working directory and index", on by default in its
+    /// dialog): the tracked files are removed. git refuses, changing nothing, if a tracked file
+    /// has uncommitted changes, staged or not. Untracked files stay, and files that were only
+    /// added to the index stay in it. Needs git 2.23.
     ClearFiles,
 }
 
@@ -408,7 +410,8 @@ fn branch_args<'a>(name: &'a str, start: Option<&'a str>, checkout: bool) -> Vec
 /// GE git gets the commit id, so no upstream is set up even if `start` is a remote branch.
 ///
 /// An [`Orphan`] branch is always checked out, whatever `checkout` says; GE's dialog always
-/// starts it from HEAD (empty `start`).
+/// starts it from HEAD (empty `start`). [`Orphan::ClearFiles`] ignores `start`, as the branch
+/// has neither history nor files of it (`switch --orphan` takes none).
 pub fn create_branch(
     runner: &GitRunner,
     name: &str,
@@ -431,14 +434,20 @@ pub fn create_branch(
         }
         return Ok(());
     }
-    let mut args = vec!["checkout", "--orphan", &name];
-    args.extend(start.as_deref());
-    args.push("--");
+    let args = orphan_args(&name, start.as_deref(), orphan);
     run_hooked(runner, &args)?;
-    if orphan == Orphan::ClearFiles {
-        writer(runner).run_ok(["rm", "--force", "-r", "--quiet", "--ignore-unmatch", "."])?;
-    }
     Ok(())
+}
+
+/// `Commands.CreateOrphan`, or the `switch --orphan` `FormCreateBranch` uses to clear the files.
+fn orphan_args<'a>(name: &'a str, start: Option<&'a str>, orphan: Orphan) -> Vec<&'a str> {
+    if orphan == Orphan::ClearFiles {
+        return vec!["switch", "--orphan", name];
+    }
+    let mut args = vec!["checkout", "--orphan", name];
+    args.extend(start);
+    args.push("--");
+    args
 }
 
 /// What `checkout` does about the local branch of a remote one (`CheckoutNewBranchMode`).
@@ -480,11 +489,14 @@ fn stash_head(runner: &GitRunner) -> Result<Vec<u8>> {
         .stdout)
 }
 
-/// Stashes the changes, untracked files included; `true` if there was something to stash.
-fn stash_push(runner: &GitRunner) -> Result<bool> {
+/// `git stash push`; `true` if there was something to stash.
+fn stash_push(runner: &GitRunner, include_untracked: bool) -> Result<bool> {
     let before = stash_head(runner)?;
-    let args = ["stash", "push", "-u"];
-    let out = writer(runner).run(args)?;
+    let mut args = vec!["stash", "push"];
+    if include_untracked {
+        args.push("-u");
+    }
+    let out = writer(runner).run(&args)?;
     if !out.success() {
         return Err(failed(&args, &out));
     }
@@ -496,10 +508,14 @@ fn stash_push(runner: &GitRunner) -> Result<bool> {
 /// The target is looked up before anything is touched. A local branch is never created by
 /// guessing from a remote one. If git refuses, the error holds its message; with
 /// [`LocalChanges::Stash`] the changes then stay stashed (as in GE) and the message says so.
+///
+/// `include_untracked` (GE's `IncludeUntrackedFilesInAutoStash`, off by default) puts untracked
+/// files into that stash too; it has no effect with another `local_changes`.
 pub fn checkout(
     runner: &GitRunner,
     target: &CheckoutTarget,
     local_changes: LocalChanges,
+    include_untracked: bool,
 ) -> Result<CheckoutResult> {
     let spec;
     let new_local;
@@ -553,7 +569,7 @@ pub fn checkout(
     }
     args.push("--");
 
-    let stashed = local_changes == LocalChanges::Stash && stash_push(runner)?;
+    let stashed = local_changes == LocalChanges::Stash && stash_push(runner, include_untracked)?;
     match run_hooked(runner, &args) {
         Ok(output) => Ok(CheckoutResult { output, stashed }),
         Err(GitError::Failed { args, code, stderr }) if stashed => Err(GitError::Failed {

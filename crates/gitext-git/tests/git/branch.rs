@@ -77,7 +77,7 @@ fn tracking(remote_branch: &str, new_local: Option<&str>) -> CheckoutTarget {
 }
 
 fn switch(r: &Repo, target: &CheckoutTarget, changes: LocalChanges) -> CheckoutResult {
-    checkout(&runner(r), target, changes).unwrap()
+    checkout(&runner(r), target, changes, false).unwrap()
 }
 
 fn git_message<T: std::fmt::Debug>(result: gitext_git::Result<T>) -> String {
@@ -261,12 +261,53 @@ fn creates_orphan_branches() {
     r.commit("root");
     assert_eq!(r.git(&["rev-list", "--count", "HEAD"]), "1");
 
-    write(&r, "f", "changed\n");
-    create_branch(&runner(&r), "cleared", "", true, Orphan::ClearFiles).unwrap();
+    // A clean tree is emptied; untracked files stay.
+    create_branch(&runner(&r), "cleared", "", false, Orphan::ClearFiles).unwrap();
     assert_eq!(current_unborn(&r), "refs/heads/cleared");
     assert!(!r.path().join("f").exists());
     assert_eq!(r.git(&["ls-files"]), "");
     assert_eq!(read(&r, "untracked"), "u\n");
+}
+
+#[test]
+fn clearing_an_orphan_refuses_to_drop_changes() {
+    for staged in [false, true] {
+        let mut r = Repo::new();
+        add_commit(&mut r, "f", "1\n");
+        let head = r.git(&["rev-parse", "HEAD"]);
+        write(&r, "f", "mine\n");
+        if staged {
+            r.git(&["add", "f"]);
+        }
+        let status = r.git(&["status", "--porcelain"]);
+
+        for start in ["", "HEAD"] {
+            let result = create_branch(&runner(&r), "cleared", start, true, Orphan::ClearFiles);
+            let message = git_message(result);
+            assert!(message.contains("would be overwritten"), "{message}");
+        }
+        assert_eq!(read(&r, "f"), "mine\n");
+        assert_eq!(r.git(&["status", "--porcelain"]), status);
+        assert_eq!(current(&r), "main");
+        assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(names(&r), ["main"]);
+    }
+}
+
+#[test]
+fn clearing_an_orphan_keeps_newly_added_files() {
+    let mut r = Repo::new();
+    add_commit(&mut r, "f", "1\n");
+    write(&r, "added", "a\n");
+    r.git(&["add", "added"]);
+    write(&r, "added", "a\nmore\n");
+
+    create_branch(&runner(&r), "cleared", "", true, Orphan::ClearFiles).unwrap();
+    assert_eq!(current_unborn(&r), "refs/heads/cleared");
+    assert!(!r.path().join("f").exists());
+    assert_eq!(r.git(&["ls-files"]), "added");
+    assert_eq!(r.git(&["show", ":added"]), "a");
+    assert_eq!(read(&r, "added"), "a\nmore\n");
 }
 
 fn current_unborn(r: &Repo) -> String {
@@ -286,7 +327,12 @@ fn checks_out_local_branches_only_by_that_name() {
 
     // No guessing from the remote, no detaching at a tag, no restoring a file.
     for name in ["only-remote", "only-tag", "f", "-f"] {
-        let reason = rejected(checkout(&runner(&r), &local(name), LocalChanges::Keep));
+        let reason = rejected(checkout(
+            &runner(&r),
+            &local(name),
+            LocalChanges::Keep,
+            false,
+        ));
         assert!(reason.contains("no local branch"), "{reason}");
     }
     assert_eq!(current(&r), "other");
@@ -354,6 +400,7 @@ fn checks_out_a_remote_branch_as_a_tracking_branch() {
         &runner(&r),
         &tracking("origin/topic", Some("main")),
         LocalChanges::Keep,
+        false,
     ));
     assert!(message.contains("already exists"), "{message}");
     assert_eq!(r.head(), first);
@@ -377,12 +424,14 @@ fn checks_out_a_remote_branch_as_a_tracking_branch() {
         &runner(&r),
         &tracking("origin/nothing", Some("n")),
         LocalChanges::Keep,
+        false,
     ));
     assert!(reason.contains("no remote branch"), "{reason}");
     let reason = rejected(checkout(
         &runner(&r),
         &tracking("origin/topic", Some("a..b")),
         LocalChanges::Keep,
+        false,
     ));
     assert!(reason.contains("is not valid branch name"), "{reason}");
 }
@@ -406,6 +455,7 @@ fn checks_out_a_revision_detached() {
         &runner(&r),
         &detached("--orphan"),
         LocalChanges::Keep,
+        false,
     ));
     assert!(reason.contains("does not name a commit"), "{reason}");
     r.git(&["checkout", "-q", "main"]);
@@ -416,7 +466,12 @@ fn checks_out_a_revision_detached() {
 fn keeping_changes_fails_when_they_would_be_overwritten() {
     let r = diverging();
     write(&r, "f", "mine\n1\n2\n3\n4\n5\nz\n");
-    let message = git_message(checkout(&runner(&r), &local("other"), LocalChanges::Keep));
+    let message = git_message(checkout(
+        &runner(&r),
+        &local("other"),
+        LocalChanges::Keep,
+        false,
+    ));
     assert!(message.contains("would be overwritten"), "{message}");
     assert_eq!(current(&r), "main");
     assert_eq!(read(&r, "f"), "mine\n1\n2\n3\n4\n5\nz\n");
@@ -442,11 +497,38 @@ fn merging_carries_the_changes_along() {
 }
 
 #[test]
-fn stashing_leaves_a_clean_tree_and_the_stash() {
+fn stashing_leaves_untracked_files_alone() {
     let r = diverging();
     write(&r, "f", "a\n1\n2\n3\n4\n5\nmine\n");
     write(&r, "new", "n\n");
     let result = switch(&r, &local("other"), LocalChanges::Stash);
+    assert!(result.stashed);
+    assert_eq!(current(&r), "other");
+    assert_eq!(r.git(&["status", "--porcelain"]), "?? new");
+    assert_eq!(read(&r, "new"), "n\n");
+
+    stash_pop(&runner(&r)).unwrap();
+    assert_eq!(read(&r, "f"), "other\n1\n2\n3\n4\n5\nmine\n");
+    assert_eq!(read(&r, "new"), "n\n");
+}
+
+#[test]
+fn stashing_only_untracked_files_makes_no_stash_by_default() {
+    let r = diverging();
+    write(&r, "new", "n\n");
+    let result = switch(&r, &local("other"), LocalChanges::Stash);
+    assert!(!result.stashed);
+    assert_eq!(current(&r), "other");
+    assert_eq!(read(&r, "new"), "n\n");
+    assert_eq!(r.git(&["stash", "list"]), "");
+}
+
+#[test]
+fn stashing_can_include_untracked_files() {
+    let r = diverging();
+    write(&r, "f", "a\n1\n2\n3\n4\n5\nmine\n");
+    write(&r, "new", "n\n");
+    let result = checkout(&runner(&r), &local("other"), LocalChanges::Stash, true).unwrap();
     assert!(result.stashed);
     assert_eq!(current(&r), "other");
     assert_eq!(r.git(&["status", "--porcelain"]), "");
@@ -485,7 +567,7 @@ fn a_failing_checkout_does_not_lose_stashed_changes() {
         tracking("origin/nope", None),
         CheckoutTarget::Detached("nope".to_owned()),
     ] {
-        rejected(checkout(&runner(&r), &target, LocalChanges::Stash));
+        rejected(checkout(&runner(&r), &target, LocalChanges::Stash, false));
     }
     assert_eq!(r.git(&["stash", "list"]), "");
     assert_eq!(read(&r, "f"), "mine\n");
@@ -494,7 +576,12 @@ fn a_failing_checkout_does_not_lose_stashed_changes() {
     let dir = tempfile::tempdir().unwrap();
     let linked = dir.path().join("linked");
     r.git(&["worktree", "add", "-q", linked.to_str().unwrap(), "other"]);
-    let message = git_message(checkout(&runner(&r), &local("other"), LocalChanges::Stash));
+    let message = git_message(checkout(
+        &runner(&r),
+        &local("other"),
+        LocalChanges::Stash,
+        false,
+    ));
     assert!(message.contains("already"), "{message}");
     assert!(message.contains("git stash pop"), "{message}");
     assert_eq!(r.git(&["stash", "list"]).lines().count(), 1);
@@ -506,7 +593,12 @@ fn stashing_during_a_conflict_fails_and_stays_put() {
     write(&r, "f", "mine\n1\n2\n3\n4\n5\nz\n");
     switch(&r, &local("other"), LocalChanges::Merge);
     let conflicted = read(&r, "f");
-    let message = git_message(checkout(&runner(&r), &local("main"), LocalChanges::Stash));
+    let message = git_message(checkout(
+        &runner(&r),
+        &local("main"),
+        LocalChanges::Stash,
+        false,
+    ));
     assert!(message.contains("needs merge"), "{message}");
     assert_eq!(current(&r), "other");
     assert_eq!(read(&r, "f"), conflicted);
