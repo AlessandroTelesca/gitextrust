@@ -15,7 +15,8 @@
 - The container has no `readelf`/`objdump`/`strings`; use `scripts/elf_needed.py`.
 - No system headers or pkg-config: do not enable egui/eframe features that pull gtk,
   fontconfig-sys or pkg-config. The workspace uses eframe with
-  `default-features = false, features = ["glow", "wayland", "x11", "default_fonts"]`.
+  `default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard"]`.
+  `clipboard` is required: without it copied text never leaves the app, and no UI test notices.
 
 ## Scripts
 
@@ -24,7 +25,7 @@ Always use these, never call `cargo` directly.
 | Script | What it does |
 | --- | --- |
 | `scripts/cargo.sh <args>` | Sets up the zig environment and runs cargo in a memory-capped scope. |
-| `scripts/check.sh` | `fmt --check`, `clippy -D warnings`, `test`, for the whole workspace. Run before every commit. |
+| `scripts/check.sh` | `fmt --check`, `clippy -D warnings`, a check that the clipboard backends are linked, `test`, for the whole workspace. Run before every commit. |
 | `scripts/release.sh` | Portable release build (`cargo zigbuild`, glibc 2.28), then checks the binary with `elf_needed.py`. |
 | `scripts/elf_needed.py BIN` | Lists `DT_NEEDED` and the highest `GLIBC_` version; fails if a non-glibc library is needed or the version exceeds 2.28. Run with `python3 -I`. |
 | `scripts/third-party-licenses.py` | Regenerates `THIRD-PARTY-LICENSES.md` and the crate list in `NOTICE.md`. Run with `python3 -I` after every dependency change (`Cargo.toml` or `Cargo.lock`) and commit the result. |

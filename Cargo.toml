@@ -25,7 +25,8 @@ gitext-ui = { path = "crates/gitext-ui" }
 # must work with zig as the only C toolchain and no system headers.
 # `monochrome_emoji_fonts`: without it egui bundles no emoji font at all.
 egui = { version = "0.38", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
-eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+# `clipboard`: without it egui-winit keeps copied text in an in-process string.
+eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard"] }
 # Headless UI tests via AccessKit. No wgpu / snapshot features: there is no GPU here.
 egui_kittest = { version = "0.38", default-features = false }
 
