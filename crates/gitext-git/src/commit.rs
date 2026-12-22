@@ -88,7 +88,7 @@ pub fn format_commit_message(
 }
 
 /// Both streams, stdout first.
-fn printed(out: &Output) -> String {
+pub(crate) fn printed(out: &Output) -> String {
     let mut text = out.stdout_lossy();
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');

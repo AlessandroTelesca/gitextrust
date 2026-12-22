@@ -25,6 +25,7 @@
 //! | Stage, unstage, discard files | [`stage_paths`], [`unstage_paths`], [`reset_paths_worktree`] | `GitModule.StageFiles/UnstageFiles/ResetChanges` |
 //! | Stage single lines and hunks | [`stage_lines`], [`stage_hunk`], [`partial`] | `Patches/PatchManager.cs` |
 //! | Discard single lines | [`reset_lines_worktree`] | `PatchManager.GetResetWorkTreeLinesAsPatch` |
+//! | Branches: list, create, checkout, delete, rename | [`list_branches`], [`create_branch`], [`checkout`], [`delete_branches`], [`rename_branch`] | `FormCheckoutBranch`, `FormCreateBranch`, `FormDeleteBranch`, `FormRenameBranch` |
 //! | Commit and amend | [`commit`](fn@commit), [`last_commit_message`], [`commit_template`] | `Commands.Commit`, `CommitMessageManager`, `CommitTemplateManager` |
 //! | Browse a commit's files | [`list_tree`], [`read_file`], [`is_binary`] | `Git/GitTreeParser.cs` |
 //!
@@ -73,6 +74,7 @@
 //! `ExternalOperationException` logging (`CommandLog`).
 
 mod blame;
+mod branch;
 mod cache;
 mod commit;
 mod diff;
@@ -93,6 +95,11 @@ mod worktree;
 
 pub use blame::{
     Blame, BlameCommit, BlameLine, BlameOptions, BlameOrigin, blame, blame_with, parse_blame,
+};
+pub use branch::{
+    BranchInfo, CheckoutResult, CheckoutTarget, DeleteReport, LocalChanges, Orphan,
+    RemoteCheckoutNames, checkout, create_branch, delete_branches, is_merged, list_branches,
+    normalise_branch_name, remote_checkout_names, rename_branch, stash_pop, validate_branch_name,
 };
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
 pub use commit::{
