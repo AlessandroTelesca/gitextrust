@@ -177,7 +177,7 @@ fn browse_window_lists_fixture_commits_and_refs() {
         h.state().title(),
         "gitextrust-app-acceptance-".to_owned()
             + &std::process::id().to_string()
-            + " (main) - gitextrust"
+            + " (main) - GitExtRust"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -288,7 +288,7 @@ fn start_page_is_shown_without_a_repository() {
     h.get_by_label("Recent repositories");
     h.get_by_label("No recent repositories");
     assert!(h.state().repo().is_none());
-    assert_eq!(h.state().title(), "gitextrust");
+    assert_eq!(h.state().title(), "GitExtRust");
     let _ = std::fs::remove_dir_all(cfg);
 }
 
@@ -4712,4 +4712,18 @@ fn the_process_window_stays_open_after_success_unless_unticked() {
     let saved = std::fs::read_to_string(conf.join("remote.txt")).unwrap();
     assert!(saved.contains("close_process_dialog=yes"), "{saved}");
     clean_up("rm-keep", dir);
+}
+
+#[test]
+fn the_title_of_a_detached_head_is_the_one_git_extensions_shows() {
+    let dir = make_fixture("title-detached");
+    run(&dir, &["checkout", "-q", "--detach"]);
+    let mut h = open_app(&dir);
+    h.run();
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        h.state().title(),
+        format!("{name} (no branch) - GitExtRust")
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }

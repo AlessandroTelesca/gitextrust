@@ -537,11 +537,11 @@ fn folder_row(ui: &mut Ui, name: &str, icon: Icon, bold: bool) -> egui::Response
 
 /// The About dialog. Returns `true` when closed.
 pub fn about(ctx: &Context) -> bool {
-    let (ok, close) = dialog(ctx, "about_dialog", "About gitextrust", 420.0, |ui| {
+    let (ok, close) = dialog(ctx, "about_dialog", "About GitExtRust", 420.0, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
             ui.label(
-                RichText::new("gitextrust")
+                RichText::new(crate::APP_TITLE)
                     .font(FontId::new(16.0, gitext_ui::fonts::bold_family()))
                     .color(palette().text),
             );

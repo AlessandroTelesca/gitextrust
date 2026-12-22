@@ -24,7 +24,7 @@ use crate::browse::Tab;
 use crate::config::PullAction;
 use crate::remote_ops::RemoteCommand;
 use crate::repo::{LoadState, RepoView, Tracking};
-use crate::{Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
+use crate::{APP_TITLE, Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
 
 /// Build a [`Color32`] from `0xRRGGBB`.
 const fn rgb(hex: u32) -> Color32 {
@@ -1559,7 +1559,7 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     painter.text(
         pos2(logo.left() + 20.0, logo.center().y - 4.0),
         Align2::LEFT_CENTER,
-        "gitextrust",
+        APP_TITLE,
         FontId::new(22.0, FontFamily::Proportional),
         Color32::WHITE,
     );

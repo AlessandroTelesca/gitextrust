@@ -83,7 +83,7 @@ use remote_ops::{RemoteCommand, RemoteOps};
 use repo::{LoadState, RepoView};
 
 /// Window title when no repository is open.
-pub const APP_TITLE: &str = "gitextrust";
+pub const APP_TITLE: &str = "GitExtRust";
 
 /// Wayland `app_id` / X11 `WM_CLASS`. It must equal the basename and `StartupWMClass` of
 /// `packaging/linux/<APP_ID>.desktop`, or the desktop does not group the window under its launcher.
@@ -183,7 +183,7 @@ pub fn describe_open_error(path: &Path, err: &GitError) -> String {
             format!("{} is not a folder.", path.display())
         }
         GitError::Failed { stderr, .. } if stderr.contains("path-format") => {
-            "The installed git is too old. gitextrust needs git 2.31 or newer.".to_owned()
+            "The installed git is too old. GitExtRust needs git 2.31 or newer.".to_owned()
         }
         other => format!("Cannot open {}: {other}", path.display()),
     }
@@ -329,7 +329,11 @@ impl GitExtApp {
     fn compute_title(&self) -> String {
         match &self.repo {
             None => APP_TITLE.to_owned(),
-            Some(r) => match r.branch_name() {
+            // `AppTitleGenerator`; its name for a detached head has no parentheses of its own.
+            Some(r) => match r.branch_name().map(|b| match b.as_str() {
+                "(no branch)" => "no branch".to_owned(),
+                _ => b,
+            }) {
                 Some(b) => format!("{} ({b}) - {APP_TITLE}", r.name()),
                 None => format!("{} - {APP_TITLE}", r.name()),
             },
