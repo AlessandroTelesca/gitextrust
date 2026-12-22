@@ -1649,6 +1649,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             Icon::Warning,
             Some(("Don't ask me again", dont_ask)),
             &YES_NO,
+            0,
         ),
         Question::RebaseMerge(_) => dialogs::choose(
             ctx,
@@ -1657,6 +1658,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             Icon::Warning,
             None,
             &YES_NO_CANCEL,
+            1,
         ),
         Question::DetachedPull(_) => dialogs::choose(
             ctx,
@@ -1669,6 +1671,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
                 ("Continue", true),
                 ("Cancel", true),
             ],
+            0,
         ),
         Question::NoRemoteBranch(plan, local) => {
             let fetches = plan.fetches();
@@ -1694,6 +1697,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
                 Icon::Information,
                 None,
                 &[(button.as_str(), true), ("Cancel", true)],
+                0,
             )
         }
         Question::NewBranch { dont_ask, .. } => dialogs::choose(
@@ -1704,6 +1708,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             Icon::Information,
             Some(("Don't ask me again", dont_ask)),
             &YES_NO,
+            0,
         ),
         Question::Tracking(plan) => {
             let PushWhat::Branch {
@@ -1723,6 +1728,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
                 Icon::Information,
                 None,
                 &YES_NO_CANCEL,
+                0,
             )
         }
         Question::ForceWithLease(_) => dialogs::choose(
@@ -1733,6 +1739,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             Icon::Warning,
             None,
             &YES_NO_CANCEL,
+            0,
         ),
         Question::ForceTags(_) => dialogs::choose(
             ctx,
@@ -1742,6 +1749,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             Icon::Warning,
             None,
             &YES_NO,
+            1,
         ),
         Question::Rejected { plan, dont_ask, .. } => {
             let default_pull = format!(
@@ -1771,6 +1779,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
                     ("Force push with lease", true),
                     ("Cancel", true),
                 ],
+                0,
             )
         }
         Question::DeleteUnmerged(_) => dialogs::choose(
@@ -1781,6 +1790,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             Icon::Warning,
             None,
             &YES_NO,
+            1,
         ),
         Question::Conflicts { rebasing } => {
             let mut text = "There are unresolved merge conflicts. Solve them now? The Commit \
@@ -1790,7 +1800,15 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
                 text += "\n\nThe rebase is not finished: after resolving and staging the files, \
                          run \"git rebase --continue\" in a terminal.";
             }
-            dialogs::choose(ctx, "Merge conflicts", &text, Icon::Warning, None, &YES_NO)
+            dialogs::choose(
+                ctx,
+                "Merge conflicts",
+                &text,
+                Icon::Warning,
+                None,
+                &YES_NO,
+                0,
+            )
         }
         Question::PruneStale(_) => dialogs::choose(
             ctx,
@@ -1800,6 +1818,7 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             Icon::Information,
             None,
             &YES_NO,
+            1,
         ),
     }
 }

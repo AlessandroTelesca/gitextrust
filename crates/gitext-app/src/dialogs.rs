@@ -555,19 +555,67 @@ pub fn about(ctx: &Context) -> bool {
         });
         ui.label("Based on Git Extensions (https://gitextensions.github.io), whose look, layout and behaviour this program follows.");
         ui.add_space(10.0);
-        ok_button(ui)
+        ok_button(ui, "about_dialog")
     });
+    if ok || close {
+        restore_focus(ctx, "about_dialog");
+    }
     ok || close
 }
 
-/// The right-aligned OK button of a dialog; `true` when clicked.
-fn ok_button(ui: &mut Ui) -> bool {
+/// Whether no widget of the dialog that `ui` draws has the keyboard. The focus may still be on a
+/// widget of the window under it, which the dialog does not count.
+pub(crate) fn nothing_focused(ui: &Ui) -> bool {
+    !Popup::is_any_open(ui.ctx())
+        && ui.memory(|m| m.focused()).is_none_or(|id| {
+            ui.ctx()
+                .read_response(id)
+                .is_none_or(|r| r.layer_id != ui.layer_id())
+        })
+}
+
+/// Where a box keeps what had the keyboard before it took it.
+fn focus_before(ctx: &Context, dialog: &str) -> Id {
+    Id::unique(("focus_before", ctx.viewport_id(), dialog))
+}
+
+/// Give the default button of the box `dialog` the keyboard, so that Enter presses it (and Tab
+/// moves on from it).
+fn default_focus(ui: &Ui, button: &egui::Response, dialog: &str) {
+    // The first pass of a new window only measures it, and takes no focus.
+    if ui.is_sizing_pass() || !button.enabled() || !nothing_focused(ui) {
+        return;
+    }
+    if let Some(before) = ui.memory(|m| m.focused()) {
+        let key = focus_before(ui.ctx(), dialog);
+        ui.data_mut(|d| d.insert_temp(key, before));
+    }
+    button.request_focus();
+}
+
+/// The box `dialog` closes: hand the keyboard back.
+fn restore_focus(ctx: &Context, dialog: &str) {
+    let key = focus_before(ctx, dialog);
+    let before = ctx.data_mut(|d| {
+        let before = d.get_temp::<Id>(key);
+        d.remove::<Id>(key);
+        before
+    });
+    if let Some(before) = before {
+        ctx.memory_mut(|m| m.request_focus(before));
+    }
+}
+
+/// The right-aligned OK button of the dialog `dialog`, its default; `true` when clicked.
+fn ok_button(ui: &mut Ui, dialog: &str) -> bool {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let size = vec2(
             metrics::DIALOG_BUTTON_MIN_WIDTH,
             metrics::DIALOG_BUTTON_HEIGHT,
         );
-        ui.add_sized(size, egui::Button::new("OK")).clicked()
+        let ok = ui.add_sized(size, egui::Button::new("OK"));
+        default_focus(ui, &ok, dialog);
+        ok.clicked()
     })
     .inner
 }
@@ -584,8 +632,11 @@ pub fn message(ctx: &Context, title: &str, text: &str, icon: Icon) -> bool {
                 .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
         });
         ui.add_space(10.0);
-        ok_button(ui)
+        ok_button(ui, "message_dialog")
     });
+    if ok || close {
+        restore_focus(ctx, "message_dialog");
+    }
     ok || close
 }
 
@@ -602,7 +653,9 @@ pub(crate) fn progress(ctx: &Context, text: &str) {
 
 /// A question with its `buttons` (label, enabled) and optionally a check box. `None` while it is
 /// open, then `Some` with the index of the clicked button, or `Some(None)` if it was closed.
-/// Long texts scroll; long labels get a button per line.
+/// Long texts scroll; long labels get a button per line. Enter presses the button `default`
+/// (GE's `AcceptButton`), Escape closes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn choose(
     ctx: &Context,
     title: &str,
@@ -610,6 +663,7 @@ pub(crate) fn choose(
     icon: Icon,
     check: Option<(&str, &mut bool)>,
     buttons: &[(&str, bool)],
+    default: usize,
 ) -> Option<Option<usize>> {
     let stacked = buttons.iter().any(|(label, _)| label.len() > 16);
     let mut picked = None;
@@ -631,7 +685,11 @@ pub(crate) fn choose(
             let (label, enabled) = buttons[index];
             let size = vec2(width, metrics::DIALOG_BUTTON_HEIGHT);
             let button = egui::Button::new(label).min_size(size);
-            if ui.add_enabled(enabled, button).clicked() {
+            let response = ui.add_enabled(enabled, button);
+            if index == default {
+                default_focus(ui, &response, "choice_dialog");
+            }
+            if response.clicked() {
                 picked = Some(index);
             }
         };
@@ -648,7 +706,11 @@ pub(crate) fn choose(
             });
         }
     });
-    picked.map(Some).or_else(|| close.then_some(None))
+    let answer = picked.map(Some).or_else(|| close.then_some(None));
+    if answer.is_some() {
+        restore_focus(ctx, "choice_dialog");
+    }
+    answer
 }
 
 #[cfg(test)]

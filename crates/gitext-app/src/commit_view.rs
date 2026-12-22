@@ -717,18 +717,18 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
     let yes_no: [(&str, bool); 2] = [("Yes", idle), ("No", true)];
     let answer = match &mut prompt {
         Prompt::Info { title, text, icon } => {
-            dialogs::choose(ctx, title, text, *icon, None, &[("OK", true)])
+            dialogs::choose(ctx, title, text, *icon, None, &[("OK", true)], 0)
         }
         Prompt::ConfirmAmend => {
             let text = "You are about to rewrite history.\nOnly use Amend if the commit has not \
                         been published yet!\n\nDo you want to continue?";
-            dialogs::choose(ctx, "Amend commit", text, Icon::Warning, None, &yes_no)
+            dialogs::choose(ctx, "Amend commit", text, Icon::Warning, None, &yes_no, 0)
         }
         Prompt::ConfirmEmptyMerge => {
             let text = "There are no files staged for this commit.\nAre you sure you want to \
                         commit?";
             let title = "There are no staged changes";
-            dialogs::choose(ctx, title, text, Icon::Information, None, &yes_no)
+            dialogs::choose(ctx, title, text, Icon::Information, None, &yes_no, 0)
         }
         Prompt::NothingStaged => {
             let text = "There aren't any changes in the staging area.\nHow do you want to \
@@ -744,17 +744,33 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
                 ("Make an empty commit", idle),
                 ("Cancel", true),
             ];
-            dialogs::choose(ctx, "Confirm commit", text, Icon::Warning, None, &buttons)
+            dialogs::choose(
+                ctx,
+                "Confirm commit",
+                text,
+                Icon::Warning,
+                None,
+                &buttons,
+                0,
+            )
         }
         Prompt::DetachedHead => {
             let text = "This commit will be unreferenced when switching to another branch and \
                         can be lost.\n\nDo you want to continue?";
             let buttons = [("Continue", idle), ("Cancel", true)];
-            dialogs::choose(ctx, "Not on a branch", text, Icon::Warning, None, &buttons)
+            dialogs::choose(
+                ctx,
+                "Not on a branch",
+                text,
+                Icon::Warning,
+                None,
+                &buttons,
+                0,
+            )
         }
         Prompt::ResetLines { .. } => {
             let text = "Are you sure you want to reset the changes to the selected lines?";
-            dialogs::choose(ctx, "Reset changes", text, Icon::Warning, None, &yes_no)
+            dialogs::choose(ctx, "Reset changes", text, Icon::Warning, None, &yes_no, 0)
         }
         Prompt::ResetFiles {
             side,
@@ -780,7 +796,16 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             let check = CommitWindow::has_new(*side, entries)
                 .then_some(("Also delete new files and/or directories", delete_new));
             let buttons = [("Reset", idle), ("Cancel", true)];
-            dialogs::choose(ctx, "Reset changes", &text, Icon::Warning, check, &buttons)
+            // `FormResetChanges`: `AcceptButton = btnCancel`.
+            dialogs::choose(
+                ctx,
+                "Reset changes",
+                &text,
+                Icon::Warning,
+                check,
+                &buttons,
+                1,
+            )
         }
         Prompt::ConflictMarkers { marked, .. } => {
             let names: Vec<String> = marked.iter().map(display).collect();
@@ -792,7 +817,7 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             );
             let buttons = [("Stage anyway", idle), ("Cancel", true)];
             let title = "Conflict markers";
-            dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons)
+            dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons, 1)
         }
         Prompt::ConflictedUnstage { conflicted, .. } => {
             let names: Vec<String> = conflicted.iter().map(display).collect();
@@ -804,7 +829,7 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             );
             let buttons = [("Unstage anyway", idle), ("Cancel", true)];
             let title = "Merge conflicts";
-            dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons)
+            dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons, 1)
         }
     };
     let Some(answer) = answer else {

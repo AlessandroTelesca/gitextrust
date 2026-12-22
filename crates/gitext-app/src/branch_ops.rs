@@ -591,6 +591,7 @@ impl BranchOps {
                     Icon::Warning,
                     None,
                     &[("Yes", true), ("No", true)],
+                    0,
                 ),
                 Prompt::DeleteUnmerged(_) => dialogs::choose(
                     ctx,
@@ -600,6 +601,7 @@ impl BranchOps {
                     Icon::Warning,
                     None,
                     &[("Yes", true), ("No", true)],
+                    1,
                 ),
                 Prompt::PopStash { dont_ask } => dialogs::choose(
                     ctx,
@@ -608,6 +610,7 @@ impl BranchOps {
                     Icon::Information,
                     Some(("Don't show again", dont_ask)),
                     &[("Yes", true), ("No", true)],
+                    0,
                 ),
             };
             if let Some(answer) = answer {

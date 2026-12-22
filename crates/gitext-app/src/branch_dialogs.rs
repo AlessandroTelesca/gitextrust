@@ -424,7 +424,7 @@ impl Dialog {
             }
             // Enter is the default button, unless a focused widget takes it itself.
             let enter = !busy
-                && ui.memory(|m| m.focused().is_none())
+                && crate::dialogs::nothing_focused(ui)
                 && ui.input(|i| i.key_pressed(Key::Enter));
             let result = match self {
                 Self::Create(d) => d.show(ui, repo, enter),

@@ -154,7 +154,7 @@ impl RemoteDialog {
             }
             // Enter is the default button, unless a focused widget takes it itself.
             let enter = !covered
-                && ui.memory(|m| m.focused().is_none())
+                && crate::dialogs::nothing_focused(ui)
                 && ui.input(|i| i.key_pressed(Key::Enter));
             match self {
                 Self::Pull(d) => d.show(ui, enter),

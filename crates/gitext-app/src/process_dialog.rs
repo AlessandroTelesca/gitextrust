@@ -168,7 +168,9 @@ impl Process {
         let running = self.is_running();
         let title = self.title.clone();
         let mut result = ProcessResult::Open;
+        let mut free = false;
         let ((), close) = dialogs::dialog(ctx, "process_dialog", &title, PROCESS_WIDTH, |ui| {
+            free = dialogs::nothing_focused(ui);
             let arrow = if self.show_log { "⏷" } else { "⏵" };
             if ui
                 .add(egui::Button::new(format!("{arrow} Output")).frame(false))
@@ -238,10 +240,7 @@ impl Process {
                 });
             });
         });
-        let enter = !running
-            && !covered
-            && ctx.memory(|m| m.focused().is_none())
-            && ctx.input(|i| i.key_pressed(Key::Enter));
+        let enter = !running && !covered && free && ctx.input(|i| i.key_pressed(Key::Enter));
         if !running && !covered && (close || enter) {
             result = ProcessResult::Close;
         }

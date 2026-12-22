@@ -4354,3 +4354,54 @@ fn the_pull_dialog_refuses_a_refspec_as_remote_branch() {
     assert!(h.state().process_log().is_none());
     clean_up("fx-refspec", dir);
 }
+
+#[test]
+fn enter_presses_ok_of_a_message_box_that_opens_over_a_dialog() {
+    let (mut h, dir) = open_branch_fixture("dflt-ok");
+    // A change that checking out an older commit would overwrite.
+    std::fs::write(dir.join("lines.txt"), "local\n").unwrap();
+    right_click(&mut h, (Role::ListItem, "Add license"));
+    click(&mut h, Role::MenuItem, "Create new branch here...");
+    replace_text(&mut h, "Branch name", "from-license");
+    // Enter in the name box asks git, which refuses.
+    h.key_press(Key::Enter);
+    wait_until(&mut h, "the refusal", |app| app.message_text().is_some());
+    h.run();
+    assert!(
+        h.get_by_role_and_label(Role::Button, "OK")
+            .accesskit_node()
+            .is_focused()
+    );
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.run();
+    assert!(h.state().message_text().is_none(), "Enter pressed OK");
+    // The dialog under it is left, and was not submitted again by that Enter.
+    assert!(has(&h, Role::TextInput, "Branch name"));
+    assert!(h.state().message_text().is_none());
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    h.run();
+    assert!(!has(&h, Role::TextInput, "Branch name"));
+    clean_up("dflt-ok", dir);
+}
+
+#[test]
+fn enter_presses_the_default_button_of_a_question_and_escape_cancels_it() {
+    let (mut h, dir) = open_branch_fixture("dflt-choice");
+    delete_dialog(&mut h, "unmerged");
+    for key in [Key::Enter, Key::Escape] {
+        click(&mut h, Role::Button, "Delete");
+        wait_for_label(&mut h, Role::Button, "Yes");
+        h.run();
+        // GE's default for deleting an unmerged branch is No.
+        assert!(
+            h.get_by_role_and_label(Role::Button, "No")
+                .accesskit_node()
+                .is_focused()
+        );
+        press(&mut h, Modifiers::NONE, key);
+        h.run();
+        assert!(!has(&h, Role::Button, "Yes"), "{key:?} closed it");
+        assert!(branches(&dir).contains(&"unmerged".to_owned()));
+    }
+    clean_up("dflt-choice", dir);
+}
