@@ -19,9 +19,13 @@ use gitext_graph::{PaintOptions, PaintRow, RevisionGraphDrawStyle};
 use gitext_ui::theme::{RefKind, metrics, palette};
 use gitext_ui::widgets;
 
+use crate::Action;
+use crate::branch_menu::revision_menu;
+use crate::branch_ops::BranchCommand;
 use crate::fmt;
 use crate::graph_paint::{COLUMN_LEFT_MARGIN, cell_metrics, graph_column_width, paint_graph_row};
 use crate::repo::RepoView;
+use crate::ui_chrome::context_menu;
 
 /// Default width of the author column (`AuthorNameColumnProvider`).
 pub const AUTHOR_WIDTH: f32 = 130.0;
@@ -311,17 +315,59 @@ enum Nav {
     End,
 }
 
-/// Draw the grid into `ui`. Returns `true` if the selection changed by user action.
-pub fn show(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
+/// Draw the grid into `ui`. Returns `true` if the selection changed by user action; branch
+/// actions of the context menu and hotkeys go to `actions`.
+pub(crate) fn show(
+    ui: &mut Ui,
+    view: &mut RepoView,
+    st: &mut GridState,
+    actions: &mut Vec<Action>,
+) -> bool {
     let mut selection_changed = false;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-        selection_changed = show_inner(ui, view, st);
+        selection_changed = show_inner(ui, view, st, actions);
     });
     selection_changed
 }
 
-fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
+/// F2 and Delete on the selected commit (GE's `RenameRef` and `DeleteRef`), for a commit with
+/// exactly one branch they can act on.
+fn ref_hotkeys(ui: &mut Ui, view: &RepoView, actions: &mut Vec<Action>) {
+    let Some(revision) = view.selected_revision() else {
+        return;
+    };
+    let only = |deletable: bool| {
+        let mut found = revision
+            .refs
+            .iter()
+            .filter(|r| r.kind == GitRefKind::LocalBranch && !(deletable && r.is_checked_out));
+        let first = found.next()?;
+        found
+            .next()
+            .is_none()
+            .then(|| first.short_name().to_owned())
+    };
+    ui.input_mut(|i| {
+        if i.consume_key(Modifiers::NONE, Key::F2)
+            && let Some(name) = only(false)
+        {
+            actions.push(Action::Branch(BranchCommand::Rename { name }));
+        }
+        if i.consume_key(Modifiers::NONE, Key::Delete)
+            && let Some(name) = only(true)
+        {
+            actions.push(Action::Branch(BranchCommand::Delete { names: vec![name] }));
+        }
+    });
+}
+
+fn show_inner(
+    ui: &mut Ui,
+    view: &mut RepoView,
+    st: &mut GridState,
+    actions: &mut Vec<Action>,
+) -> bool {
     let p = palette();
     let ctx = ui.ctx().clone();
     let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
@@ -376,6 +422,7 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
             }
             nav
         });
+        ref_hotkeys(ui, view, actions);
         let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
         if copy && let Some(id) = view.selected {
             ctx.copy_text(id.to_hex());
@@ -560,11 +607,18 @@ fn show_inner(ui: &mut Ui, view: &mut RepoView, st: &mut GridState) -> bool {
             resp.widget_info(|| {
                 WidgetInfo::selected(Role::ListItem, true, selected, rev.subject.clone())
             });
-            let mut clicked = resp.clicked();
+            // A right click selects the commit too, then opens its menu.
+            let mut clicked = resp.clicked() || resp.secondary_clicked();
+            context_menu(&resp, |ui| {
+                revision_menu(ui, rev.id, &rev.refs, None, actions);
+            });
             for (i, (node, name)) in ref_nodes.iter().enumerate() {
                 let r = ui.interact(*node, resp.id.with(("ref", i)), Sense::click());
                 r.widget_info(|| WidgetInfo::labeled(Role::Label, true, *name));
-                clicked |= r.clicked();
+                clicked |= r.clicked() || r.secondary_clicked();
+                context_menu(&r, |ui| {
+                    revision_menu(ui, rev.id, &rev.refs, Some(name), actions);
+                });
             }
             if clicked {
                 view.select(rev.id, Some(vr.row), wake.clone());

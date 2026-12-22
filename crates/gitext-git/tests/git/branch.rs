@@ -6,7 +6,7 @@ use std::path::Path;
 
 use gitext_git::{
     BranchInfo, CheckoutResult, CheckoutTarget, GitError, GitRunner, LocalChanges, ObjectId,
-    Orphan, checkout, create_branch, delete_branches, is_merged, list_branches,
+    Orphan, checkout, create_branch, delete_branches, is_merged, list_branches, merge_base,
     normalise_branch_name, remote_checkout_names, rename_branch, stash_pop, validate_branch_name,
 };
 
@@ -556,6 +556,9 @@ fn to_delete() -> Repo {
 fn refuses_to_delete_an_unmerged_branch_without_force() {
     let r = to_delete();
     let git = runner(&r);
+    // The commit `merged` stands on is the best common ancestor of it and HEAD.
+    let base = merge_base(&git, "merged", "HEAD").unwrap();
+    assert_eq!(base, Some(branch(&r, "merged").target));
     assert!(is_merged(&git, "merged", "HEAD").unwrap());
     assert!(!is_merged(&git, "unmerged", "HEAD").unwrap());
 

@@ -290,7 +290,8 @@ impl RepoView {
         self.start_log();
     }
 
-    /// Reload after a commit. A selection on the old HEAD (or none) moves to the new one.
+    /// Reload after a commit, a checkout or another branch action. A selection on the old HEAD
+    /// (or none) moves to the new one.
     pub fn reload_after_commit(&mut self) {
         let head = self.refs.as_ref().and_then(|r| r.head.id);
         if head.is_some() && self.selected == head {

@@ -1,10 +1,13 @@
-//! Persistent user settings: the recent repositories list and the window geometry.
+//! Persistent user settings: the recent repositories list, the window geometry and the answers
+//! of the checkout dialog.
 //!
 //! Files live in `$XDG_CONFIG_HOME/gitextrust/` (default `~/.config/gitextrust/`). The directory
 //! is injectable ([`ConfigDir::new`]) so tests never touch the real home.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use gitext_git::LocalChanges;
 
 /// How many recent repositories are remembered.
 pub const MAX_RECENT: usize = 20;
@@ -106,6 +109,52 @@ impl RecentRepos {
     }
 }
 
+/// The remembered answers of the checkout branch dialog (`checkout.txt`), GE's
+/// `CheckoutBranchAction` and `AutoPopStashAfterCheckoutBranch`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckoutPrefs {
+    /// What "Local changes" is preset to ("Set as default"). Never [`LocalChanges::Reset`].
+    pub local_changes: LocalChanges,
+    /// Whether an automatic stash is popped after the checkout; `None` asks.
+    pub pop_stash: Option<bool>,
+}
+
+impl CheckoutPrefs {
+    const FILE: &'static str = "checkout.txt";
+
+    /// Read the saved preferences; anything absent or unknown keeps its default.
+    pub fn load(dir: &ConfigDir) -> Self {
+        let mut prefs = Self::default();
+        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
+        for line in text.lines() {
+            match line.trim() {
+                "local_changes=merge" => prefs.local_changes = LocalChanges::Merge,
+                "local_changes=stash" => prefs.local_changes = LocalChanges::Stash,
+                "pop_stash=yes" => prefs.pop_stash = Some(true),
+                "pop_stash=no" => prefs.pop_stash = Some(false),
+                _ => {}
+            }
+        }
+        prefs
+    }
+
+    /// Save the preferences (errors are ignored).
+    pub fn save(&self, dir: &ConfigDir) {
+        let mut text = String::new();
+        match self.local_changes {
+            LocalChanges::Merge => text.push_str("local_changes=merge\n"),
+            LocalChanges::Stash => text.push_str("local_changes=stash\n"),
+            LocalChanges::Keep | LocalChanges::Reset => {}
+        }
+        match self.pop_stash {
+            Some(true) => text.push_str("pop_stash=yes\n"),
+            Some(false) => text.push_str("pop_stash=no\n"),
+            None => {}
+        }
+        let _ = dir.write(Self::FILE, &text);
+    }
+}
+
 /// Window size and position, remembered between runs (`window.txt`: `w h [x y]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowGeometry {
@@ -175,6 +224,26 @@ mod tests {
         let mut reloaded = reloaded;
         reloaded.clear();
         assert!(RecentRepos::load(Some(cfg)).paths().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn checkout_preferences_round_trip_and_never_keep_reset() {
+        let dir = temp("checkout");
+        let cfg = ConfigDir::new(&dir);
+        assert_eq!(CheckoutPrefs::load(&cfg), CheckoutPrefs::default());
+        let prefs = CheckoutPrefs {
+            local_changes: LocalChanges::Stash,
+            pop_stash: Some(false),
+        };
+        prefs.save(&cfg);
+        assert_eq!(CheckoutPrefs::load(&cfg), prefs);
+        let reset = CheckoutPrefs {
+            local_changes: LocalChanges::Reset,
+            pop_stash: None,
+        };
+        reset.save(&cfg);
+        assert_eq!(CheckoutPrefs::load(&cfg), CheckoutPrefs::default());
         let _ = fs::remove_dir_all(dir);
     }
 

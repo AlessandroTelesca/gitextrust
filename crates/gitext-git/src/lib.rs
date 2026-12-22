@@ -99,7 +99,8 @@ pub use blame::{
 pub use branch::{
     BranchInfo, CheckoutResult, CheckoutTarget, DeleteReport, LocalChanges, Orphan,
     RemoteCheckoutNames, checkout, create_branch, delete_branches, is_merged, list_branches,
-    normalise_branch_name, remote_checkout_names, rename_branch, stash_pop, validate_branch_name,
+    merge_base, normalise_branch_name, remote_checkout_names, rename_branch, stash_pop,
+    validate_branch_name,
 };
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
 pub use commit::{

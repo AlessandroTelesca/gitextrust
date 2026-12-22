@@ -12,11 +12,15 @@ use egui::{
     Color32, EventFilter, FontFamily, FontId, Id, Key, Modifiers, Pos2, Rect, Role, ScrollArea,
     Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
-use gitext_git::{GitRef, ObjectId};
+use gitext_git::{GitRef, ObjectId, RefKind};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, fonts, icons, widgets};
 
+use crate::Action;
+use crate::branch_menu::tree_menu;
+use crate::branch_ops::BranchCommand;
 use crate::repo::{RefNode, RepoView};
+use crate::ui_chrome::context_menu;
 
 /// `RowDefinitions="25,26,*"`: the tool strip row.
 const STRIP_HEIGHT: f32 = 25.0;
@@ -696,8 +700,36 @@ fn content_width(ui: &Ui, rows: &[Row]) -> f32 {
         + 4.0
 }
 
+/// F2 renames and Delete deletes the selected local branch (GE's `OnRename`, `OnDelete`).
+fn node_hotkeys(ui: &Ui, st: &TreeState, rows: &[Row], actions: &mut Vec<Action>) {
+    let Some(r) = st
+        .selected
+        .as_ref()
+        .and_then(|k| rows.iter().find(|row| &row.key == k))
+        .and_then(|row| row.leaf)
+        .filter(|r| r.kind == RefKind::LocalBranch)
+    else {
+        return;
+    };
+    ui.input_mut(|i| {
+        let name = r.short_name().to_owned();
+        if i.consume_key(Modifiers::NONE, Key::F2) {
+            actions.push(Action::Branch(BranchCommand::Rename { name }));
+        } else if !r.is_checked_out && i.consume_key(Modifiers::NONE, Key::Delete) {
+            actions.push(Action::Branch(BranchCommand::Delete { names: vec![name] }));
+        }
+    });
+}
+
 /// Row 2: the scrolling tree. Only the rows in the viewport are laid out and painted.
-fn tree(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id, go: &mut Option<ObjectId>) {
+fn tree(
+    ui: &mut Ui,
+    st: &mut TreeState,
+    view: &RepoView,
+    tree_id: Id,
+    go: &mut Option<ObjectId>,
+    actions: &mut Vec<Action>,
+) {
     let p = palette();
     // The tree is one keyboard focus target; clicks on rows move the focus here.
     let area = ui.available_rect_before_wrap();
@@ -738,6 +770,7 @@ fn tree(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id, go: &mut 
             navigate(st, &rows, nav, go);
             rows = flatten(st, view);
         }
+        node_hotkeys(ui, st, &rows, actions);
     }
     let content_w = content_width(ui, &rows);
 
@@ -819,14 +852,30 @@ fn tree(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id, go: &mut 
                 } else {
                     st.collapsed.remove(&row.key);
                 }
-            } else if resp.clicked() {
+            } else if resp.clicked() || resp.secondary_clicked() {
                 st.selected = Some(row.key.clone());
                 st.selected_target = row.leaf.map(|r| r.target);
                 if let Some(r) = row.leaf {
                     *go = Some(r.target);
                 }
             }
-            if chevron_clicked || resp.clicked() || resp.double_clicked() {
+            // Branches have a menu and are checked out by a double click (`OnDoubleClick`).
+            if let Some(r) = row.leaf
+                && matches!(r.kind, RefKind::LocalBranch | RefKind::RemoteBranch)
+            {
+                if resp.double_clicked() {
+                    actions.push(Action::Branch(BranchCommand::Checkout {
+                        branch: Some(r.short_name().to_owned()),
+                        remote: r.kind == RefKind::RemoteBranch,
+                    }));
+                }
+                context_menu(&resp, |ui| tree_menu(ui, r, actions));
+            }
+            if chevron_clicked
+                || resp.clicked()
+                || resp.secondary_clicked()
+                || resp.double_clicked()
+            {
                 ui.memory_mut(|m| m.request_focus(tree_id));
                 focused = true;
                 ui.ctx().request_repaint();
@@ -877,8 +926,9 @@ fn tree(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id, go: &mut 
     });
 }
 
-/// Draw the left panel. Returns the commit of a branch or tag the user selected.
-pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
+/// Draw the left panel. Returns the commit of a branch or tag the user selected; branch actions
+/// go to `actions`.
+pub(crate) fn show(ui: &mut Ui, view: &RepoView, actions: &mut Vec<Action>) -> Option<ObjectId> {
     let state_id = ui.make_persistent_id("repo_objects_tree_state");
     let tree_id = ui.make_persistent_id("repo_objects_tree_focus");
     let mut st: TreeState = ui.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
@@ -892,7 +942,7 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
     tool_strip(ui, &mut st, view, tree_id);
     search_row(ui, &mut st, view, &mut go);
-    tree(ui, &mut st, view, tree_id, &mut go);
+    tree(ui, &mut st, view, tree_id, &mut go, actions);
     ui.data_mut(|d| d.insert_temp(state_id, st));
     go
 }

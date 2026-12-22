@@ -10,6 +10,9 @@
 //! | --- | --- |
 //! | `ui_chrome` | menu bar, toolbar, tab strip, start page |
 //! | [`grid`] | the virtualised revision grid (columns, painting, keyboard, accessibility nodes) |
+//! | `branch_menu` | the branch entries of the context menus and of the toolbar's branch button |
+//! | `branch_dialogs` | the Create, Checkout, Delete and Rename branch dialogs |
+//! | `branch_ops` | the branch actions: their git commands and questions |
 //! | [`graph_paint`] | stroking `gitext-graph` rows with egui, graph column width |
 //! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
 //! | [`left_panel`] | branches / remotes / tags tree |
@@ -38,6 +41,9 @@
 
 pub mod bench;
 mod blame_view;
+mod branch_dialogs;
+mod branch_menu;
+mod branch_ops;
 mod browse;
 pub mod commit_info;
 mod commit_view;
@@ -62,6 +68,7 @@ use gitext_git::{GitError, discover};
 use gitext_ui::theme::metrics;
 use gitext_ui::{Icon, fonts, theme, widgets};
 
+use branch_ops::{BranchCommand, BranchOps};
 use config::{ConfigDir, RecentRepos, WindowGeometry};
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
@@ -114,6 +121,7 @@ pub(crate) enum Action {
     ToggleLeftPanel,
     OpenCommit,
     GoTo(gitext_git::ObjectId),
+    Branch(BranchCommand),
 }
 
 /// Top-level application state.
@@ -137,6 +145,8 @@ pub struct GitExtApp {
     geometry: Option<WindowGeometry>,
     /// The open blame, file history and commit windows; they outlive the repository view.
     windows: windows::Windows,
+    /// The branch dialog, question or command in progress.
+    branches: BranchOps,
 }
 
 impl Default for GitExtApp {
@@ -180,6 +190,7 @@ impl GitExtApp {
     /// An app with explicit options.
     pub fn with_options(options: AppOptions) -> Self {
         let recent = RecentRepos::load(options.config_dir.clone());
+        let branches = BranchOps::new(options.config_dir.clone());
         let pending_open = options
             .initial_path
             .clone()
@@ -198,6 +209,7 @@ impl GitExtApp {
             title: APP_TITLE.to_owned(),
             geometry: None,
             windows: windows::Windows::default(),
+            branches,
         }
     }
 
@@ -232,6 +244,11 @@ impl GitExtApp {
             Some(Dialog::Message { text, .. }) => Some(text),
             _ => None,
         }
+    }
+
+    /// Whether a git command of a branch action is running.
+    pub fn is_branch_busy(&self) -> bool {
+        self.branches.is_busy()
     }
 
     /// The titles of the open blame, file history and commit windows, oldest first.
@@ -315,6 +332,12 @@ impl GitExtApp {
                 Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Action::About => self.dialog = Some(Dialog::About),
                 Action::ToggleLeftPanel => self.show_left_panel = !self.show_left_panel,
+                Action::Branch(command) => {
+                    if let Some(r) = &self.repo {
+                        let outcome = self.branches.run(ctx, r, command);
+                        self.after_branch_action(ctx, outcome);
+                    }
+                }
                 Action::OpenCommit => {
                     if let Some(r) = &self.repo {
                         self.windows.open_commit(ctx, &r.info);
@@ -336,8 +359,27 @@ impl GitExtApp {
         }
     }
 
+    fn after_branch_action(&mut self, ctx: &Context, outcome: branch_ops::Outcome) {
+        if outcome.reload {
+            if let Some(r) = &mut self.repo {
+                r.reload_after_commit();
+            }
+            // The commit, blame and history windows show the old state.
+            self.windows.reload();
+            ctx.request_repaint();
+        }
+        if let Some((title, text, icon)) = outcome.message {
+            self.dialog = Some(Dialog::Message {
+                title: title.to_owned(),
+                text,
+                icon,
+            });
+            ctx.request_repaint();
+        }
+    }
+
     fn shortcuts(&self, ctx: &Context, actions: &mut Vec<Action>) {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.branches.is_active() {
             return;
         }
         ctx.input_mut(|i| {
@@ -352,6 +394,17 @@ impl GitExtApp {
             }
             if i.consume_key(Modifiers::COMMAND, Key::Space) && self.repo.is_some() {
                 actions.push(Action::OpenCommit);
+            }
+            if let Some(r) = &self.repo {
+                if i.consume_key(Modifiers::COMMAND, Key::B) {
+                    actions.push(Action::Branch(BranchCommand::Create { start: r.selected }));
+                }
+                if i.consume_key(Modifiers::COMMAND, Key::Period) {
+                    actions.push(Action::Branch(BranchCommand::Checkout {
+                        branch: None,
+                        remote: false,
+                    }));
+                }
             }
         });
     }
@@ -387,6 +440,10 @@ impl GitExtApp {
             }
             r.pump();
         }
+        self.branches
+            .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
+        let outcome = self.branches.poll();
+        self.after_branch_action(&ctx, outcome);
         self.select_head_initially(&ctx);
         let title = self.compute_title();
         if title != self.title {
@@ -421,7 +478,14 @@ impl GitExtApp {
             .frame(widgets::content_frame())
             .show(ui, |ui| ui_chrome::content(ui, self, &mut actions));
 
-        self.show_dialog(&ctx, &mut actions);
+        // A message box about a failed command lies over the branch dialog, which comes back
+        // when it is closed.
+        if self.dialog.is_some() {
+            self.show_dialog(&ctx, &mut actions);
+        } else {
+            let outcome = self.branches.show(&ctx, self.repo.as_ref());
+            self.after_branch_action(&ctx, outcome);
+        }
         self.apply(&ctx, actions);
 
         if let Some(r) = &mut self.repo

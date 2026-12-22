@@ -16,6 +16,8 @@ use egui::{
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
+use crate::branch_menu;
+use crate::branch_ops::BranchCommand;
 use crate::browse::Tab;
 use crate::repo::{LoadState, RepoView};
 use crate::{Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
@@ -374,6 +376,11 @@ pub(crate) fn submenu<R>(
     SubMenu::new().show(ui, &response, content);
 }
 
+/// A submenu row whose submenu has nothing to offer.
+pub(crate) fn disabled_submenu(ui: &mut Ui, icon: Option<Icon>, text: &str) {
+    menu_row(ui, icon, text, None, false, true, false);
+}
+
 /// One entry of a stub menu: icon, caption. `SEP` is a separator.
 type Entry = (Option<Icon>, &'static str);
 const SEP: Entry = (None, "");
@@ -414,7 +421,7 @@ pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Actio
                 bar_menu(ui, "Repository", |ui| {
                     repository_menu(ui, has_repo, actions);
                 });
-                bar_menu(ui, "Commands", |ui| commands_menu(ui, has_repo, actions));
+                bar_menu(ui, "Commands", |ui| commands_menu(ui, app, actions));
                 bar_menu(ui, "Plugins", |ui| {
                     stub_entries(ui, &[(Some(Icon::Settings), "Plugins settings...")]);
                 });
@@ -521,7 +528,13 @@ fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
     }
 }
 
-fn commands_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
+fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
+    let has_repo = app.repo.is_some();
+    let selected = app.repo.as_ref().and_then(|r| r.selected);
+    let current = app
+        .repo
+        .as_ref()
+        .and_then(|r| r.refs.as_ref()?.head.branch_short_name().map(str::to_owned));
     let commit = menu_item(
         ui,
         Some(Icon::CommitClean),
@@ -544,9 +557,51 @@ fn commands_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
             (None, "Reset changes..."),
             (None, "Clean working directory..."),
             SEP,
-            (Some(Icon::BranchCreate), "Create branch..."),
-            (Some(Icon::BranchDelete), "Delete branch..."),
-            (Some(Icon::BranchCheckout), "Checkout branch..."),
+        ],
+    );
+    let mut branch = |ui: &mut Ui, icon, text, shortcut, command: Option<BranchCommand>| {
+        let enabled = has_repo && command.is_some();
+        if menu_item(ui, icon, text, shortcut, enabled).clicked()
+            && let Some(command) = command
+        {
+            actions.push(Action::Branch(command));
+            ui.close();
+        }
+    };
+    branch(
+        ui,
+        Some(Icon::BranchCreate),
+        "Create branch...",
+        Some("Ctrl+B"),
+        Some(BranchCommand::Create { start: selected }),
+    );
+    branch(
+        ui,
+        Some(Icon::BranchDelete),
+        "Delete branch...",
+        None,
+        Some(BranchCommand::Delete { names: Vec::new() }),
+    );
+    branch(
+        ui,
+        Some(Icon::Renamed),
+        "Rename branch...",
+        None,
+        current.map(|name| BranchCommand::Rename { name }),
+    );
+    branch(
+        ui,
+        Some(Icon::BranchCheckout),
+        "Checkout branch...",
+        Some("Ctrl+."),
+        Some(BranchCommand::Checkout {
+            branch: None,
+            remote: false,
+        }),
+    );
+    stub_entries(
+        ui,
+        &[
             (Some(Icon::Merge), "Merge branches..."),
             (Some(Icon::Rebase), "Rebase..."),
             (None, "Solve merge conflicts..."),
@@ -556,7 +611,18 @@ fn commands_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
             SEP,
             (Some(Icon::CherryPick), "Cherry pick..."),
             (None, "Archive revision..."),
-            (None, "Checkout revision..."),
+        ],
+    );
+    branch(
+        ui,
+        None,
+        "Checkout revision...",
+        None,
+        Some(BranchCommand::CheckoutRevision { rev: selected }),
+    );
+    stub_entries(
+        ui,
+        &[
             (None, "Bisect..."),
             (None, "Show reflog..."),
             SEP,
@@ -839,7 +905,20 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
                 split_button(ui, Icon::FolderOpen, Some(short), full);
             }
             if let Some(branch) = branch.as_deref() {
-                split_button(ui, Icon::Branch, Some(branch), &not_yet("Current branch"));
+                let tooltip = "Change current branch (Ctrl+.)";
+                let button = split_button(ui, Icon::Branch, Some(branch), tooltip);
+                if button.secondary_clicked() {
+                    actions.push(Action::Branch(BranchCommand::Checkout {
+                        branch: None,
+                        remote: false,
+                    }));
+                }
+                let refs = app.repo.as_ref().and_then(|r| r.refs.clone());
+                if let Some(refs) = refs {
+                    Popup::menu(&button)
+                        .style(popup_style)
+                        .show(|ui| branch_menu::branch_dropdown(ui, &refs.refs, actions));
+                }
             }
         });
         widgets::toolbar_separator(ui);
@@ -913,7 +992,7 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
                 })),
             |ui| {
                 if let Some(r) = &app.repo
-                    && let Some(id) = left_panel::show(ui, r)
+                    && let Some(id) = left_panel::show(ui, r, actions)
                 {
                     actions.push(Action::GoTo(id));
                 }
@@ -960,7 +1039,7 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
                     })),
                 |ui| {
                     if let Some(r) = &mut app.repo {
-                        grid::show(ui, r, &mut app.grid);
+                        grid::show(ui, r, &mut app.grid, actions);
                         load_note(ui, r);
                     }
                 },

@@ -102,7 +102,7 @@ pub fn split_typed(text: &str) -> (PathBuf, String) {
 /// A GE-like dialog window: a modal with a caption strip (`title`, close button), a frame and a
 /// shadow around `add_contents`. Returns the contents' result and whether the user asked to close
 /// (close button, Escape).
-fn dialog<T>(
+pub(crate) fn dialog<T>(
     ctx: &Context,
     id: &'static str,
     title: &str,
@@ -479,7 +479,7 @@ fn slash(p: &Path) -> String {
 /// One row of the combo box drop-down. Hovered and selected rows are filled across the whole
 /// width in the system highlight colours (`GitExtensionsVisualParity.axaml:966-976`); the text is
 /// inset like the text of the field, and clipped when it is too long.
-fn combo_item(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+pub(crate) fn combo_item(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
         vec2(ui.available_width(), COMBO_ITEM_HEIGHT),
         Sense::click(),
@@ -578,12 +578,26 @@ pub fn message(ctx: &Context, title: &str, text: &str, icon: Icon) -> bool {
         ui.horizontal_top(|ui| {
             ui.add(icons::image(ui.ctx(), icon));
             ui.add_space(6.0);
-            ui.label(text);
+            ScrollArea::vertical()
+                .max_height(260.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
         });
         ui.add_space(10.0);
         ok_button(ui)
     });
     ok || close
+}
+
+/// The box shown while a git command runs; it blocks everything else.
+pub(crate) fn progress(ctx: &Context, text: &str) {
+    // Nothing closes it but the end of the command.
+    let _ = dialog(ctx, "progress_dialog", "Git Extensions", 300.0, |ui| {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(text);
+        });
+    });
 }
 
 /// A question with its `buttons` (label, enabled) and optionally a check box. `None` while it is

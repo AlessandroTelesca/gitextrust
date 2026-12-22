@@ -2728,3 +2728,482 @@ fn removed_lines_and_lines_of_a_deleted_file_are_staged_and_unstaged_by_menu() {
     assert_eq!(staged_names(&dir), ["M\tgone.txt"]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Branch actions
+// ---------------------------------------------------------------------------------------------
+
+const LINES: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n";
+
+/// The fixture with a bare `origin`: `main` (checked out), `feature` (merged), `unmerged` and
+/// `other` (one commit each; `other` changes the first line of `lines.txt`) and `origin/topic`
+/// without a local branch.
+fn open_branch_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
+    let dir = make_fixture(name);
+    let origin = temp_dir(&format!("{name}-origin"));
+    run(&origin, &["init", "-q", "--bare"]);
+    for (key, value) in [
+        ("user.name", "Grace Hopper"),
+        ("user.email", "grace@example.com"),
+        ("core.autocrlf", "false"),
+        ("core.hooksPath", ".git/hooks"),
+        ("commit.gpgsign", "false"),
+    ] {
+        run(&dir, &["config", key, value]);
+    }
+    // The fixture's remote ref was made by hand; let a push make the real one.
+    run(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    run(&dir, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    let commit = |file: &str, text: &str, subject: &str| {
+        std::fs::write(dir.join(file), text).unwrap();
+        run(&dir, &["add", file]);
+        run(&dir, &["commit", "-q", "-m", subject]);
+    };
+    commit("lines.txt", LINES, "Add lines");
+    run(&dir, &["checkout", "-q", "-b", "other"]);
+    commit("lines.txt", &LINES.replacen('1', "one", 1), "Other work");
+    run(&dir, &["checkout", "-q", "-b", "unmerged", "v1.0"]);
+    commit("unmerged.txt", "u\n", "Unmerged work");
+    run(&dir, &["checkout", "-q", "-b", "topic", "v1.0"]);
+    commit("topic.txt", "t\n", "Topic work");
+    run(&dir, &["checkout", "-q", "main"]);
+    run(
+        &dir,
+        &["push", "-q", "-u", "origin", "main", "feature", "topic"],
+    );
+    run(&dir, &["branch", "-q", "-D", "topic"]);
+    let h = open_app(&dir);
+    (h, dir)
+}
+
+fn head_branch(dir: &Path) -> String {
+    run(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+}
+
+fn branches(dir: &Path) -> Vec<String> {
+    run(
+        dir,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Wait until the branch command is done and the history it asked for is loaded.
+fn wait_idle(h: &mut Harness<'_, GitExtApp>, what: &str, done: impl Fn() -> bool) {
+    wait_until(h, what, |app| {
+        done() && !app.is_branch_busy() && loaded(app)
+    });
+    h.run();
+}
+
+fn tree_item(full: &str) -> (Role, &str) {
+    (Role::TreeItem, full)
+}
+
+fn right_click(h: &mut Harness<'_, GitExtApp>, (role, label): (Role, &str)) {
+    wait_for_label(h, role, label);
+    h.get_by_role_and_label(role, label).click_secondary();
+    h.step();
+    h.step();
+}
+
+fn double_click(h: &mut Harness<'_, GitExtApp>, (role, label): (Role, &str)) {
+    wait_for_label(h, role, label);
+    // Far enough from an earlier click not to be its third.
+    for _ in 0..12 {
+        h.step();
+    }
+    h.get_by_role_and_label(role, label).click();
+    h.step();
+    h.get_by_role_and_label(role, label).click();
+    h.step();
+    h.step();
+}
+
+/// Hover the submenu row `menu` and click `item` in it.
+fn pick_from_submenu(h: &mut Harness<'_, GitExtApp>, menu: &str, item: &str) {
+    wait_for_label(h, Role::MenuItem, menu);
+    h.get_by_role_and_label(Role::MenuItem, menu).hover();
+    h.step();
+    h.step();
+    click(h, Role::MenuItem, item);
+}
+
+/// Replace the text of the box labelled `label`.
+fn replace_text(h: &mut Harness<'_, GitExtApp>, label: &str, text: &str) {
+    wait_for_label(h, Role::TextInput, label);
+    // Let a dialog that just opened, or a key still held, settle.
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, label).click();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, label)
+        .type_text(text);
+    h.run();
+}
+
+fn value_of(h: &Harness<'_, GitExtApp>, label: &str) -> String {
+    h.get_by_role_and_label(Role::TextInput, label)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+fn button_disabled(h: &Harness<'_, GitExtApp>, label: &str) -> bool {
+    h.get_by_role_and_label(Role::Button, label)
+        .accesskit_node()
+        .is_disabled()
+}
+
+fn selected_subject(h: &Harness<'_, GitExtApp>) -> String {
+    h.state()
+        .repo()
+        .unwrap()
+        .selected_revision()
+        .map(|r| r.subject.clone())
+        .unwrap_or_default()
+}
+
+fn clean_up(name: &str, dir: PathBuf) {
+    let _ = std::fs::remove_dir_all(temp_path(&format!("{name}-origin")));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn temp_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("gitextrust-app-{name}-{}", std::process::id()))
+}
+
+#[test]
+fn a_branch_is_created_at_a_commit_from_the_grid_menu_and_checked_out() {
+    let (mut h, dir) = open_branch_fixture("br-create");
+    right_click(&mut h, (Role::ListItem, "Add license"));
+    assert_eq!(selected_subject(&h), "Add license");
+    click(&mut h, Role::MenuItem, "Create new branch here...");
+    wait_for_label(&mut h, Role::TextInput, "Branch name");
+    // GE proposes the name of the commit's branch or tag.
+    assert_eq!(value_of(&h, "Branch name"), "v1.0");
+    replace_text(&mut h, "Branch name", "from-license");
+    click(&mut h, Role::Button, "Create branch");
+    wait_idle(&mut h, "the new branch", || {
+        head_branch(&dir) == "from-license"
+    });
+    assert!(!has(&h, Role::TextInput, "Branch name"), "dialog closed");
+    assert_eq!(
+        run(&dir, &["rev-parse", "from-license"]),
+        run(&dir, &["rev-parse", "v1.0^{commit}"])
+    );
+    ref_label(&h, "from-license");
+    h.get_by_role_and_label(Role::TreeItem, "refs/heads/from-license");
+    h.get_by_role_and_label(Role::Button, "from-license");
+    assert_eq!(selected_subject(&h), "Add license");
+    clean_up("br-create", dir);
+}
+
+#[test]
+fn local_branches_are_checked_out_by_double_click_and_from_the_toolbar_and_grid() {
+    let (mut h, dir) = open_branch_fixture("br-switch");
+    // A clean work tree needs no dialog.
+    double_click(&mut h, tree_item("refs/heads/feature"));
+    wait_idle(&mut h, "feature", || head_branch(&dir) == "feature");
+    assert!(!has(&h, Role::RadioButton, "Local branch"));
+    assert_eq!(selected_subject(&h), "Feature work two");
+
+    click(&mut h, Role::Button, "feature");
+    click(&mut h, Role::MenuItem, "main");
+    wait_idle(&mut h, "main", || head_branch(&dir) == "main");
+
+    // The "Checkout branch" submenu of the commit.
+    right_click(&mut h, (Role::ListItem, "Other work"));
+    pick_from_submenu(&mut h, "Checkout branch...", "other");
+    wait_idle(&mut h, "other", || head_branch(&dir) == "other");
+
+    // Ctrl+. opens the dialog; Enter is its default button, although the grid had the keyboard.
+    row(&h, "Other work").click();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Period);
+    wait_for_label(&mut h, Role::TextInput, "Select branch");
+    h.get_by_role_and_label(Role::Button, "Checkout").click();
+    h.run();
+    h.get_by_label("An existing branch must be selected.");
+    click(&mut h, Role::Button, "Branch list");
+    click(&mut h, Role::ListBoxOption, "main");
+    h.key_press(Key::Enter);
+    wait_idle(&mut h, "main again", || head_branch(&dir) == "main");
+    clean_up("br-switch", dir);
+}
+
+#[test]
+fn checking_out_a_remote_branch_creates_a_tracking_branch() {
+    let (mut h, dir) = open_branch_fixture("br-remote");
+    double_click(&mut h, tree_item("refs/remotes/origin/topic"));
+    wait_for_label(&mut h, Role::Label, "'topic'");
+    h.get_by_role_and_label(Role::RadioButton, "Create local branch with same name:");
+    click(&mut h, Role::Button, "Checkout");
+    wait_idle(&mut h, "topic", || head_branch(&dir) == "topic");
+    assert_eq!(
+        run(&dir, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]),
+        "origin/topic"
+    );
+    h.get_by_role_and_label(Role::TreeItem, "refs/heads/topic");
+
+    // Resetting a branch with commits of its own asks first.
+    std::fs::write(dir.join("local.txt"), "x\n").unwrap();
+    run(&dir, &["add", "local.txt"]);
+    run(&dir, &["commit", "-q", "-m", "Local only"]);
+    let local = run(&dir, &["rev-parse", "topic"]);
+    run(&dir, &["checkout", "-q", "main"]);
+    h.key_press(Key::F5);
+    h.step();
+    wait_until(&mut h, "the reload", loaded);
+    right_click(&mut h, tree_item("refs/remotes/origin/topic"));
+    click(&mut h, Role::MenuItem, "Checkout remote branch...");
+    wait_for_label(&mut h, Role::Label, "'topic'");
+    h.get_by_role_and_label(Role::RadioButton, "Reset local branch with the name:");
+    click(&mut h, Role::Button, "Checkout");
+    wait_for_label(&mut h, Role::Label, "Reset branch");
+    click(&mut h, Role::Button, "No");
+    assert_eq!(run(&dir, &["rev-parse", "topic"]), local);
+    assert_eq!(head_branch(&dir), "main");
+    click(&mut h, Role::Button, "Checkout");
+    click(&mut h, Role::Button, "Yes");
+    wait_idle(&mut h, "the reset", || head_branch(&dir) == "topic");
+    assert_eq!(
+        run(&dir, &["rev-parse", "topic"]),
+        run(&dir, &["rev-parse", "origin/topic"])
+    );
+    clean_up("br-remote", dir);
+}
+
+#[test]
+fn a_dirty_tree_is_kept_on_refusal_and_can_be_stashed_and_popped() {
+    let (mut h, dir) = open_branch_fixture("br-dirty");
+    let changed = LINES.replace("12", "twelve");
+    std::fs::write(dir.join("lines.txt"), &changed).unwrap();
+    double_click(&mut h, tree_item("refs/heads/other"));
+    wait_for_label(&mut h, Role::RadioButton, "Don't change");
+    click(&mut h, Role::Button, "Checkout");
+    wait_until(&mut h, "git's refusal", |app| app.message_text().is_some());
+    let message = h.state().message_text().unwrap().to_owned();
+    assert!(message.contains("would be overwritten"), "{message}");
+    assert_eq!(head_branch(&dir), "main");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("lines.txt")).unwrap(),
+        changed
+    );
+    assert_eq!(run(&dir, &["stash", "list"]), "");
+    // The dialog comes back when the message is closed.
+    click(&mut h, Role::Button, "OK");
+    click(&mut h, Role::RadioButton, "Stash");
+    click(&mut h, Role::Button, "Checkout");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "Apply stashed items to working directory again?",
+    );
+    assert_eq!(head_branch(&dir), "other");
+    assert_ne!(run(&dir, &["stash", "list"]), "");
+    click(&mut h, Role::Button, "Yes");
+    wait_idle(&mut h, "the stash", || {
+        run(&dir, &["stash", "list"]).is_empty()
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.join("lines.txt")).unwrap(),
+        changed.replacen('1', "one", 1)
+    );
+    assert!(h.state().message_text().is_none());
+    clean_up("br-dirty", dir);
+}
+
+#[test]
+fn deleting_asks_only_about_unmerged_branches() {
+    let (mut h, dir) = open_branch_fixture("br-delete");
+    right_click(&mut h, tree_item("refs/heads/feature"));
+    click(&mut h, Role::MenuItem, "Delete branch...");
+    wait_for_label(&mut h, Role::TextInput, "Select branches");
+    assert_eq!(value_of(&h, "Select branches"), "feature");
+    click(&mut h, Role::Button, "Delete");
+    wait_idle(&mut h, "feature to go", || {
+        !branches(&dir).contains(&"feature".to_owned())
+    });
+    assert!(!has(&h, Role::Label, "Delete Confirmation"));
+    assert!(!has(&h, Role::TreeItem, "refs/heads/feature"));
+
+    right_click(&mut h, tree_item("refs/heads/unmerged"));
+    click(&mut h, Role::MenuItem, "Delete branch...");
+    click(&mut h, Role::Button, "Delete");
+    wait_for_label(&mut h, Role::Label, "Delete Confirmation");
+    click(&mut h, Role::Button, "No");
+    assert!(branches(&dir).contains(&"unmerged".to_owned()));
+    click(&mut h, Role::Button, "Delete");
+    click(&mut h, Role::Button, "Yes");
+    wait_idle(&mut h, "unmerged to go", || {
+        !branches(&dir).contains(&"unmerged".to_owned())
+    });
+    assert!(!has(&h, Role::TextInput, "Select branches"));
+
+    // The current branch is refused; a remote one cannot be picked at all.
+    click(&mut h, Role::Button, "Commands");
+    click(&mut h, Role::MenuItem, "Delete branch...");
+    replace_text(&mut h, "Select branches", "main");
+    click(&mut h, Role::Button, "Delete");
+    wait_until(&mut h, "the refusal", |app| app.message_text().is_some());
+    assert!(h.state().message_text().unwrap().contains("currently on"));
+    click(&mut h, Role::Button, "OK");
+    // The drop-down of the box ticks branches in and out.
+    click(&mut h, Role::Button, "Branch list");
+    click(&mut h, Role::CheckBox, "other");
+    assert_eq!(value_of(&h, "Select branches"), "main other");
+    click(&mut h, Role::CheckBox, "main");
+    assert_eq!(value_of(&h, "Select branches"), "other");
+    click(&mut h, Role::Button, "Close");
+    right_click(&mut h, tree_item("refs/remotes/origin/topic"));
+    assert!(
+        h.get_by_role_and_label(Role::MenuItem, "Delete remote branch...")
+            .accesskit_node()
+            .is_disabled()
+    );
+    clean_up("br-delete", dir);
+}
+
+#[test]
+fn renaming_from_the_tree_keeps_the_upstream() {
+    let (mut h, dir) = open_branch_fixture("br-rename");
+    right_click(&mut h, tree_item("refs/heads/feature"));
+    click(&mut h, Role::MenuItem, "Rename branch...");
+    wait_for_label(&mut h, Role::TextInput, "New name");
+    assert_eq!(value_of(&h, "New name"), "feature");
+    replace_text(&mut h, "New name", "main");
+    wait_for_label(&mut h, Role::Label, "a branch named 'main' already exists");
+    assert!(button_disabled(&h, "Rename"));
+    replace_text(&mut h, "New name", "renamed");
+    click(&mut h, Role::Button, "Rename");
+    wait_idle(&mut h, "the rename", || {
+        branches(&dir).contains(&"renamed".to_owned())
+    });
+    assert!(!branches(&dir).contains(&"feature".to_owned()));
+    assert_eq!(
+        run(&dir, &["config", "branch.renamed.merge"]),
+        "refs/heads/feature"
+    );
+    h.get_by_role_and_label(Role::TreeItem, "refs/heads/renamed");
+
+    // F2 on the selected tree item opens the same dialog, Delete the delete dialog.
+    click(&mut h, Role::TreeItem, "refs/heads/renamed");
+    h.key_press(Key::F2);
+    wait_for_label(&mut h, Role::TextInput, "New name");
+    click(&mut h, Role::Button, "Close");
+    click(&mut h, Role::TreeItem, "refs/heads/renamed");
+    h.key_press(Key::Delete);
+    wait_for_label(&mut h, Role::TextInput, "Select branches");
+    assert_eq!(value_of(&h, "Select branches"), "renamed");
+    clean_up("br-rename", dir);
+}
+
+#[test]
+fn an_invalid_name_is_explained_and_normalised_when_the_box_is_left() {
+    let (mut h, dir) = open_branch_fixture("br-name");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    replace_text(&mut h, "Branch name", "bad name");
+    wait_for_label(&mut h, Role::Label, "“bad name” is not valid branch name.");
+    assert!(button_disabled(&h, "Create branch"));
+    // Leaving the box repairs the name.
+    click(&mut h, Role::CheckBox, "Checkout after create");
+    assert_eq!(value_of(&h, "Branch name"), "bad_name");
+    wait_for(&mut h, "the check", |h| {
+        !button_disabled(h, "Create branch")
+    });
+    assert!(!has(
+        &h,
+        Role::Label,
+        "“bad name” is not valid branch name."
+    ));
+    replace_text(&mut h, "Branch name", "feature");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "a branch named 'feature' already exists",
+    );
+    assert!(button_disabled(&h, "Create branch"));
+    // Enter normalises and creates; "Checkout after create" was switched off above.
+    replace_text(&mut h, "Branch name", "two words");
+    h.key_press(Key::Enter);
+    wait_idle(&mut h, "the branch", || {
+        branches(&dir).contains(&"two_words".to_owned())
+    });
+    assert_eq!(head_branch(&dir), "main");
+    clean_up("br-name", dir);
+}
+
+#[test]
+fn a_commit_is_checked_out_detached_from_the_grid_menu() {
+    let (mut h, dir) = open_branch_fixture("br-detach");
+    let id = run(&dir, &["rev-parse", "v1.0^{commit}"]);
+    right_click(&mut h, (Role::ListItem, "Add license"));
+    click(&mut h, Role::MenuItem, "Checkout this commit...");
+    wait_for_label(&mut h, Role::TextInput, "Checkout this revision");
+    assert_eq!(value_of(&h, "Checkout this revision"), id[..10]);
+    click(&mut h, Role::Button, "Checkout");
+    wait_idle(&mut h, "the detached head", || head_branch(&dir) == "HEAD");
+    assert_eq!(run(&dir, &["rev-parse", "HEAD"]), id);
+    h.get_by_role_and_label(Role::Button, "(no branch)");
+    assert_eq!(selected_subject(&h), "Add license");
+    clean_up("br-detach", dir);
+}
+
+#[test]
+fn a_right_clicked_ref_label_narrows_the_menu_to_that_branch() {
+    let (mut h, dir) = open_branch_fixture("br-label");
+    // `feature` is nestled with `origin/feature`; only the clicked one is offered.
+    right_click(&mut h, (Role::Label, "feature"));
+    assert!(!has(&h, Role::MenuItem, "Checkout this commit..."));
+    h.get_by_role_and_label(Role::MenuItem, "Other actions");
+    pick_from_submenu(&mut h, "Rename branch...", "feature");
+    wait_for_label(&mut h, Role::TextInput, "New name");
+    assert_eq!(value_of(&h, "New name"), "feature");
+    assert!(!has(&h, Role::MenuItem, "origin/feature"));
+    click(&mut h, Role::Button, "Close");
+
+    // F2 and Delete in the grid act on the only branch of the selected commit.
+    row(&h, "Unmerged work").click();
+    h.run();
+    h.key_press(Key::F2);
+    wait_for_label(&mut h, Role::TextInput, "New name");
+    assert_eq!(value_of(&h, "New name"), "unmerged");
+    click(&mut h, Role::Button, "Close");
+    row(&h, "Unmerged work").click();
+    h.run();
+    h.key_press(Key::Delete);
+    wait_for_label(&mut h, Role::TextInput, "Select branches");
+    assert_eq!(value_of(&h, "Select branches"), "unmerged");
+    clean_up("br-label", dir);
+}
+
+#[test]
+fn an_orphan_branch_does_not_drop_uncommitted_changes() {
+    let (mut h, dir) = open_branch_fixture("br-orphan");
+    std::fs::write(dir.join("lines.txt"), "changed\n").unwrap();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    replace_text(&mut h, "Branch name", "empty");
+    click(&mut h, Role::CheckBox, "Create orphan");
+    click(&mut h, Role::Button, "Create branch");
+    wait_until(&mut h, "the refusal", |app| app.message_text().is_some());
+    assert!(h.state().message_text().unwrap().contains("lines.txt"));
+    assert_eq!(head_branch(&dir), "main");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("lines.txt")).unwrap(),
+        "changed\n"
+    );
+    run(&dir, &["checkout", "-q", "--", "lines.txt"]);
+    click(&mut h, Role::Button, "OK");
+    click(&mut h, Role::Button, "Create branch");
+    wait_until(&mut h, "the orphan", |app| !app.is_branch_busy());
+    wait_for(&mut h, "the dialog to close", |h| {
+        !has(h, Role::TextInput, "Branch name")
+    });
+    assert_eq!(run(&dir, &["symbolic-ref", "--short", "HEAD"]), "empty");
+    assert!(!dir.join("lines.txt").exists());
+    clean_up("br-orphan", dir);
+}

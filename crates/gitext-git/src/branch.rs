@@ -645,6 +645,21 @@ pub fn is_merged(runner: &GitRunner, branch: &str, into: &str) -> Result<bool> {
     }
 }
 
+/// The best common ancestor of two revisions; `None` if they have no history in common.
+pub fn merge_base(runner: &GitRunner, a: &str, b: &str) -> Result<Option<ObjectId>> {
+    let (a, b) = (
+        resolve_commit(runner, a)?.to_hex(),
+        resolve_commit(runner, b)?.to_hex(),
+    );
+    let args = ["merge-base", &a, &b];
+    let out = runner.run(args)?;
+    match out.code {
+        Some(0) => Ok(ObjectId::from_hex(out.stdout_lossy().trim().as_bytes())),
+        Some(1) => Ok(None),
+        _ => Err(failed(&args, &out)),
+    }
+}
+
 /// git's `error:` / `fatal:` lines without the prefix and the hints.
 fn reason(out: &Output) -> String {
     let stderr = out.stderr_lossy();
