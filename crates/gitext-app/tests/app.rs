@@ -1839,7 +1839,15 @@ fn make_commit_repo(name: &str) -> PathBuf {
 
 /// The app on `dir`, large enough for the dialog; short steps, so two clicks are a double click.
 fn open_app(dir: &Path) -> Harness<'static, GitExtApp> {
-    let app = GitExtApp::with_options(options(None, Some(dir)));
+    open_with(options(None, Some(dir)))
+}
+
+fn open_configured(conf: &Path, dir: &Path) -> Harness<'static, GitExtApp> {
+    open_with(options(Some(conf), Some(dir)))
+}
+
+fn open_with(options: AppOptions) -> Harness<'static, GitExtApp> {
+    let app = GitExtApp::with_options(options);
     let mut h = Harness::builder()
         .with_size(Vec2::new(1400.0, 900.0))
         .with_step_dt(0.05)
@@ -2780,9 +2788,15 @@ fn open_branch_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
         &["push", "-q", "-u", "origin", "main", "feature", "topic"],
     );
     run(&dir, &["branch", "-q", "-D", "topic"]);
-    let h = open_app(&dir);
+    // Most tests are about what a command does, not about its window: close that on success.
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("remote.txt"), CLOSE_ON_SUCCESS).unwrap();
+    let h = open_configured(&conf, &dir);
     (h, dir)
 }
+
+const CLOSE_ON_SUCCESS: &str = "close_process_dialog=yes\n";
 
 fn head_branch(dir: &Path) -> String {
     run(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -3969,15 +3983,10 @@ fn open_remote_fixture(name: &str, prefs: &str) -> (Harness<'static, GitExtApp>,
     drop(h);
     let conf = dir.join(".git/test-conf");
     std::fs::create_dir_all(&conf).unwrap();
+    // A later line wins.
+    let prefs = format!("{CLOSE_ON_SUCCESS}{prefs}");
     std::fs::write(conf.join("remote.txt"), prefs).unwrap();
-    let app = GitExtApp::with_options(options(Some(&conf), Some(&dir)));
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1400.0, 900.0))
-        .with_step_dt(0.05)
-        .build_eframe(|_cc| app);
-    wait_until(&mut h, "the history to load", loaded);
-    h.run();
-    (h, dir)
+    (open_configured(&conf, &dir), dir)
 }
 
 fn hook(dir: &Path, name: &str, script: &str) {
@@ -4141,7 +4150,7 @@ fn a_conflict_of_a_configured_autostash_is_reported() {
 
 #[test]
 fn a_question_stays_on_top_after_a_message_box() {
-    let prefs = "autostash=yes\nkeep_dialog_open=yes\n";
+    let prefs = "autostash=yes\nclose_process_dialog=no\n";
     let (mut h, dir) = open_remote_fixture("fx-layers", prefs);
     // A first question makes the question window older than the process window.
     run(&dir, &["checkout", "-q", "-b", "fresh"]);
@@ -4188,7 +4197,7 @@ fn lines_reported(log: &str) -> usize {
 #[test]
 fn a_flood_of_output_is_taken_over_in_portions_and_capped() {
     const LINES_SENT: usize = 200_000;
-    let (mut h, dir) = open_remote_fixture("fx-flood", "keep_dialog_open=yes\n");
+    let (mut h, dir) = open_remote_fixture("fx-flood", "close_process_dialog=no\n");
     let origin = temp_path("fx-flood-origin");
     let flood = format!("yes {} | head -n {LINES_SENT}", "x".repeat(60));
     hook(&origin.join("hooks"), "pre-receive", &flood);
@@ -4677,4 +4686,30 @@ fn the_overflow_button_lists_the_hidden_items_and_covers_no_button() {
     }
     assert!(narrowed, "no width showed one group only");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_process_window_stays_open_after_success_unless_unticked() {
+    let (h, dir) = open_branch_fixture("rm-keep");
+    drop(h);
+    // With nothing saved: GE's `CloseProcessDialog` is off.
+    let conf = dir.join(".git/test-conf");
+    std::fs::remove_file(conf.join("remote.txt")).unwrap();
+    let mut h = open_configured(&conf, &dir);
+
+    pull_menu(&mut h, "Fetch");
+    wait_remote(&mut h, "the fetch", || true);
+    wait_for_label(&mut h, Role::CheckBox, "Keep dialog open");
+    let keep = h.get_by_role_and_label(Role::CheckBox, "Keep dialog open");
+    assert_eq!(
+        keep.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert!(h.state().process_log().is_some(), "kept open");
+    // Unticking closes the finished window, and is remembered.
+    click(&mut h, Role::CheckBox, "Keep dialog open");
+    assert!(h.state().process_log().is_none());
+    let saved = std::fs::read_to_string(conf.join("remote.txt")).unwrap();
+    assert!(saved.contains("close_process_dialog=yes"), "{saved}");
+    clean_up("rm-keep", dir);
 }

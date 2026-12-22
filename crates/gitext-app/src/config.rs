@@ -229,7 +229,9 @@ pub struct RemotePrefs {
     pub form_pull: PullAction,
     /// `AutoStash` of the pull dialog.
     pub autostash: bool,
-    /// "Keep dialog open" of the process dialog (GE's `CloseProcessDialog`, inverted).
+    /// "Keep dialog open" of the process dialog: GE's `CloseProcessDialog`, inverted, which is
+    /// off by default. Saved under GE's name; the `keep_dialog_open` key of earlier builds is
+    /// ignored, as they wrote `no` without the user having chosen it.
     pub keep_dialog_open: bool,
     /// Ask before pushing a branch that the remote does not have yet.
     pub confirm_new_branch: bool,
@@ -247,7 +249,7 @@ impl Default for RemotePrefs {
             default_pull: PullAction::Merge,
             form_pull: PullAction::Merge,
             autostash: false,
-            keep_dialog_open: false,
+            keep_dialog_open: true,
             confirm_new_branch: true,
             confirm_tracking: true,
             confirm_fetch_prune: true,
@@ -274,7 +276,7 @@ impl RemotePrefs {
                 }
                 "form_pull" => prefs.form_pull = PullAction::parse(value).unwrap_or_default(),
                 "autostash" => prefs.autostash = yes,
-                "keep_dialog_open" => prefs.keep_dialog_open = yes,
+                "close_process_dialog" => prefs.keep_dialog_open = !yes,
                 "confirm_new_branch" => prefs.confirm_new_branch = yes,
                 "confirm_tracking" => prefs.confirm_tracking = yes,
                 "confirm_fetch_prune" => prefs.confirm_fetch_prune = yes,
@@ -294,12 +296,12 @@ impl RemotePrefs {
     pub fn save(&self, dir: &ConfigDir) {
         let yes = |b: bool| if b { "yes" } else { "no" };
         let mut text = format!(
-            "default_pull={}\nform_pull={}\nautostash={}\nkeep_dialog_open={}\n\
+            "default_pull={}\nform_pull={}\nautostash={}\nclose_process_dialog={}\n\
              confirm_new_branch={}\nconfirm_tracking={}\nconfirm_fetch_prune={}\n",
             self.default_pull.name(),
             self.form_pull.name(),
             yes(self.autostash),
-            yes(self.keep_dialog_open),
+            yes(!self.keep_dialog_open),
             yes(self.confirm_new_branch),
             yes(self.confirm_tracking),
             yes(self.confirm_fetch_prune),
@@ -415,7 +417,7 @@ mod tests {
             default_pull: PullAction::FetchPruneAll,
             form_pull: PullAction::Rebase,
             autostash: true,
-            keep_dialog_open: true,
+            keep_dialog_open: false,
             confirm_new_branch: false,
             confirm_tracking: false,
             confirm_fetch_prune: false,
@@ -423,6 +425,10 @@ mod tests {
         };
         prefs.save(&cfg);
         assert_eq!(RemotePrefs::load(&cfg), prefs);
+        // A `no` of an earlier build is not a choice.
+        cfg.write(RemotePrefs::FILE, "keep_dialog_open=no\n")
+            .unwrap();
+        assert!(RemotePrefs::load(&cfg).keep_dialog_open);
         let _ = fs::remove_dir_all(dir);
     }
 
