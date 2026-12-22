@@ -25,7 +25,8 @@ use regex::{Regex, RegexBuilder};
 use crate::browse::{
     Browse, ListScroll, Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
 };
-use crate::ui_chrome::{context_menu, menu_item};
+use crate::copy_menu;
+use crate::ui_chrome::{context_menu, menu_item, menu_separator};
 use crate::windows::{OpenRequest, PathKind, WindowKind};
 
 /// Height of one file row (a 16 px icon and 1 px above and below).
@@ -138,7 +139,7 @@ pub(crate) fn filter_regex(text: &str) -> Option<Regex> {
 }
 
 /// Draw the tab for the selected commit.
-pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>) {
+pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>, work_tree: &Path) {
     let Some(commit) = commit else {
         note(ui, "No revision selected");
         return;
@@ -154,7 +155,7 @@ pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>) {
         "diff_file_list",
         browse,
         |ui, browse| {
-            let open = file_list(ui, &mut browse.diff, commit, files.as_ref());
+            let open = file_list(ui, &mut browse.diff, commit, files.as_ref(), work_tree);
             browse.open = open.or(browse.open.take());
         },
         |ui, browse| {
@@ -257,6 +258,7 @@ fn file_list(
     tab: &mut DiffTab,
     commit: ObjectId,
     files: Option<&Result<Arc<FileList>, String>>,
+    work_tree: &Path,
 ) -> Option<OpenRequest> {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     ui.add_sized(
@@ -375,6 +377,8 @@ fn file_list(
                     if blame.clicked() {
                         open = open_request(WindowKind::Blame, commit, file);
                     }
+                    menu_separator(ui);
+                    copy_menu::paths_submenu(ui, work_tree, &file.path);
                 });
             }
         },

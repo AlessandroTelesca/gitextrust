@@ -20,11 +20,12 @@ use gitext_ui::{Icon, icons};
 use crate::browse::{
     Browse, ListScroll, Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
 };
+use crate::copy_menu;
 use crate::left_panel::{
     CHEVRON_MARGIN, CHEVRON_WIDTH, ICON_TEXT_GAP, ROW_HEIGHT, SELECTION_INSET, paint_chevron,
     row_content_x,
 };
-use crate::ui_chrome::{context_menu, menu_item};
+use crate::ui_chrome::{context_menu, menu_item, menu_separator};
 use crate::windows::{OpenRequest, PathKind, WindowKind};
 
 /// The entries of one directory, folders first.
@@ -164,7 +165,7 @@ fn load_dirs(
 }
 
 /// Draw the tab for the selected commit.
-pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>) {
+pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>, work_tree: &Path) {
     let Some(commit) = commit else {
         note(ui, "No revision selected");
         return;
@@ -186,7 +187,7 @@ pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>) {
         "file_tree_list",
         browse,
         |ui, browse| {
-            let open = tree(ui, &mut browse.tree, commit);
+            let open = tree(ui, &mut browse.tree, commit, work_tree);
             browse.open = open.or(browse.open.take());
         },
         |ui, browse| viewer(ui, browse, commit),
@@ -255,7 +256,7 @@ fn open_request(kind: WindowKind, commit: ObjectId, row: &Row) -> Option<OpenReq
 }
 
 /// The tree pane. Returns a window the user asked for.
-fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) -> Option<OpenRequest> {
+fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId, work_tree: &Path) -> Option<OpenRequest> {
     let problem = match tab.listings.get(&commit).and_then(|m| m.get(Path::new(""))) {
         None => Some("Loading…".to_owned()),
         Some(Err(e)) => Some(e.clone()),
@@ -333,6 +334,8 @@ fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId) -> Option<OpenRequest>
                     if blame.clicked() {
                         open = open_request(WindowKind::Blame, commit, row);
                     }
+                    menu_separator(ui);
+                    copy_menu::paths_submenu(ui, work_tree, &row.path);
                 });
             }
         },

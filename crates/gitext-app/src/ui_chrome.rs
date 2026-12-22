@@ -158,7 +158,7 @@ fn bar_style(style: &mut Style) {
 
 /// Style inside dropdowns: rows are flush (no spacing), the frame only keeps a 2 px top/bottom
 /// padding, the border is the 1 px `#808080` window stroke.
-fn popup_style(style: &mut Style) {
+pub(crate) fn popup_style(style: &mut Style) {
     menu_style(style);
     // `GitExtensionsMenuRenderedBackgroundBrush` (#FDFDFD), not the white window fill.
     style.visuals.window_fill = palette().menu_popup_bg;
@@ -1361,8 +1361,10 @@ fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
                         actions.push(Action::GoTo(id));
                     }
                 }
-                Tab::Diff => diff_tab::show(ui, &mut r.browse, r.selected),
-                Tab::FileTree => tree_tab::show(ui, &mut r.browse, r.selected),
+                Tab::Diff => diff_tab::show(ui, &mut r.browse, r.selected, &r.info.work_tree),
+                Tab::FileTree => {
+                    tree_tab::show(ui, &mut r.browse, r.selected, &r.info.work_tree);
+                }
             }
         });
     if tab != app.tab {

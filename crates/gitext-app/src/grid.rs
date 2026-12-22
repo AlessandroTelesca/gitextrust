@@ -22,6 +22,7 @@ use gitext_ui::widgets;
 use crate::Action;
 use crate::branch_menu::revision_menu;
 use crate::branch_ops::BranchCommand;
+use crate::commit_info::full_message;
 use crate::fmt;
 use crate::graph_paint::{COLUMN_LEFT_MARGIN, cell_metrics, graph_column_width, paint_graph_row};
 use crate::remote_ops::RemoteCommand;
@@ -625,15 +626,17 @@ fn show_inner(
             });
             // A right click selects the commit too, then opens its menu.
             let mut clicked = resp.clicked() || resp.secondary_clicked();
+            // The list holds the body only for recent commits; a right click loads the rest.
+            let message = || full_message(view.detail.full(&rev.id).unwrap_or(rev));
             context_menu(&resp, |ui| {
-                revision_menu(ui, rev.id, &rev.refs, None, actions);
+                revision_menu(ui, rev, &message(), None, actions);
             });
             for (i, (node, name)) in ref_nodes.iter().enumerate() {
                 let r = ui.interact(*node, resp.id.with(("ref", i)), Sense::click());
                 r.widget_info(|| WidgetInfo::labeled(Role::Label, true, *name));
                 clicked |= r.clicked() || r.secondary_clicked();
                 context_menu(&r, |ui| {
-                    revision_menu(ui, rev.id, &rev.refs, Some(name), actions);
+                    revision_menu(ui, rev, &message(), Some(name), actions);
                 });
             }
             if clicked {

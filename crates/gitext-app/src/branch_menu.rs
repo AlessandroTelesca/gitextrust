@@ -7,11 +7,12 @@
 use std::sync::Arc;
 
 use egui::{ScrollArea, Ui};
-use gitext_git::{GitRef, ObjectId, RefKind};
+use gitext_git::{GitRef, RefKind, Revision};
 use gitext_ui::{Icon, widgets};
 
 use crate::Action;
 use crate::branch_ops::BranchCommand;
+use crate::copy_menu;
 use crate::remote_ops::RemoteCommand;
 use crate::ui_chrome::{disabled_submenu, menu_item, menu_separator, submenu};
 
@@ -60,16 +61,17 @@ fn long_list(ui: &mut Ui, len: usize, add: impl FnOnce(&mut Ui)) {
     }
 }
 
-/// The menu of the commit `id` in the grid. With `clicked` (the ref label that was
+/// The menu of the commit `rev` in the grid, whose full message is `message`. With `clicked` (the ref label that was
 /// right-clicked) the branch lists hold that ref only and the advanced entries move into
 /// "Other actions".
 pub(crate) fn revision_menu(
     ui: &mut Ui,
-    id: ObjectId,
-    refs: &[Arc<GitRef>],
+    rev: &Revision,
+    message: &str,
     clicked: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
+    let (id, refs) = (rev.id, &rev.refs);
     let branch = |r: &&Arc<GitRef>| {
         matches!(r.kind, RefKind::LocalBranch | RefKind::RemoteBranch)
             && !r.is_remote_head()
@@ -92,7 +94,7 @@ pub(crate) fn revision_menu(
         .collect();
     let holds_current = refs.iter().any(|r| r.is_checked_out);
 
-    inert(ui, None, "Copy to clipboard");
+    copy_menu::revision_submenu(ui, rev, message);
     menu_separator(ui);
     if !others.is_empty() || !remotes.is_empty() {
         submenu(ui, Some(Icon::BranchCheckout), "Checkout branch...", |ui| {

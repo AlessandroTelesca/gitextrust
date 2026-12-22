@@ -52,6 +52,7 @@ pub mod commit_info;
 mod commit_view;
 mod commit_window;
 pub mod config;
+mod copy_menu;
 pub mod dialogs;
 mod diff_tab;
 pub mod fmt;
