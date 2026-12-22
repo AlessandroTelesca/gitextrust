@@ -160,12 +160,16 @@ impl CheckoutPrefs {
 pub struct GridPrefs {
     /// GE's `RevisionGraphShowArtificialCommits`: the working directory and commit index rows.
     pub show_artificial_commits: bool,
+    /// GE's `RevisionGraphDrawNonRelativesTextGray`: gray the text of the rows that are not
+    /// ancestors of HEAD (their graph lanes are gray either way).
+    pub draw_non_relatives_text_gray: bool,
 }
 
 impl Default for GridPrefs {
     fn default() -> Self {
         Self {
             show_artificial_commits: true,
+            draw_non_relatives_text_gray: false,
         }
     }
 }
@@ -181,6 +185,8 @@ impl GridPrefs {
             match line.trim() {
                 "show_artificial_commits=yes" => prefs.show_artificial_commits = true,
                 "show_artificial_commits=no" => prefs.show_artificial_commits = false,
+                "draw_non_relatives_text_gray=yes" => prefs.draw_non_relatives_text_gray = true,
+                "draw_non_relatives_text_gray=no" => prefs.draw_non_relatives_text_gray = false,
                 _ => {}
             }
         }
@@ -462,6 +468,19 @@ mod tests {
         cfg.write(RemotePrefs::FILE, "keep_dialog_open=no\n")
             .unwrap();
         assert!(RemotePrefs::load(&cfg).keep_dialog_open);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn grid_preferences_gray_non_relative_text_only_when_asked() {
+        let dir = temp("grid");
+        let cfg = ConfigDir::new(&dir);
+        assert!(!GridPrefs::load(&cfg).draw_non_relatives_text_gray);
+        cfg.write(GridPrefs::FILE, "draw_non_relatives_text_gray=yes\n")
+            .unwrap();
+        let prefs = GridPrefs::load(&cfg);
+        assert!(prefs.draw_non_relatives_text_gray);
+        assert!(prefs.show_artificial_commits);
         let _ = fs::remove_dir_all(dir);
     }
 

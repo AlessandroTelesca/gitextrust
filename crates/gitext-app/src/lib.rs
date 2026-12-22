@@ -320,11 +320,14 @@ impl GitExtApp {
                 // Always the root: `request_repaint` from a thread would hit whichever window is
                 // being drawn at that moment.
                 let prefs = self.options.config_dir.as_ref().map(GridPrefs::load);
-                let show_artificial = prefs.unwrap_or_default().show_artificial_commits;
-                self.repo = Some(RepoView::open(info, show_artificial, move || {
-                    wake_ctx.request_repaint_of(ViewportId::ROOT);
-                }));
+                let prefs = prefs.unwrap_or_default();
+                self.repo = Some(RepoView::open(
+                    info,
+                    prefs.show_artificial_commits,
+                    move || wake_ctx.request_repaint_of(ViewportId::ROOT),
+                ));
                 self.grid = GridState::default();
+                self.grid.non_relatives_text_gray = prefs.draw_non_relatives_text_gray;
                 ctx.request_repaint();
             }
             Err(e) => {

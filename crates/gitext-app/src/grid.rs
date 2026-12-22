@@ -16,7 +16,7 @@ use egui::{
 };
 use gitext_git::{GitRef, ObjectId, RefKind as GitRefKind};
 use gitext_graph::{PaintOptions, PaintRow, RevisionGraphDrawStyle};
-use gitext_ui::theme::{RefKind, metrics, palette};
+use gitext_ui::theme::{Palette, RefKind, metrics, palette};
 use gitext_ui::widgets;
 
 use crate::Action;
@@ -62,6 +62,8 @@ pub struct GridState {
     divider_drag: Option<&'static str>,
     /// Whether the grid had keyboard focus in the last frame.
     pub focused: bool,
+    /// Gray the text of rows that are not ancestors of HEAD (`draw_non_relatives_text_gray`).
+    pub non_relatives_text_gray: bool,
 }
 
 impl Default for GridState {
@@ -77,6 +79,7 @@ impl Default for GridState {
             last_row_right: 0.0,
             divider_drag: None,
             focused: false,
+            non_relatives_text_gray: false,
         }
     }
 }
@@ -85,6 +88,18 @@ impl GridState {
     /// Scroll so that `row` is visible on the next frame.
     pub fn reveal_row(&mut self, row: usize) {
         self.reveal = Some(row);
+    }
+}
+
+/// The text colour of a row. A selected row of the focused grid reads on the highlight; `grayed`
+/// is for a row that is not an ancestor of HEAD, with the setting that grays its text.
+fn row_text_color(p: &Palette, highlighted: bool, grayed: bool) -> Color32 {
+    if highlighted {
+        p.grid_row_selected_text
+    } else if grayed {
+        p.grid_text_non_relative
+    } else {
+        p.text
     }
 }
 
@@ -568,13 +583,11 @@ fn show_inner(
             painter.rect_filled(rect, 0.0, bg);
             let Some(rev) = rev else { continue };
 
-            let text_color = if selected && has_focus {
-                p.grid_row_selected_text
-            } else if !vr.relative {
-                p.grid_text_non_relative
-            } else {
-                p.text
-            };
+            let text_color = row_text_color(
+                p,
+                selected && has_focus,
+                st.non_relatives_text_gray && !vr.relative,
+            );
             let cy = rect.center().y;
 
             if let Some(pr) = &vr.paint {
@@ -842,6 +855,15 @@ mod tests {
                 .iter()
                 .all(|g| matches!(g, RefGroup::Single(_)))
         );
+    }
+
+    #[test]
+    fn rows_that_are_not_ancestors_of_head_keep_the_normal_text_colour_by_default() {
+        let p = palette();
+        assert!(!GridState::default().non_relatives_text_gray);
+        assert_eq!(row_text_color(p, false, false), p.text);
+        assert_eq!(row_text_color(p, false, true), p.grid_text_non_relative);
+        assert_eq!(row_text_color(p, true, true), p.grid_row_selected_text);
     }
 
     #[test]
