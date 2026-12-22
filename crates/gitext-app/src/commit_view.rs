@@ -794,6 +794,18 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             let title = "Conflict markers";
             dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons)
         }
+        Prompt::ConflictedUnstage { conflicted, .. } => {
+            let names: Vec<String> = conflicted.iter().map(display).collect();
+            let text = format!(
+                "{} file(s) are in a merge conflict; unstaging drops the conflict state (git will \
+                 no longer see the conflict). Unstage anyway?\n\n{}",
+                conflicted.len(),
+                names.join("\n")
+            );
+            let buttons = [("Unstage anyway", idle), ("Cancel", true)];
+            let title = "Merge conflicts";
+            dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons)
+        }
     };
     let Some(answer) = answer else {
         w.prompt = Some(prompt);
@@ -821,6 +833,7 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             },
             Some(0),
         ) => w.stage_with_markers(paths, then_commit),
+        (Prompt::ConflictedUnstage { paths, .. }, Some(0)) => w.unstage_conflicted(paths),
         _ => {}
     }
 }

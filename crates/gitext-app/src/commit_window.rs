@@ -151,7 +151,11 @@ enum Write {
         /// Conflicted files may be staged with their conflict markers.
         confirmed: bool,
     },
-    Unstage(Vec<PathBuf>),
+    Unstage {
+        paths: Vec<PathBuf>,
+        /// The state of a conflict may be dropped.
+        confirmed: bool,
+    },
     StageLines(Arc<FileDiff>, Lines),
     UnstageLines(Arc<FileDiff>, Lines),
     ResetLines(Arc<FileDiff>, Lines),
@@ -171,6 +175,11 @@ enum Written {
     ConflictMarkers {
         paths: Vec<PathBuf>,
         marked: Vec<PathBuf>,
+    },
+    /// Nothing was unstaged: `conflicted` of `paths` are in a merge conflict.
+    ConflictedUnstage {
+        paths: Vec<PathBuf>,
+        conflicted: Vec<PathBuf>,
     },
     /// A title and a text for a message box.
     Problem(&'static str, String),
@@ -214,6 +223,10 @@ pub(crate) enum Prompt {
         paths: Vec<PathBuf>,
         marked: Vec<PathBuf>,
         then_commit: bool,
+    },
+    ConflictedUnstage {
+        paths: Vec<PathBuf>,
+        conflicted: Vec<PathBuf>,
     },
 }
 
@@ -392,9 +405,9 @@ fn has_conflict_markers(file: &Path) -> bool {
     })
 }
 
-/// Those of `paths` that are in a conflict and still hold its markers. Asks git, as a merge may
-/// have happened since the lists were read.
-fn unresolved_among(runner: &GitRunner, paths: &[PathBuf]) -> gitext_git::Result<Vec<PathBuf>> {
+/// Those of `paths` that are in a merge conflict. Asks git, as a merge may have happened since the
+/// lists were read.
+fn unmerged_among(runner: &GitRunner, paths: &[PathBuf]) -> gitext_git::Result<Vec<PathBuf>> {
     // `<mode> <object> <stage>\t<path>` for every stage of an unmerged path.
     let out = runner.run_ok(["ls-files", "-u", "-z"])?;
     let unmerged: HashSet<&[u8]> = out
@@ -405,9 +418,15 @@ fn unresolved_among(runner: &GitRunner, paths: &[PathBuf]) -> gitext_git::Result
     Ok(paths
         .iter()
         .filter(|p| unmerged.contains(p.as_os_str().as_bytes()))
-        .filter(|p| has_conflict_markers(&runner.cwd().join(p)))
         .cloned()
         .collect())
+}
+
+/// Those of `paths` that are in a conflict and still hold its markers.
+fn unresolved_among(runner: &GitRunner, paths: &[PathBuf]) -> gitext_git::Result<Vec<PathBuf>> {
+    let mut paths = unmerged_among(runner, paths)?;
+    paths.retain(|p| has_conflict_markers(&runner.cwd().join(p)));
+    Ok(paths)
 }
 
 fn perform(runner: &GitRunner, write: Write) -> Written {
@@ -424,7 +443,18 @@ fn perform(runner: &GitRunner, write: Write) -> Written {
                 Err(e) => ("Stage", Err(e)),
             }
         }
-        Write::Unstage(paths) => ("Unstage", unstage_paths(runner, &paths)),
+        Write::Unstage { paths, confirmed } => {
+            let conflicted = if confirmed {
+                Ok(Vec::new())
+            } else {
+                unmerged_among(runner, &paths)
+            };
+            match conflicted {
+                Ok(c) if c.is_empty() => ("Unstage", unstage_paths(runner, &paths)),
+                Ok(conflicted) => return Written::ConflictedUnstage { paths, conflicted },
+                Err(e) => ("Unstage", Err(e)),
+            }
+        }
         Write::StageLines(diff, lines) => {
             let title = "Stage selected lines";
             return perform_on_lines(runner, title, Side::Unstaged, stage_lines, &diff, &lines);
@@ -671,6 +701,9 @@ impl CommitWindow {
                                 marked,
                                 then_commit,
                             });
+                        }
+                        Written::ConflictedUnstage { paths, conflicted } => {
+                            self.prompt = Some(Prompt::ConflictedUnstage { paths, conflicted });
                         }
                         Written::Problem(title, text) => self.inform(title, text, Icon::Warning),
                     }
@@ -924,8 +957,19 @@ impl CommitWindow {
                 paths,
                 confirmed: false,
             },
-            Side::Staged => Write::Unstage(paths),
+            Side::Staged => Write::Unstage {
+                paths,
+                confirmed: false,
+            },
         })
+    }
+
+    /// The answer to [`Prompt::ConflictedUnstage`].
+    pub(crate) fn unstage_conflicted(&mut self, paths: Vec<PathBuf>) {
+        self.write(Write::Unstage {
+            paths,
+            confirmed: true,
+        });
     }
 
     /// The answer to [`Prompt::ConflictMarkers`]: stage, marking the files resolved.

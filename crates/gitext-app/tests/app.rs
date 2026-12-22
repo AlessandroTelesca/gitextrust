@@ -2531,6 +2531,51 @@ fn conflicted_files_show_the_banner_and_are_not_resolved_without_asking() {
 }
 
 #[test]
+fn unstaging_a_conflicted_file_asks_before_the_conflict_is_dropped() {
+    const QUESTION: &str = "1 file(s) are in a merge conflict; unstaging drops the conflict state \
+                            (git will no longer see the conflict). Unstage anyway?\n\na.txt";
+    let dir = make_conflict_repo("commit-unstage-conflict");
+    std::fs::write(dir.join("c.txt"), "new\n").unwrap();
+    run(&dir, &["add", "c.txt"]);
+    let unmerged = || run(&dir, &["ls-files", "-u"]);
+    let before = unmerged();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "b.txt"], &["a.txt", "c.txt"]);
+    let refuse = |h: &mut Harness<'_, GitExtApp>| {
+        wait_for_label(h, Role::Label, QUESTION);
+        click(h, Role::Button, "Cancel");
+        h.run();
+        assert_eq!(unmerged(), before);
+        assert_eq!(files(h, STAGED), ["a.txt", "c.txt"]);
+    };
+
+    dialog_button(&h, "Unstage all").click();
+    refuse(&mut h);
+    click_file(&mut h, STAGED, "a.txt");
+    h.key_press(Key::U);
+    refuse(&mut h);
+    double_click_file(&mut h, STAGED, "a.txt");
+    refuse(&mut h);
+    click_file(&mut h, STAGED, "a.txt");
+    dialog_button(&h, "Unstage").click();
+    refuse(&mut h);
+
+    // A file without a conflict is unstaged as before.
+    double_click_file(&mut h, STAGED, "c.txt");
+    wait_files(&mut h, &["a.txt", "b.txt", "c.txt"], &["a.txt"]);
+    assert!(!has(&h, Role::Label, QUESTION));
+
+    dialog_button(&h, "Unstage all").click();
+    wait_for_label(&mut h, Role::Label, QUESTION);
+    click(&mut h, Role::Button, "Unstage anyway");
+    wait_files(&mut h, &["a.txt", "b.txt", "c.txt"], &[]);
+    let left = unmerged();
+    assert!(!left.contains("a.txt") && left.contains("b.txt"), "{left}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_answer_given_while_git_runs_does_not_commit_later() {
     use std::os::unix::fs::PermissionsExt;
 
