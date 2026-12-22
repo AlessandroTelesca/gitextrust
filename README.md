@@ -5,7 +5,7 @@
 
 <p align="center">
   A native Rust rewrite of <a href="https://github.com/gitextensions/gitextensions">Git Extensions</a> for Linux.<br>
-  <b>Early stage: today it is a read-only repository browser.</b>
+  <b>Early stage: browse, diff, commit, branch, fetch, pull and push. Some everyday commands are still missing.</b>
 </p>
 
 <p align="center">
@@ -20,10 +20,11 @@
 
 ## What it is
 
-gitextrust brings the Git Extensions browse window to Linux as a native program written in Rust with
-[egui](https://github.com/emilk/egui). It runs your installed `git` for every repository operation.
+gitextrust brings the Git Extensions browse window and its main dialogs to Linux as a native program
+written in Rust with [egui](https://github.com/emilk/egui). It runs your installed `git` for every
+repository operation.
 
-- **Small:** the portable release build is a single binary of about 11 MB that needs glibc 2.28 or
+- **Small:** the portable release build is a single binary of about 15 MB that needs glibc 2.28 or
   newer.
 - **Quick on big histories:** a 23,000-commit log is read and laid out in about 0.16 s
   (`gitextrust --bench-load`, on the author's desktop).
@@ -33,33 +34,75 @@ This is an independent project. It is not affiliated with or endorsed by the Git
 
 ## Status and roadmap
 
-- [x] **Phase A:** foundation and read-only browse window with commit graph (now in visual polish)
-- [ ] **Phase B:** diff viewer, blame and file history
-- [ ] **Phase C:** commit dialog with hunk and line staging
-- [ ] **Phase D:** branch actions
-- [ ] **Phase E:** remote actions: fetch, pull and push
+- [x] **Phase A:** foundation and browse window with commit graph
+- [x] **Phase B:** diff viewer, file tree, blame and file history
+- [x] **Phase C:** commit dialog with line staging
+- [x] **Phase D:** branch actions
+- [x] **Phase E:** remote actions: fetch, pull and push
 
-gitextrust cannot yet show diffs or change a repository. The menus and toolbar already follow Git
-Extensions, so you will see entries such as Commit, Pull and Push. They do nothing yet: menu entries
-are greyed out, and toolbar buttons say "not implemented yet" in their tooltips.
+All five phases are built. This is still not the whole of Git Extensions. The menus and toolbar
+follow it, so you will also see entries for things that do nothing yet: menu entries are greyed out,
+and toolbar buttons say "not implemented yet" in their tooltips. Still missing, among others:
+
+- merge, rebase (other than pull with rebase), cherry-pick, revert and reset of a branch
+- stashes, and creating or deleting tags
+- cloning or creating a repository, and managing remotes
+- pushing multiple branches at once
+- a mergetool: solve conflicts in an editor or with `git mergetool`, then stage the files
+- submodule and worktree management
+- a settings dialog
 
 ## What works today
+
+### Browsing
 
 - **Commit graph** with coloured lanes over all branches, remotes and tags.
 - **Ref labels** in the grid; a local branch and its remote branch share one label.
 - **Commit details:** author, committer, dates, hash, full message, and clickable parent and child
   links.
-- **Side panel** with a tree of branches, remotes and tags. Selecting a ref jumps to its commit, and
-  the search box finds refs by name.
-- **Keyboard navigation** in the grid (arrows, Page Up/Down, Home, End) and resizable author, date and
-  hash columns.
+- **Side panel** with a tree of branches, remotes and tags, with ahead/behind counts beside branches.
+  Selecting a ref jumps to its commit, and the search box finds refs by name.
 - **Opening repositories** from the command line (`gitextrust [PATH]`), the Open dialog (Ctrl+O), or
-  the list of recent repositories, which you can search on the start page.
-- **Refresh** with F5.
+  the list of recent repositories, which you can search on the start page. F5 refreshes.
+
+### Diff, blame and history
+
+- **Diff tab:** the files a commit changed against its first parent, with a file filter (regular
+  expression), and the patch in Git Extensions' colours with changes inside a line highlighted.
+- **File tree tab:** the files of the selected commit and their contents.
+- **Blame window:** author and date beside each block of lines, and blame of an earlier revision.
+- **File history window:** the commits that touched a file, across renames, with the commit, diff,
+  contents and blame of each.
+
+### Commit (Ctrl+Space)
+
+- Unstaged and staged file lists with the diff of the selected file.
+- Stage and unstage whole files or selected lines (`S` and `U`), and reset them (`R`).
+- Commit and amend, with support for `commit.template`.
+- A banner for merge conflicts. Symbolic links and submodules are staged as whole files only.
+
+### Branches
+
+- Create (Ctrl+B), checkout (Ctrl+.), rename and delete, from the Commands menu, the context menus of
+  the grid and side panel, and the toolbar's branch list.
+- Checkout of a local branch, of a remote branch with tracking, or of a commit as a detached head.
+  Local changes can be kept, merged, stashed (with an offer to apply them again) or reset.
+- A warning before deleting a branch that is not merged.
+
+### Fetch, pull and push
+
+- **Pull button** with a default action you choose (merge, rebase, fetch or fetch all), and the Pull
+  (Ctrl+Down) and Push (Ctrl+Up) dialogs.
+- Push of branches and tags, setting the upstream, force with lease, and deleting remote branches.
+- After a rejected push, an offer to pull and push again or to force with lease.
+- A window with the progress and log of the running command, which you can abort.
+- **Passwords and passphrases** are asked for in the app and never stored; your own credential and
+  askpass helpers keep working.
 
 ## Screenshots
 
-gitextrust browsing its own repository.
+gitextrust browsing its own repository. The diff view and the commit, branch and remote dialogs are
+not pictured yet.
 
 <table>
   <tr>
