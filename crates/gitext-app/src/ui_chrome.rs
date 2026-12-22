@@ -5,6 +5,8 @@
 //!
 //! Paths in comments are relative to `src/app/GitUI.Avalonia/` of the C# port.
 
+use std::path::PathBuf;
+
 use egui::containers::menu::{
     MenuButton, MenuConfig, MenuState, SubMenu, SubMenuButton, menu_style,
 };
@@ -956,45 +958,110 @@ fn filter_label(ui: &mut Ui, text: &str) {
     ui.add_space(3.0);
 }
 
+/// The items of the filter toolbar's two groups, as the overflow drop-down lists them.
+const BRANCH_ITEMS: [(Icon, &str); 5] = [
+    (Icon::Filter, "Advanced filter"),
+    (Icon::File, "Show reflog"),
+    (Icon::BranchLocal, "Show branches"),
+    (Icon::BranchLocal, "Branch filter"),
+    (Icon::Filter, "Branch type"),
+];
+const TEXT_ITEMS: [(Icon, &str); 3] = [
+    (Icon::Filter, "Revision filter"),
+    (Icon::Filter, "Filter type"),
+    (Icon::Merge, "Show only first parent"),
+];
+
 /// Placeholder for GE's second toolbar, `UserControls/FilterToolBar.axaml` (inert in phase A):
-/// advanced filter, reflog, branch filter, text filter. Groups that do not fit are replaced by
-/// the `»` overflow button, like the C# `NativeToolStrip` does.
+/// advanced filter, reflog, branch filter, text filter. Groups that do not fit are listed by the
+/// `»` overflow button, like the C# `NativeToolStrip` does.
 fn filter_strip(ui: &mut Ui) {
     const GROUP_BRANCH: f32 = 32.0 + 23.0 + 32.0 + 60.0 + FILTER_BOX_WIDTH + 32.0;
     const GROUP_TEXT: f32 = 6.0 + 40.0 + FILTER_BOX_WIDTH + 32.0 + 23.0;
-    let right = ui.max_rect().right();
-    let mut clipped = false;
-    if ui.available_width() >= GROUP_BRANCH {
+    const OVERFLOW_WIDTH: f32 = 20.0;
+    // Items past the edge widen `max_rect`, not what is visible.
+    let edge = ui.max_rect().right().min(ui.clip_rect().right());
+    // The `»` button takes its room from the groups once it is needed.
+    let reserved = if ui.available_width() >= GROUP_BRANCH + GROUP_TEXT {
+        0.0
+    } else {
+        OVERFLOW_WIDTH
+    };
+    let branch_fits = ui.available_width() >= GROUP_BRANCH + reserved;
+    if branch_fits {
         split_button(ui, Icon::Filter, None, &not_yet("Advanced filter"));
         widgets::toolbar_button(ui, Icon::File, &not_yet("Show reflog"));
         split_button(ui, Icon::BranchLocal, None, &not_yet("Show branches"));
         filter_label(ui, "Branches:");
         filter_box(ui, &not_yet("Branch filter"));
         split_button(ui, Icon::Filter, None, &not_yet("Branch type"));
-    } else {
-        clipped = true;
     }
-    if !clipped && ui.available_width() >= GROUP_TEXT {
+    let text_fits = branch_fits && ui.available_width() >= GROUP_TEXT + reserved;
+    if text_fits {
         widgets::toolbar_separator(ui);
         filter_label(ui, "Filter:");
         filter_box(ui, &not_yet("Revision filter"));
         split_button(ui, Icon::Filter, None, &not_yet("Filter type"));
         widgets::toolbar_button(ui, Icon::Merge, &not_yet("Show only first parent"));
-    } else {
-        clipped = true;
     }
-    if clipped {
-        ui.painter().text(
-            pos2(right - 10.0, ui.max_rect().center().y),
-            Align2::CENTER_CENTER,
-            "»",
-            ui_font(),
-            if ui.is_enabled() {
-                palette().text
-            } else {
-                palette().button_disabled_text
-            },
-        );
+    if text_fits {
+        return;
+    }
+    // At the right end. In a narrow window it takes the place of the button cut off there.
+    let rect = Rect::from_min_size(
+        pos2(
+            edge - OVERFLOW_WIDTH,
+            ui.max_rect().center().y - metrics::TOOLBAR_BUTTON_HEIGHT / 2.0,
+        ),
+        vec2(OVERFLOW_WIDTH, metrics::TOOLBAR_BUTTON_HEIGHT),
+    );
+    let button = ui.interact(rect, ui.scope_id().with("overflow"), Sense::click());
+    let enabled = ui.is_enabled();
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "More toolbar items"));
+    let p = palette();
+    let hot = enabled && (button.hovered() || button.has_focus());
+    let bg = if hot { p.toolbar_hover_bg } else { p.window_bg };
+    ui.painter().rect_filled(rect, 0.0, bg);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "»",
+        ui_font(),
+        if enabled {
+            p.text
+        } else {
+            p.button_disabled_text
+        },
+    );
+    Popup::menu(&button).style(popup_style).show(|ui| {
+        let branch: &[(Icon, &str)] = if branch_fits { &[] } else { &BRANCH_ITEMS };
+        let entry = |ui: &mut Ui, &(icon, text): &(Icon, &str)| {
+            menu_item(ui, Some(icon), text, None, false).on_hover_text(not_yet(text));
+        };
+        branch.iter().for_each(|item| entry(ui, item));
+        if !branch.is_empty() {
+            menu_separator(ui);
+        }
+        TEXT_ITEMS.iter().for_each(|item| entry(ui, item));
+    });
+}
+
+/// The drop-down of the working directory button (GE's `WorkingDirectoryToolStripSplitButton`):
+/// the recent repositories and the open dialog.
+fn work_dir_dropdown(ui: &mut Ui, recent: &[PathBuf], actions: &mut Vec<Action>) {
+    for path in recent {
+        let text = path.display().to_string();
+        if menu_item(ui, Some(Icon::RecentRepos), &text, None, true).clicked() {
+            actions.push(Action::OpenPath(path.clone()));
+            ui.close();
+        }
+    }
+    if !recent.is_empty() {
+        menu_separator(ui);
+    }
+    if menu_item(ui, Some(Icon::FolderOpen), "Open...", None, true).clicked() {
+        actions.push(Action::OpenDialog);
+        ui.close();
     }
 }
 
@@ -1046,7 +1113,10 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             split_button(ui, Icon::Submodules, None, &not_yet("Submodules"));
             split_button(ui, Icon::Worktree, None, &not_yet("Worktrees"));
             if let Some((short, full)) = work_dir.as_ref() {
-                split_button(ui, Icon::FolderOpen, Some(short), full);
+                let button = split_button(ui, Icon::FolderOpen, Some(short), full);
+                Popup::menu(&button)
+                    .style(popup_style)
+                    .show(|ui| work_dir_dropdown(ui, app.recent.paths(), actions));
             }
             if let Some(branch) = branch.as_deref() {
                 let tooltip = "Change current branch (Ctrl+.)";
