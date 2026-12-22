@@ -163,6 +163,8 @@ pub(crate) struct CheckoutDialog {
     changes: LocalChanges,
     set_default: bool,
     error: Option<String>,
+    /// Give the branch box the keyboard when the dialog opens (GE's `Branches.Focus()`).
+    focus: bool,
 }
 
 pub(crate) struct DeleteDialog {
@@ -316,6 +318,7 @@ impl Dialog {
             changes,
             set_default: false,
             error: None,
+            focus: true,
         }))
     }
 
@@ -840,6 +843,11 @@ impl CheckoutDialog {
                 items,
             )
         });
+        // The first pass of a new window only measures it, and takes no focus.
+        if self.focus && !ui.is_sizing_pass() && ui.is_enabled() {
+            field.request_focus();
+            self.focus = false;
+        }
         if field.changed() {
             self.error = None;
         }

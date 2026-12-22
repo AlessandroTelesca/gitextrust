@@ -4405,3 +4405,39 @@ fn enter_presses_the_default_button_of_a_question_and_escape_cancels_it() {
     }
     clean_up("dflt-choice", dir);
 }
+
+/// Type into whatever has the keyboard.
+fn type_keys(h: &mut Harness<'_, GitExtApp>, text: &str) {
+    h.event(egui::Event::Text(text.to_owned()));
+    h.run();
+}
+
+#[test]
+fn branch_dialogs_open_with_the_keyboard_in_their_first_box() {
+    let (mut h, dir) = open_branch_fixture("br-focus");
+    press(&mut h, Modifiers::COMMAND, Key::Period);
+    wait_for_label(&mut h, Role::TextInput, "Select branch");
+    h.run();
+    type_keys(&mut h, "other");
+    assert_eq!(value_of(&h, "Select branch"), "other");
+    h.key_press(Key::Enter);
+    wait_idle(&mut h, "the checkout", || head_branch(&dir) == "other");
+
+    press(&mut h, Modifiers::COMMAND, Key::B);
+    wait_for_label(&mut h, Role::TextInput, "Branch name");
+    h.run();
+    // The proposed name is selected too.
+    type_keys(&mut h, "fresh");
+    assert_eq!(value_of(&h, "Branch name"), "fresh");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    h.run();
+
+    // Rename: the name is selected, so typing replaces it.
+    right_click(&mut h, tree_item("refs/heads/feature"));
+    click(&mut h, Role::MenuItem, "Rename branch...");
+    wait_for_label(&mut h, Role::TextInput, "New name");
+    h.run();
+    type_keys(&mut h, "renamed");
+    assert_eq!(value_of(&h, "New name"), "renamed");
+    clean_up("br-focus", dir);
+}
