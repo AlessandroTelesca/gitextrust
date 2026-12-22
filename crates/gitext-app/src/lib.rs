@@ -73,6 +73,7 @@ mod ui_chrome;
 mod windows;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use egui::{Context, Key, Modifiers, Panel, ViewportId};
 use gitext_git::{GitError, discover};
@@ -245,6 +246,10 @@ impl GitExtApp {
         if !self.styled {
             fonts::install(ctx);
             theme::apply(ctx);
+            ctx.on_end_pass(
+                "restore_menu_focus",
+                Arc::new(|ui| ui_chrome::restore_menu_focus(ui.ctx())),
+            );
             self.styled = true;
         }
     }

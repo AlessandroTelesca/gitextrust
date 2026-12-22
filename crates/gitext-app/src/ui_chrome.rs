@@ -6,14 +6,15 @@
 //! Paths in comments are relative to `src/app/GitUI.Avalonia/` of the C# port.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use egui::containers::menu::{
     MenuButton, MenuConfig, MenuState, SubMenu, SubMenuButton, menu_style,
 };
 use egui::{
-    Align, Align2, Color32, FontFamily, FontId, Frame, Id, Layout, Margin, Panel, PanelState,
-    Popup, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui, UiBuilder,
-    Vec2, WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, Context, FontFamily, FontId, Frame, Id, LayerId, Layout, Margin, Panel,
+    PanelState, Popup, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui,
+    UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
@@ -213,10 +214,87 @@ fn header_shape(rect: Rect, open: bool) -> Shape {
 }
 
 /// A right-click menu in the look of the dropdowns.
+///
+/// Clicking an entry (or Escape) takes the keyboard from the list whose menu it is, and egui does
+/// not give it back, so that list is remembered while the menu is open and
+/// [`restore_menu_focus`] focuses it again.
 pub(crate) fn context_menu(response: &Response, content: impl FnOnce(&mut Ui)) {
-    Popup::context_menu(response)
+    let ctx = &response.ctx;
+    let popup = Popup::default_response_id(response);
+    let shown = Popup::context_menu(response)
         .style(popup_style)
         .show(content);
+    if shown.is_none() {
+        return;
+    }
+    let key = menu_focus_key(ctx);
+    if Popup::is_id_open(ctx, popup) {
+        // Not a widget of the menu itself, which its arrow keys can focus.
+        let focus = ctx.memory(|m| m.focused()).filter(|&id| {
+            ctx.read_response(id)
+                .is_some_and(|r| r.layer_id == response.layer_id)
+        });
+        if let Some(focus) = focus {
+            let saved = MenuFocus {
+                popup,
+                focus,
+                layer: response.layer_id,
+                passes_after_close: None,
+            };
+            ctx.data_mut(|d| d.insert_temp(key, saved));
+        }
+    } else if let Some(mut saved) = ctx.data(|d| d.get_temp::<MenuFocus>(key))
+        && saved.popup == popup
+    {
+        // A dialog that the pick opens is first drawn in the next pass, and counts as modal in
+        // the one after that.
+        saved.passes_after_close = Some(2);
+        ctx.data_mut(|d| d.insert_temp(key, saved));
+        ctx.request_repaint();
+    }
+}
+
+/// Who had the keyboard under the context menu of a window.
+#[derive(Clone, Copy)]
+struct MenuFocus {
+    popup: Id,
+    focus: Id,
+    layer: LayerId,
+    /// `None` while the menu is open, then the passes left before the keyboard is handed back.
+    passes_after_close: Option<u8>,
+}
+
+fn menu_focus_key(ctx: &Context) -> Id {
+    Id::unique(("menu_focus", ctx.viewport_id()))
+}
+
+/// Run at the end of every pass: after a context menu has closed, give the keyboard back to the
+/// list it belonged to. A dialog the pick opened comes first; the list gets the keyboard when the
+/// dialog is gone. Whatever else took the keyboard by then keeps it.
+pub(crate) fn restore_menu_focus(ctx: &Context) {
+    let key = menu_focus_key(ctx);
+    let Some(mut saved) = ctx.data(|d| d.get_temp::<MenuFocus>(key)) else {
+        return;
+    };
+    let Some(passes) = saved.passes_after_close else {
+        return;
+    };
+    if passes > 0 {
+        saved.passes_after_close = Some(passes - 1);
+        ctx.data_mut(|d| d.insert_temp(key, saved));
+        ctx.request_repaint();
+        return;
+    }
+    if !ctx.memory(|m| m.allows_interaction(saved.layer)) {
+        // Under a modal dialog. Look again: closing it need not cause the pass that would notice.
+        ctx.request_repaint_after(Duration::from_millis(100));
+        return;
+    }
+    ctx.data_mut(|d| d.remove::<MenuFocus>(key));
+    if ctx.memory(|m| m.focused()).is_none() {
+        ctx.memory_mut(|m| m.request_focus(saved.focus));
+        ctx.request_repaint();
+    }
 }
 
 /// A top-level menu: a 19 px high header with 8 px side padding and a dropdown.

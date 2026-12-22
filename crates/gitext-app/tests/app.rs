@@ -5140,3 +5140,107 @@ fn artificial_rows_can_be_switched_off() {
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(conf);
 }
+
+/// Press `key` once the frames that follow a closed menu are over.
+fn press_settled(h: &mut Harness<'_, GitExtApp>, key: Key) {
+    h.run();
+    h.key_press(key);
+    h.run();
+}
+
+#[test]
+fn the_grid_keeps_the_keyboard_after_its_context_menu() {
+    let (mut h, dir) = open_fixture("menu-focus-grid");
+    row(&h, "Main continues").click();
+    h.run();
+    let after = |h: &Harness<'_, GitExtApp>, was: &str| {
+        let now = selected_subject(h);
+        assert_ne!(now, was, "Down did not move the selection");
+        now
+    };
+
+    // An entry of a submenu.
+    right_click(&mut h, (Role::ListItem, "Main continues"));
+    copy_from_submenu(&mut h, "Copy to clipboard", "Short hash");
+    press_settled(&mut h, Key::ArrowDown);
+    let below = after(&h, "Main continues");
+
+    // Escape.
+    right_click(&mut h, (Role::ListItem, &below));
+    press_settled(&mut h, Key::Escape);
+    press_settled(&mut h, Key::ArrowUp);
+    assert_eq!(selected_subject(&h), "Main continues");
+
+    // A dialog of the menu has the keyboard while it is open, and then the grid again.
+    right_click(&mut h, (Role::ListItem, "Main continues"));
+    click(&mut h, Role::MenuItem, "Create new branch here...");
+    press_settled(&mut h, Key::ArrowDown);
+    assert!(has(&h, Role::TextInput, "Branch name"));
+    assert_eq!(selected_subject(&h), "Main continues");
+    press_settled(&mut h, Key::Escape);
+    assert!(!has(&h, Role::TextInput, "Branch name"));
+    press_settled(&mut h, Key::ArrowDown);
+    assert_eq!(selected_subject(&h), below);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_left_tree_keeps_the_keyboard_after_its_context_menu() {
+    let (mut h, dir) = open_fixture("menu-focus-tree");
+
+    right_click(&mut h, tree_item("refs/heads/feature"));
+    press_settled(&mut h, Key::Escape);
+    press_settled(&mut h, Key::ArrowDown);
+    assert_eq!(selected_subject(&h), "After the merge", "Escape");
+
+    right_click(&mut h, tree_item("refs/heads/feature"));
+    click(&mut h, Role::MenuItem, "Rename branch...");
+    wait_for_label(&mut h, Role::TextInput, "New name");
+    press_settled(&mut h, Key::Escape);
+    assert!(!has(&h, Role::TextInput, "New name"));
+    press_settled(&mut h, Key::ArrowDown);
+    assert_eq!(selected_subject(&h), "After the merge", "a dialog");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_file_lists_keep_the_keyboard_after_their_context_menus() {
+    let (mut h, dir) = open_tree_fixture("menu-focus-files");
+    row(&h, "Change things").click();
+    h.run();
+    let selected = |h: &Harness<'_, GitExtApp>, name: &str| {
+        h.get_by_role_and_label(Role::ListItem, name)
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+
+    // The Diff tab.
+    click(&mut h, Role::Tab, "Diff");
+    right_click(&mut h, (Role::ListItem, RENAMED));
+    copy_from_submenu(&mut h, "Copy path(s)", "Copy relative path");
+    assert!(selected(&h, RENAMED));
+    press_settled(&mut h, Key::ArrowDown);
+    assert!(!selected(&h, RENAMED), "the Diff tab's list");
+    let _ = std::fs::remove_dir_all(dir);
+
+    // The commit dialog.
+    let dir = make_commit_repo("menu-focus-commit");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "new.txt"], &[]);
+    click_file(&mut h, UNSTAGED, "a.txt");
+    file(&h, UNSTAGED, "a.txt").click_secondary();
+    h.step();
+    h.step();
+    click(&mut h, Role::MenuItem, "Copy path");
+    press_settled(&mut h, Key::ArrowDown);
+    assert_eq!(
+        file(&h, UNSTAGED, "new.txt").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "the commit dialog's list"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -25,9 +25,13 @@ modelled on the user's own rig in `~/GIT/simple-screensharing/client/scripts/hs-
 ### Run it
 
 1. In this CT: `scripts/release.sh` (builds the release binary).
-2. `scp` the binary to `nobara:~/.local/bin/gitextrust`, and `scp scripts/hs-shots.sh` to nobara.
-3. On nobara: `ssh nobara ./hs-shots.sh run` (standard shot set, then tears down).
-4. `scp` the PNGs from `~/.cache/gitextrust-gx-hs/shots/` back to `/home/claude/work/gitextrust-target/shots/`.
+2. `scp` the binary to `nobara:~/.cache/gitextrust-<task>/gitextrust` (`<task>`: a name of your
+   own; `ssh nobara mkdir -p .cache/gitextrust-<task>` first), and `scp scripts/hs-shots.sh` to
+   nobara. **Never overwrite `~/.local/bin/gitextrust`**: it is the user's install. Only an install
+   the user approved replaces it, and only through `scripts/install-user.sh`.
+3. On nobara: `ssh nobara 'GX_HS_NAME=<task> GX_BIN=$HOME/.cache/gitextrust-<task>/gitextrust ./hs-shots.sh run'`
+   (standard shot set, then tears down). `GX_BIN` must be an absolute path.
+4. `scp` the PNGs from `~/.cache/gitextrust-<task>/shots/` back to `/home/claude/work/gitextrust-target/shots/`.
 5. Review them with a vision-capable model against the Git Extensions 6.x light theme.
 
 Subcommands: `run|up|app|shot|full|key|rep|click|drag|kbd|info|down` (header of the script has the
