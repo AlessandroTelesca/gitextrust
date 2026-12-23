@@ -4,7 +4,10 @@
 //! Unlike GE, "Default pull behaviour" is saved by its button only, and leaving unsaved edits
 //! (another remote or branch, closing) is asked about first.
 
-use egui::{Context, Key, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2};
+use egui::{
+    Context, Key, Rect, Response, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    pos2, vec2,
+};
 use gitext_git::{BranchUpstream, RemoteConfig};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
@@ -293,15 +296,12 @@ impl RemotesDialog {
             if covered || asking || busy {
                 ui.disable();
             }
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Remotes, "Remote repositories");
-                let text = "Default pull behavior (fetch & merge)";
-                ui.selectable_value(&mut self.tab, Tab::Pull, text);
-                if busy || self.data.is_none() {
-                    ui.spinner();
-                }
-            });
-            ui.separator();
+            let tabs = [
+                (Tab::Remotes, "Remote repositories"),
+                (Tab::Pull, "Default pull behavior (fetch & merge)"),
+            ];
+            tab_bar(ui, &tabs, &mut self.tab, busy || self.data.is_none());
+            ui.add_space(6.0);
             if self.data.is_none() {
                 ui.label("Reading…");
                 return;
@@ -424,7 +424,13 @@ impl RemotesDialog {
                     .filter(|r| r.disabled == disabled)
                     .peekable();
                 if remotes.peek().is_some() {
-                    ui.label(if disabled { "Inactive" } else { "Active" });
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        // Level with the names below.
+                        ui.add_space(4.0);
+                        ui.strong(if disabled { "Inactive" } else { "Active" });
+                    });
+                    ui.add_space(2.0);
                 }
                 for remote in remotes {
                     let selected = self
@@ -637,6 +643,68 @@ impl RemotesDialog {
             });
         }
     }
+}
+
+/// The headers of the pages, the one shown joined to what is below. `spinning`: something is
+/// being read or written.
+fn tab_bar(ui: &mut Ui, tabs: &[(Tab, &str)], current: &mut Tab, spinning: bool) {
+    let p = palette();
+    let stroke = Stroke::new(1.0, p.tab_border);
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let mut selected_slot = Rect::NOTHING;
+        for &(tab, text) in tabs {
+            let font = egui::FontId::proportional(metrics::UI_FONT_SIZE);
+            let galley = ui.painter().layout_no_wrap(text.to_owned(), font, p.text);
+            let size = vec2(galley.size().x + 16.0, metrics::DIALOG_BUTTON_HEIGHT);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            if response.clicked() {
+                *current = tab;
+            }
+            let selected = *current == tab;
+            response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, text));
+            // The other tabs sit a little lower.
+            let body = if selected {
+                selected_slot = rect;
+                rect
+            } else {
+                Rect::from_min_max(rect.min + vec2(0.0, 2.0), rect.max)
+            };
+            let fill = if selected {
+                p.tab_selected_bg
+            } else if response.hovered() {
+                p.button_hover_bg
+            } else {
+                p.tab_unselected_bg
+            };
+            let painter = ui.painter();
+            painter.rect_filled(body, 0.0, fill);
+            painter.vline(body.left() + 0.5, body.y_range(), stroke);
+            painter.vline(body.right() - 0.5, body.y_range(), stroke);
+            painter.hline(body.x_range(), body.top() + 0.5, stroke);
+            if response.has_focus() {
+                painter.rect_stroke(
+                    body.shrink(2.0),
+                    0.0,
+                    Stroke::new(1.0, p.focus_border),
+                    StrokeKind::Inside,
+                );
+            }
+            let pos = pos2(rect.left() + 8.0, body.center().y - galley.size().y / 2.0);
+            painter.galley(pos, galley, p.text);
+        }
+        if spinning {
+            ui.add_space(6.0);
+            ui.spinner();
+        }
+        selected_slot
+    });
+    let (slot, rect) = (row.inner, row.response.rect);
+    let y = rect.bottom() - 0.5;
+    let left = rect.left()..=slot.left();
+    let right = slot.right()..=ui.max_rect().right();
+    ui.painter().hline(left, y, stroke);
+    ui.painter().hline(right, y, stroke);
 }
 
 /// Enter was pressed in the field `field`.
