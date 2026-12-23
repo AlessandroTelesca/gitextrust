@@ -30,6 +30,8 @@ mod merge;
 mod ops;
 #[path = "git/pick.rs"]
 mod pick;
+#[path = "git/place.rs"]
+mod place;
 #[path = "git/rebase.rs"]
 mod rebase;
 #[path = "git/remote.rs"]

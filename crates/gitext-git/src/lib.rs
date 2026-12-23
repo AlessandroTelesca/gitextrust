@@ -102,6 +102,7 @@ mod conflicts;
 mod diff;
 mod discover;
 mod error;
+mod head_log;
 mod history;
 mod interrupted;
 mod log;

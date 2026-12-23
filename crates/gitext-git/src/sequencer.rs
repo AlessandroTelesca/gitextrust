@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use crate::branch::resolve_commit;
 use crate::conflicts::list_conflicts;
 use crate::error::{GitError, Result};
+use crate::head_log;
 use crate::interrupted;
 use crate::object_id::ObjectId;
 use crate::progress::ProgressEvent;
@@ -447,8 +448,9 @@ fn markers(runner: &GitRunner) -> Result<Markers> {
     })
 }
 
-/// `CHERRY_PICK_HEAD` or `REVERT_HEAD`, whose file is `file`. Without it there is none, and git
-/// need not be asked, unless the refs are in a reftable, which keeps these two as well.
+/// `CHERRY_PICK_HEAD`, `REVERT_HEAD` or `MERGE_AUTOSTASH`, whose file is `file`. Without it
+/// there is none, and git need not be asked, unless the refs are in a reftable, which keeps
+/// these as well.
 fn pseudo_ref(
     runner: &GitRunner,
     files: &Markers,
@@ -557,7 +559,9 @@ fn head_reverts_first(runner: &GitRunner, position: &Position) -> Result<bool> {
 /// leaves `CHERRY_PICK_HEAD`: the step would look empty, and be recorded twice on request.
 /// `true` if that was so.
 fn forget_committed_pick(runner: &GitRunner, files: &Markers) -> Result<bool> {
-    if files.rebase_merge.exists() || !files.cherry_pick_head.exists() {
+    let head = &files.cherry_pick_head;
+    if files.rebase_merge.exists() || pseudo_ref(runner, files, head, "CHERRY_PICK_HEAD")?.is_none()
+    {
         return Ok(false);
     }
     let who = |rev| {
@@ -675,7 +679,9 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         // git writes `amend` at a conflict of a `squash` or `fixup` too.
         state.editing = dir.join("amend").exists() && !squashing;
         // The prepared message goes with the commit: once the user made it, nothing is applied.
-        let waiting = files.merge_msg.exists() || files.cherry_pick_head.exists();
+        let picked = &files.cherry_pick_head;
+        let waiting = files.merge_msg.exists()
+            || pseudo_ref(runner, &files, picked, "CHERRY_PICK_HEAD")?.is_some();
         applying = waiting && dir.join("stopped-sha").exists() && !state.editing && !squashing;
         state.autostash = dir.join("autostash").exists();
         state.rebase = Some(rebase::progress(runner, dir)?);
@@ -722,7 +728,8 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         let text = std::fs::read_to_string(&files.merge_head)?;
         state.merge_heads = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
         state.current = state.merge_heads.first().copied();
-        state.autostash = files.merge_autostash.exists();
+        let stash = &files.merge_autostash;
+        state.autostash = pseudo_ref(runner, &files, stash, "MERGE_AUTOSTASH")?.is_some();
     } else {
         let picking = pseudo_ref(runner, &files, &files.cherry_pick_head, "CHERRY_PICK_HEAD")?;
         let reverting = pseudo_ref(runner, &files, &files.revert_head, "REVERT_HEAD")?;
@@ -1302,6 +1309,16 @@ pub fn continue_operation(
         return Err(invalid("the rebase never started, abort it"));
     }
     let cut = find_cut(runner, operation)?;
+    in_place(runner, operation, cut.as_ref())?;
+    if options.message.is_some()
+        && operation == Operation::Rebase
+        && interrupted::melding_on(&markers(runner)?.rebase_merge)
+    {
+        return Err(invalid(
+            "a message given now would be lost: more `squash` or `fixup` steps go into this \
+             commit and make its message anew. Continue without one",
+        ));
+    }
     if let Some((_, cut)) = &cut
         && let Some(why) = cut.refusal()
     {
@@ -1380,7 +1397,13 @@ pub fn continue_operation(
             args.push("--cleanup=strip".into());
             args.push("--no-edit".into());
         }
-        let committed = run_shown(&quiet, &args, context, &mut on_event);
+        let committer = match operation {
+            Operation::Rebase => quiet
+                .clone()
+                .with_env("GIT_REFLOG_ACTION", interrupted::CONTINUE_ACTION),
+            _ => quiet.clone(),
+        };
+        let committed = run_shown(&committer, &args, context, &mut on_event);
         let _ = std::fs::remove_file(&message_file);
         let committed = match committed {
             Ok(committed) if committed.success() => committed,
@@ -1485,6 +1508,108 @@ fn find_cut(
     Ok(interrupted::find(runner, &dir)?.map(|cut| (dir, cut)))
 }
 
+/// The branch HEAD is on.
+fn attached_to(runner: &GitRunner) -> Result<Option<String>> {
+    let out = runner.run(["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    Ok(out
+        .success()
+        .then(|| out.stdout_lossy().trim_end().to_owned()))
+}
+
+/// Refuses to go on where HEAD is no longer where the operation works. git does not look, and
+/// would change whatever is checked out.
+fn in_place(
+    runner: &GitRunner,
+    operation: Operation,
+    cut: Option<&(PathBuf, interrupted::Cut)>,
+) -> Result<()> {
+    let files = markers(runner)?;
+    if matches!(operation, Operation::CherryPick | Operation::Revert) {
+        // A single pick or revert is over once another branch is checked out.
+        let file = files.sequencer.join("head");
+        let (Ok(start), Some(first)) = (file.metadata(), state_line(file)) else {
+            return Ok(());
+        };
+        let now = match attached_to(runner)? {
+            Some(branch) => branch,
+            None => head_line(head_id(runner)?),
+        };
+        let Some(from) = head_log::switched_from(runner, start.mtime(), &first, &now)? else {
+            return Ok(());
+        };
+        let name = operation.name();
+        return Err(invalid(format!(
+            "HEAD was switched from '{from}' to '{now}' since the {name} stopped: what is left \
+             of it would go there. Check out '{from}' again (`git checkout {from}`), or quit \
+             the {name}"
+        )));
+    }
+    if operation != Operation::Rebase {
+        return Ok(());
+    }
+    let onto = [&files.rebase_merge, &files.rebase_apply]
+        .iter()
+        .find_map(|dir| state_line(dir.join("onto")))
+        .unwrap_or_default();
+    let place = head_log::rebase_place(runner, &onto)?;
+    let branch = attached_to(runner)?;
+    if branch.is_some() || place.as_ref().is_some_and(|p| p.away) {
+        let what = match &branch {
+            Some(branch) => format!(
+                "HEAD is on the branch '{branch}', but a rebase works on a detached HEAD: going \
+                 on would change '{branch}'"
+            ),
+            None => "HEAD was checked out elsewhere since the rebase stopped: going on would \
+                     leave behind what the rebase made so far"
+                .to_owned(),
+        };
+        let way = match &place {
+            Some(place) => format!(
+                "Go back with `git checkout --detach {}`, or abort the rebase",
+                place.line
+            ),
+            None => "Abort the rebase".to_owned(),
+        };
+        return Err(invalid(format!("{what}. {way}")));
+    }
+    let Some((dir, cut)) = cut else {
+        return Ok(());
+    };
+    if let Some(why) = interrupted::foreign_target(runner, dir, cut, place.as_ref())? {
+        return Err(invalid(why));
+    }
+    // Without a reflog, at least not on a line the rebase has nothing to do with.
+    if place.is_none()
+        && cut.builds_on_head()
+        && let Some(onto) = state_line(dir.join("onto"))
+        && !runner
+            .run(["merge-base", "--is-ancestor", &onto, "HEAD"])?
+            .success()
+    {
+        return Err(invalid(
+            "HEAD keeps no reflog, so it cannot be told that it is where the rebase left it, \
+             and it does not build on the new base: abort the rebase",
+        ));
+    }
+    Ok(())
+}
+
+/// `git rebase --abort` of a detached HEAD resets whatever is checked out to where the rebase
+/// started.
+fn abort_keeps_branches(runner: &GitRunner) -> Result<()> {
+    let files = markers(runner)?;
+    let detached = [&files.rebase_merge, &files.rebase_apply]
+        .iter()
+        .any(|dir| state_line(dir.join("head-name")).as_deref() == Some("detached HEAD"));
+    if detached && let Some(branch) = attached_to(runner)? {
+        return Err(invalid(format!(
+            "aborting would reset the branch '{branch}' to where the rebase started, which was \
+             not on it. Detach HEAD first (`git checkout --detach`), then abort"
+        )));
+    }
+    Ok(())
+}
+
 /// Refuses a command that would throw away changes staged before the operation started.
 fn protect(state: &OperationState, staged: StagedWork) -> Result<()> {
     if state.staged_before && staged == StagedWork::Protect {
@@ -1526,6 +1651,7 @@ pub fn skip_operation(
     before.staged &= staged == StagedWork::Protect;
     let args = [operation.name(), "--skip"];
     let cut = find_cut(runner, operation)?;
+    in_place(runner, operation, cut.as_ref())?;
     if let Some((_, cut)) = &cut
         && let Some(why) = cut.skip_refusal()
     {
@@ -1574,6 +1700,9 @@ pub fn abort_operation(
     let state = expect(runner, operation)?;
     if !state.unstarted {
         protect(&state, staged)?;
+        if operation == Operation::Rebase {
+            abort_keeps_branches(runner)?;
+        }
     }
     let before = Before::resume(runner)?;
     let mut applied = false;

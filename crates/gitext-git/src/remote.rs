@@ -38,6 +38,7 @@ use crate::clone::url_decode;
 use crate::error::{GitError, Result};
 use crate::progress::{ProgressEvent, ProgressParser};
 use crate::runner::{CancelToken, GitRunner};
+use crate::sequencer::rev_id;
 
 /// How often a running operation looks at its [`CancelToken`].
 const POLL: Duration = Duration::from_millis(20);
@@ -848,23 +849,27 @@ pub struct Unfinished {
 
 /// Looks for an unfinished rebase or merge and for a saved autostash.
 pub fn unfinished(runner: &GitRunner) -> Result<Unfinished> {
-    const PATHS: [&str; 6] = [
+    const PATHS: [&str; 7] = [
         "rebase-merge",
         "rebase-apply",
         "MERGE_HEAD",
         "rebase-merge/autostash",
         "rebase-apply/autostash",
         "MERGE_AUTOSTASH",
+        "refs",
     ];
-    let found: Vec<bool> = git_paths(runner, &PATHS)?
-        .iter()
-        .map(|path| path.exists())
-        .collect();
+    let paths = git_paths(runner, &PATHS)?;
+    let found: Vec<bool> = paths.iter().map(|path| path.exists()).collect();
     let has = |i: usize| found.get(i) == Some(&true);
     Ok(Unfinished {
         rebase: has(0) || has(1),
         merge: has(2),
-        autostash: has(3) || has(4) || has(5),
+        autostash: has(3)
+            || has(4)
+            || has(5)
+            // A reftable keeps `MERGE_AUTOSTASH` as a ref, without a file.
+            || (paths.get(6).is_some_and(|refs| refs.with_file_name("reftable").is_dir())
+                && rev_id(runner, "MERGE_AUTOSTASH")?.is_some()),
     })
 }
 

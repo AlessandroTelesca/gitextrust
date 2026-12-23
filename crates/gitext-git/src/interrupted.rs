@@ -22,7 +22,7 @@
 //! Not told apart: a user's `exec` that was cut off from one that failed (git goes on after
 //! both, and so does this crate).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::conflicts::list_conflicts;
 use crate::error::Result;
+use crate::head_log::Place;
 use crate::object_id::ObjectId;
 use crate::rebase::{self, TodoCommand, TodoItem};
 use crate::remote::git_paths;
@@ -120,6 +121,11 @@ impl Cut {
     /// An `edit` step that made its commit: the rebase stops here.
     pub(crate) fn edit_made(&self) -> bool {
         self.kind == Kind::Committed && self.step.command == TodoCommand::Edit
+    }
+
+    /// The step makes a commit and is not done: it needs HEAD where the rebase left it.
+    pub(crate) fn builds_on_head(&self) -> bool {
+        self.kind != Kind::Committed && self.commits()
     }
 
     /// The commit of a step that was cut off.
@@ -582,7 +588,7 @@ fn in_the_way(runner: &GitRunner, from: Option<&str>, to: &str) -> Result<Vec<St
             ":/",
         ])?
         .stdout;
-    let added: std::collections::HashSet<&[u8]> = added.split(|&b| b == 0).collect();
+    let added: HashSet<&[u8]> = added.split(|&b| b == 0).collect();
     Ok(others
         .split(|&b| b == 0)
         .filter(|path| !path.is_empty() && added.contains(path))
@@ -984,6 +990,77 @@ fn record(runner: &GitRunner, dir: &Path, step: &TodoItem) -> Result<()> {
     Ok(())
 }
 
+/// The last step of `done` is a `squash` or `fixup`, and more of them follow.
+pub(crate) fn melding_on(dir: &Path) -> bool {
+    let done = read(dir.join("done"));
+    let last = rebase::steps(&done).last().and_then(parse);
+    last.is_some_and(|step| melds(step.command)) && melds_next(dir)
+}
+
+/// Every line of the message of `rev` is in `combined`, where git may have commented it out.
+fn message_in(runner: &GitRunner, rev: &str, combined: &str) -> Result<bool> {
+    let comment = comment_string(runner)?;
+    let lines: HashSet<&str> = combined
+        .lines()
+        .flat_map(|line| {
+            let plain = line.strip_prefix(&comment).map(str::trim);
+            [Some(line.trim()), plain]
+        })
+        .flatten()
+        .collect();
+    let message = message_of(runner, rev)?;
+    let mut said = message.lines().map(str::trim).filter(|l| !l.is_empty());
+    let Some(first) = said.next() else {
+        return Ok(false);
+    };
+    Ok(lines.contains(first) && said.all(|line| lines.contains(line)))
+}
+
+/// A `squash` or `fixup` changes the commit before it: why the cut off one must not, if HEAD is
+/// not that commit. git notes no id of it; it is HEAD if only the rebase wrote HEAD since, or if
+/// HEAD has the message git noted for it.
+pub(crate) fn foreign_target(
+    runner: &GitRunner,
+    dir: &Path,
+    cut: &Cut,
+    place: Option<&Place>,
+) -> Result<Option<String>> {
+    if !melds(cut.step.command) || cut.kind == Kind::Committed {
+        return Ok(None);
+    }
+    if place.is_some_and(|p| p.untouched) {
+        return Ok(None);
+    }
+    let comment = comment_string(runner)?;
+    let (earlier, _) = fixups(dir, cut.step.commit);
+    let full = String::from_utf8_lossy(&read(dir.join("message-squash"))).into_owned();
+    let combined = without_part(&full, &comment, earlier.len() + 2);
+    if message_in(runner, "HEAD", combined)? {
+        return Ok(None);
+    }
+    let mut back = None;
+    for id in place.map_or(&[][..], |p| &p.since) {
+        if message_in(runner, id, combined)? {
+            back = Some(id);
+            break;
+        }
+    }
+    let head = meta(runner, "HEAD")?.map(|m| m.subject).unwrap_or_default();
+    let way = match back {
+        Some(id) => format!(
+            "go back with `git reset --soft {id}`, which leaves the changes staged, and \
+             continue, or abort"
+        ),
+        None => "abort the rebase".to_owned(),
+    };
+    Ok(Some(format!(
+        "{} is to be melded into the commit before it, but it cannot be told that HEAD \
+         ('{head}') is that commit: going on could rewrite a commit of your own. To keep what is \
+         there, {way}",
+        named(runner, &cut.step)?
+    )))
+}
+
 /// Takes back what git noted for a `squash` or `fixup` before it ran it.
 fn unnote(runner: &GitRunner, dir: &Path, step: &TodoItem) -> Result<()> {
     let (earlier, includes) = fixups(dir, step.commit);
@@ -1076,6 +1153,9 @@ fn author_script(dir: &Path) -> Result<Vec<(&'static str, OsString)>> {
     Ok(variables)
 }
 
+/// What `git rebase --continue` calls itself in the reflog.
+pub(crate) const CONTINUE_ACTION: &str = "rebase (continue)";
+
 /// A `git commit` of what a step left staged.
 pub(crate) struct Commit {
     pub(crate) env: Vec<(&'static str, OsString)>,
@@ -1096,7 +1176,8 @@ fn commit_of(
     let amend = melds(step.command);
     let ignore_date = dir.join("ignore_date").exists();
     let author_date = dir.join("cdate_is_adate").exists();
-    let mut env = Vec::new();
+    // In HEAD's reflog the commit is one of the rebase.
+    let mut env = vec![("GIT_REFLOG_ACTION", OsString::from(CONTINUE_ACTION))];
     let mut config: Vec<OsString> = Vec::new();
     let mut args: Vec<OsString> = vec!["commit".into()];
     let mut add = |arg: &str| args.push(arg.into());
@@ -1115,7 +1196,7 @@ fn commit_of(
             env.push(("GIT_COMMITTER_DATE", date.into()));
         }
     } else {
-        env = author_script(dir)?;
+        env.extend(author_script(dir)?);
         if author_date && let Some((_, date)) = env.last() {
             env.push(("GIT_COMMITTER_DATE", date.clone()));
         }
