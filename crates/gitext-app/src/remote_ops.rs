@@ -1447,7 +1447,15 @@ impl RemoteOps {
                     let data = RemoteData::load(&runner, &work_tree)?;
                     Ok(Listing::new(&data, remote.then_some(of.as_str()), heads))
                 });
-                let listing = read.map_err(|e| redact_passwords(&e.to_string()).into_owned());
+                let listing = read.map_err(|e| {
+                    // What git says goes on a line of its own, below what could not be done.
+                    let why = match e {
+                        GitError::Failed { ref stderr, .. } if !stderr.is_empty() => stderr.clone(),
+                        e => e.to_string(),
+                    };
+                    let text = format!("Cannot read the branches of {of}:\n{why}");
+                    redact_passwords(&text).into_owned()
+                });
                 Done {
                     listing: Some((of, listing)),
                     ..Done::default()

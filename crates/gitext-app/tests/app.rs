@@ -11422,13 +11422,13 @@ fn the_list_follows_the_remote_and_tells_what_it_cannot_read() {
     click(&mut h, Role::RadioButton, "Remote");
 
     pick_remote(&mut h, "locked");
-    let error = label_with(&mut h, "ls-remote");
+    let error = label_with(&mut h, "Cannot read the branches of locked:\n");
     assert!(!error.contains("s3cret-word"), "{error}");
     assert!(!has(&h, Role::CheckBox, "Push main"));
     assert!(disabled(&h, Role::Button, "Push"));
     wait_until(&mut h, "git to end", |app| !app.is_remote_busy());
     click(&mut h, Role::Button, "Read again");
-    label_with(&mut h, "ls-remote");
+    label_with(&mut h, "Cannot read the branches of locked:");
 
     // A remote that does not answer: nothing waits for it.
     run(
@@ -11938,4 +11938,20 @@ fn the_push_dialog_keeps_its_top_edge_between_its_pages() {
     }
     let _ = std::fs::remove_dir_all(origin);
     clean_up("push-steady", dir);
+}
+
+#[test]
+fn an_unreachable_remote_is_named_above_what_git_says() {
+    let (mut h, dir, origin) = open_multiple_fixture("unreachable");
+    run(&dir, &["remote", "add", "gone", "/nowhere/gone.git"]);
+    press(&mut h, Modifiers::COMMAND, Key::F5);
+    wait_until(&mut h, "the history", loaded);
+    open_multiple(&mut h);
+    pick_remote(&mut h, "gone");
+    let error = label_with(&mut h, "Cannot read the branches of gone:");
+    let lines: Vec<&str> = error.lines().collect();
+    assert_eq!(lines[0], "Cannot read the branches of gone:", "{error}");
+    assert!(lines[1].starts_with("fatal: "), "{error}");
+    let _ = std::fs::remove_dir_all(origin);
+    clean_up("unreachable", dir);
 }

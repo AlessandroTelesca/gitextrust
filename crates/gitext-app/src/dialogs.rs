@@ -186,8 +186,12 @@ fn show_dialog<T>(
     (modal.inner, close, height)
 }
 
-/// `text` with a capital first letter: errors of gitext-git start in lower case.
+/// `text` with a capital first letter: errors of gitext-git start in lower case. A command line
+/// stays as it is typed.
 pub(crate) fn sentence(text: &str) -> String {
+    if text.starts_with("git ") {
+        return text.to_owned();
+    }
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
@@ -885,6 +889,14 @@ pub(crate) fn choose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sentence_starts_with_a_capital_but_a_command_does_not() {
+        assert_eq!(sentence("cannot do it"), "Cannot do it");
+        assert_eq!(sentence("git push failed"), "git push failed");
+        assert_eq!(sentence("gitk is missing"), "Gitk is missing");
+        assert_eq!(sentence(""), "");
+    }
 
     #[test]
     fn typed_path_splits_into_folder_and_prefix() {
