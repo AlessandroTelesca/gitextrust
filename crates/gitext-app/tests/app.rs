@@ -1,6 +1,7 @@
 //! Headless tests of the browse window with `egui_kittest`: a real git fixture repository is
 //! opened in the real app struct and the accessibility tree is queried.
 
+use std::cell::RefCell;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -46,8 +47,31 @@ fn git(dir: &Path, date: &str, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// The paths a test asked [`temp_path`] for, removed when its thread ends: after the harness is
+/// gone, which may save its settings once more, and also when the test fails.
+struct Leftovers(RefCell<Vec<PathBuf>>);
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        for path in self.0.get_mut() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+thread_local! {
+    static LEFTOVERS: Leftovers = const { Leftovers(RefCell::new(Vec::new())) };
+}
+
+/// A path for a temporary folder of this test.
+fn temp_path(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("gitextrust-app-{name}-{}", std::process::id()));
+    LEFTOVERS.with(|left| left.0.borrow_mut().push(path.clone()));
+    path
+}
+
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("gitextrust-app-{name}-{}", std::process::id()));
+    let dir = temp_path(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -2936,10 +2960,6 @@ fn selected_subject(h: &Harness<'_, GitExtApp>) -> String {
 fn clean_up(name: &str, dir: PathBuf) {
     let _ = std::fs::remove_dir_all(temp_path(&format!("{name}-origin")));
     let _ = std::fs::remove_dir_all(dir);
-}
-
-fn temp_path(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("gitextrust-app-{name}-{}", std::process::id()))
 }
 
 #[test]
