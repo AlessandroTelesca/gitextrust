@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 use crate::error::{GitError, Result};
 use crate::progress::ProgressEvent;
-use crate::remote::{RemoteContext, RemoteResult, run};
+use crate::remote::{RemoteContext, RemoteResult, Secrets, run};
 use crate::runner::GitRunner;
 use crate::worktrees::check_destination;
 
@@ -99,59 +99,6 @@ fn check_source(runner: &GitRunner, source: &OsStr) -> Result<OsString> {
     Ok(OsStr::from_bytes(bytes).to_owned())
 }
 
-/// git hands `user:password@host` to ssh without the `scheme://`, so ssh's messages show it
-/// where [`redact_passwords`](crate::redact_passwords) cannot know it. These are the texts to
-/// look for, as written and decoded, each with what to show instead.
-fn secrets(source: &OsStr) -> Vec<(String, String)> {
-    let text = source.to_string_lossy();
-    let Some((_, rest)) = text.split_once("://") else {
-        return Vec::new();
-    };
-    let authority = rest.split('/').next().unwrap_or_default();
-    let Some((user_info, _)) = authority.rsplit_once('@') else {
-        return Vec::new();
-    };
-    let kept_plus = user_info.replace('+', "%2B");
-    let decoded = String::from_utf8_lossy(&url_decode(kept_plus.as_bytes())).into_owned();
-    [user_info.to_owned(), decoded]
-        .iter()
-        .filter_map(|info| {
-            let (user, password) = info.split_once(':')?;
-            (!password.is_empty()).then(|| (format!("{info}@"), format!("{user}:***@")))
-        })
-        .collect()
-}
-
-fn hide(text: &mut String, secrets: &[(String, String)]) {
-    for (secret, shown) in secrets {
-        if text.contains(secret.as_str()) {
-            *text = text.replace(secret.as_str(), shown);
-        }
-    }
-}
-
-/// [`run`] that also keeps the source's password out of the events and the log.
-fn run_hiding(
-    runner: &GitRunner,
-    args: &[impl AsRef<OsStr>],
-    source: &OsStr,
-    context: &RemoteContext,
-    mut on_event: impl FnMut(ProgressEvent),
-) -> Result<(RemoteResult, Vec<u8>)> {
-    let secrets = secrets(source);
-    let (mut result, stdout) = run(runner, args, context, |mut event| {
-        match &mut event {
-            ProgressEvent::Line(text) | ProgressEvent::Phase { name: text, .. } => {
-                hide(text, &secrets);
-            }
-            ProgressEvent::Prompt(prompt) => hide(&mut prompt.text, &secrets),
-        }
-        on_event(event);
-    })?;
-    hide(&mut result.output_log, &secrets);
-    Ok((result, stdout))
-}
-
 /// `Commands.Clone`.
 fn clone_args(options: &CloneOptions, source: &OsStr) -> Result<Vec<OsString>> {
     let mut args: Vec<OsString> = vec!["clone".into(), "-v".into()];
@@ -207,7 +154,8 @@ pub fn clone_repository(
     let existed_before = destination.exists();
     let args = clone_args(options, &source)?;
 
-    let result = run_hiding(runner, &args, &source, context, on_event).map(|(result, _)| result);
+    let secrets = Secrets::of_source(runner, &source);
+    let result = run(runner, &args, context, &secrets, on_event).map(|(result, _)| result);
     let succeeded = result.as_ref().is_ok_and(RemoteResult::success);
     let left = !succeeded
         && match std::fs::read_dir(destination) {
@@ -239,7 +187,8 @@ pub fn list_remote_branches(
         "--".as_ref(),
         &source,
     ];
-    let (result, stdout) = run_hiding(runner, &args, &source, context, on_event)?;
+    let secrets = Secrets::of_source(runner, &source);
+    let (result, stdout) = run(runner, &args, context, &secrets, on_event)?;
     if !result.success() {
         return Err(GitError::Failed {
             args: "ls-remote --heads".into(),
@@ -255,7 +204,7 @@ pub fn list_remote_branches(
 }
 
 /// `%XX` and `+` as in `WebUtility.UrlDecode`.
-fn url_decode(text: &[u8]) -> Vec<u8> {
+pub(crate) fn url_decode(text: &[u8]) -> Vec<u8> {
     let hex = |b: u8| char::from(b).to_digit(16).map(|d| d as u8);
     let mut out = Vec::with_capacity(text.len());
     let mut i = 0;
@@ -334,22 +283,6 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(clone_directory_name(source), name, "{source}");
-        }
-    }
-
-    #[test]
-    fn passwords_without_their_scheme() {
-        let found = |source: &str| {
-            let mut text = "me:p%40s+@host: me:p@s+@host: denied".to_owned();
-            hide(&mut text, &secrets(OsStr::new(source)));
-            text
-        };
-        assert_eq!(
-            found("ssh://me:p%40s+@host/r"),
-            "me:***@host: me:***@host: denied"
-        );
-        for harmless in ["ssh://git@host/r", "host:path", "/a:b@c"] {
-            assert!(secrets(OsStr::new(harmless)).is_empty(), "{harmless}");
         }
     }
 

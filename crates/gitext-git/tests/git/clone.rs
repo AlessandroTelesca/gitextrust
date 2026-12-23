@@ -340,6 +340,20 @@ fn passwords_are_not_shown() {
     let failed = list_remote_branches(&runner, &options.source, &RemoteContext::default(), |_| {});
     let text = failed.unwrap_err().to_string();
     assert!(!text.contains("s3cret"), "{text}");
+
+    // A password that only `insteadOf` brings in.
+    let runner = runner
+        .with_env("GIT_CONFIG_COUNT", "1")
+        .with_env("GIT_CONFIG_KEY_0", "url.ssh://me:s3cret@host/.insteadOf")
+        .with_env("GIT_CONFIG_VALUE_0", "work:");
+    options.source = "work:repo".into();
+    let report = clone_repository(&runner, &options, &RemoteContext::default(), |_| {}).unwrap();
+    let log = report.result.unwrap().output_log;
+    assert!(log.contains("me:***@host"), "{log}");
+    assert!(!log.contains("s3cret"), "{log}");
+    let failed = list_remote_branches(&runner, "work:repo", &RemoteContext::default(), |_| {});
+    let text = failed.unwrap_err().to_string();
+    assert!(!text.contains("s3cret"), "{text}");
 }
 
 #[test]
