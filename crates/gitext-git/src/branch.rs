@@ -166,7 +166,7 @@ fn local_exists(runner: &GitRunner, name: &str) -> Result<bool> {
 }
 
 /// The commit `rev` names.
-fn resolve_commit(runner: &GitRunner, rev: &str) -> Result<ObjectId> {
+pub(crate) fn resolve_commit(runner: &GitRunner, rev: &str) -> Result<ObjectId> {
     let spec = format!("{rev}^{{commit}}");
     let out = runner.run([
         "rev-parse",

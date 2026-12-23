@@ -799,17 +799,9 @@ pub fn unfinished(runner: &GitRunner) -> Result<Unfinished> {
         "rebase-apply/autostash",
         "MERGE_AUTOSTASH",
     ];
-    // `--git-path` knows which of them a linked work tree has of its own.
-    let mut args = vec!["rev-parse"];
-    for path in PATHS {
-        args.extend(["--git-path", path]);
-    }
-    let out = runner.run_ok(args)?;
-    let found: Vec<bool> = out
-        .stdout
-        .split(|&b| b == b'\n')
-        .take(PATHS.len())
-        .map(|line| runner.cwd().join(OsStr::from_bytes(line)).exists())
+    let found: Vec<bool> = git_paths(runner, &PATHS)?
+        .iter()
+        .map(|path| path.exists())
         .collect();
     let has = |i: usize| found.get(i) == Some(&true);
     Ok(Unfinished {
@@ -817,6 +809,22 @@ pub fn unfinished(runner: &GitRunner) -> Result<Unfinished> {
         merge: has(2),
         autostash: has(3) || has(4) || has(5),
     })
+}
+
+/// Where `names` are in the git directory (`rev-parse --git-path`, which knows which of them a
+/// linked work tree has of its own), in the same order.
+pub(crate) fn git_paths(runner: &GitRunner, names: &[&str]) -> Result<Vec<PathBuf>> {
+    let mut args = vec!["rev-parse"];
+    for name in names {
+        args.extend(["--git-path", name]);
+    }
+    let out = runner.run_ok(args)?;
+    Ok(out
+        .stdout
+        .split(|&b| b == b'\n')
+        .take(names.len())
+        .map(|line| runner.cwd().join(OsStr::from_bytes(line)))
+        .collect())
 }
 
 /// The ref lines of `git push --porcelain`: `flag TAB from:to TAB summary (reason)`.

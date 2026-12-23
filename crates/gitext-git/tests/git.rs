@@ -20,10 +20,22 @@ mod branch;
 mod clone;
 #[path = "git/commit.rs"]
 mod commit;
+#[path = "git/conflicts.rs"]
+mod conflicts;
+#[path = "git/merge.rs"]
+mod merge;
+#[path = "git/ops.rs"]
+mod ops;
+#[path = "git/pick.rs"]
+mod pick;
+#[path = "git/rebase.rs"]
+mod rebase;
 #[path = "git/remote.rs"]
 mod remote;
 #[path = "git/remote_config.rs"]
 mod remote_config;
+#[path = "git/reset.rs"]
+mod reset;
 #[path = "git/staging.rs"]
 mod staging;
 #[path = "git/stash.rs"]

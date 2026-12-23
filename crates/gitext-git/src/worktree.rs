@@ -226,7 +226,7 @@ pub struct ResetReport {
 }
 
 /// `git checkout` removes whatever stands where the file belongs, untracked files included.
-fn in_the_way(root: &Path, path: &Path) -> bool {
+pub(crate) fn in_the_way(root: &Path, path: &Path) -> bool {
     let is_dir = |p: &Path| root.join(p).symlink_metadata().map(|m| m.is_dir());
     let parents = path
         .ancestors()
