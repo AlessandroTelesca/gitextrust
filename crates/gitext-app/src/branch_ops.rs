@@ -22,6 +22,7 @@ use gitext_ui::Icon;
 
 use crate::branch_dialogs::{Dialog, DialogResult};
 use crate::config::{CheckoutPrefs, ConfigDir};
+use crate::config::{Prefs, remember};
 use crate::dialogs;
 use crate::repo::RepoView;
 
@@ -685,10 +686,8 @@ impl BranchOps {
                     Some(Prompt::PopStash { dont_ask }) => {
                         // Closing the question is not an answer to remember.
                         if dont_ask && answer.is_some() {
-                            self.prefs.pop_stash = Some(yes);
-                            if let Some(dir) = &self.config_dir {
-                                self.prefs.save(dir);
-                            }
+                            let dir = self.config_dir.as_ref();
+                            remember(&mut self.prefs, dir, |p| p.pop_stash = Some(yes));
                         }
                         if yes {
                             start(session, &self.tx, Request::PopStash, &mut out);
@@ -713,10 +712,8 @@ impl BranchOps {
                     if let Some((changes, true)) = dialog.default_changes()
                         && changes != LocalChanges::Reset
                     {
-                        self.prefs.local_changes = changes;
-                        if let Some(dir) = &self.config_dir {
-                            self.prefs.save(dir);
-                        }
+                        let dir = self.config_dir.as_ref();
+                        remember(&mut self.prefs, dir, |p| p.local_changes = changes);
                     }
                     start(session, &self.tx, request, &mut out);
                 }

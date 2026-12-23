@@ -3,9 +3,14 @@
 //!
 //! Files live in `$XDG_CONFIG_HOME/gitextrust/` (default `~/.config/gitextrust/`). The directory
 //! is injectable ([`ConfigDir::new`]) so tests never touch the real home.
+//!
+//! A settings file is `key=value` lines. A save reads the file again and replaces only the lines
+//! of the keys that changed ([`Prefs::save`]): lines this program does not know stay, and so does
+//! what another process wrote meanwhile.
 
 use std::borrow::Cow;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use gitext_git::{LocalChanges, redact_passwords};
@@ -41,10 +46,129 @@ impl ConfigDir {
         self.0.join(name)
     }
 
-    pub(crate) fn write(&self, name: &str, text: &str) -> std::io::Result<()> {
+    pub(crate) fn write(&self, name: &str, text: impl AsRef<[u8]>) -> io::Result<()> {
         fs::create_dir_all(&self.0)?;
         fs::write(self.file(name), text)
     }
+
+    /// What is in `name`; nothing if there is no such file.
+    fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        match fs::read(self.file(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            read => read,
+        }
+    }
+}
+
+/// The lines of one key: none, one, or one for each entry of a list.
+pub type Line = (&'static str, Vec<String>);
+
+/// `old` with the lines of the keys in `changes` replaced by theirs, where the first of them
+/// stood, or appended. Every other line stays as it is.
+fn edit_lines(old: &[u8], changes: &[Line]) -> Vec<u8> {
+    let mut new = Vec::with_capacity(old.len());
+    let mut done = vec![false; changes.len()];
+    let add = |new: &mut Vec<u8>, (key, values): &Line| {
+        // A value with a line break cannot be stored one per line.
+        for value in values.iter().filter(|v| !v.contains(['\n', '\r'])) {
+            if !new.is_empty() && !new.ends_with(b"\n") {
+                new.push(b'\n');
+            }
+            new.extend_from_slice(format!("{key}={value}\n").as_bytes());
+        }
+    };
+    for line in old.split_inclusive(|&b| b == b'\n') {
+        let equals = line.iter().position(|&b| b == b'=');
+        let key = equals.map(|at| line[..at].trim_ascii());
+        match changes.iter().position(|c| Some(c.0.as_bytes()) == key) {
+            Some(at) => {
+                if !std::mem::replace(&mut done[at], true) {
+                    add(&mut new, &changes[at]);
+                }
+            }
+            None => new.extend_from_slice(line),
+        }
+    }
+    for (change, done) in changes.iter().zip(done) {
+        if !done {
+            add(&mut new, change);
+        }
+    }
+    new
+}
+
+/// Settings kept in a file of their own.
+pub trait Prefs: Clone + Default + PartialEq {
+    /// The name of the file.
+    const FILE: &'static str;
+
+    /// What the lines of the file say; anything absent or unknown keeps its default.
+    fn parse(text: &str) -> Self;
+
+    /// Every key this program writes, with its values. A default may have none.
+    fn lines(&self) -> Vec<Line>;
+
+    /// Read the saved settings. A file that cannot be read gives the defaults.
+    fn load(dir: &ConfigDir) -> Self {
+        Self::try_load(dir).unwrap_or_default()
+    }
+
+    /// [`Prefs::load`] that tells why a file cannot be read.
+    fn try_load(dir: &ConfigDir) -> io::Result<Self> {
+        let text = dir.read(Self::FILE)?;
+        Ok(Self::parse(&String::from_utf8_lossy(&text)))
+    }
+
+    /// The lines that differ from those of `before`.
+    fn changed(&self, before: &Self) -> Vec<Line> {
+        let before = before.lines();
+        let mut lines = self.lines();
+        lines.retain(|line| !before.contains(line));
+        lines
+    }
+
+    /// Write what changed since `before` into the file as it is now.
+    fn save(&self, dir: &ConfigDir, before: &Self) -> io::Result<()> {
+        let changes = self.changed(before);
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let text = edit_lines(&dir.read(Self::FILE)?, &changes);
+        dir.write(Self::FILE, text)
+    }
+
+    /// Read the file, `change` it and save that. Returns what it says now.
+    fn update(dir: &ConfigDir, change: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        let before = Self::try_load(dir)?;
+        let mut after = before.clone();
+        change(&mut after);
+        after.save(dir, &before)?;
+        Ok(after)
+    }
+
+    /// `self` with what changed from `before` to `after`, without a file.
+    fn merged(&self, before: &Self, after: &Self) -> Self {
+        let text = edit_lines(&edit_lines(&[], &self.lines()), &after.changed(before));
+        Self::parse(&String::from_utf8_lossy(&text))
+    }
+}
+
+/// Change the settings held in `prefs` and save the change. A dialog that remembers an answer
+/// does not report a file it cannot write.
+pub(crate) fn remember<T: Prefs>(prefs: &mut T, dir: Option<&ConfigDir>, change: impl Fn(&mut T)) {
+    change(prefs);
+    if let Some(saved) = dir.and_then(|dir| T::update(dir, &change).ok()) {
+        *prefs = saved;
+    }
+}
+
+fn yes_no(on: bool) -> Vec<String> {
+    vec![if on { "yes" } else { "no" }.to_owned()]
+}
+
+/// A line that is only there when the setting is on.
+fn only_yes(on: bool) -> Vec<String> {
+    on.then(|| "yes".to_owned()).into_iter().collect()
 }
 
 /// The most recently used repositories, newest first (`recent.txt`, one path per line).
@@ -120,13 +244,11 @@ pub struct CheckoutPrefs {
     pub pop_stash: Option<bool>,
 }
 
-impl CheckoutPrefs {
+impl Prefs for CheckoutPrefs {
     const FILE: &'static str = "checkout.txt";
 
-    /// Read the saved preferences; anything absent or unknown keeps its default.
-    pub fn load(dir: &ConfigDir) -> Self {
+    fn parse(text: &str) -> Self {
         let mut prefs = Self::default();
-        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
         for line in text.lines() {
             match line.trim() {
                 "local_changes=merge" => prefs.local_changes = LocalChanges::Merge,
@@ -139,20 +261,20 @@ impl CheckoutPrefs {
         prefs
     }
 
-    /// Save the preferences (errors are ignored).
-    pub fn save(&self, dir: &ConfigDir) {
-        let mut text = String::new();
-        match self.local_changes {
-            LocalChanges::Merge => text.push_str("local_changes=merge\n"),
-            LocalChanges::Stash => text.push_str("local_changes=stash\n"),
-            LocalChanges::Keep | LocalChanges::Reset => {}
-        }
-        match self.pop_stash {
-            Some(true) => text.push_str("pop_stash=yes\n"),
-            Some(false) => text.push_str("pop_stash=no\n"),
-            None => {}
-        }
-        let _ = dir.write(Self::FILE, &text);
+    fn lines(&self) -> Vec<Line> {
+        let local = match self.local_changes {
+            LocalChanges::Merge => Some("merge"),
+            LocalChanges::Stash => Some("stash"),
+            LocalChanges::Keep | LocalChanges::Reset => None,
+        };
+        let pop = self.pop_stash.map(|pop| if pop { "yes" } else { "no" });
+        vec![
+            (
+                "local_changes",
+                local.map(str::to_owned).into_iter().collect(),
+            ),
+            ("pop_stash", pop.map(str::to_owned).into_iter().collect()),
+        ]
     }
 }
 
@@ -170,13 +292,11 @@ pub struct StashPrefs {
     pub show_count: bool,
 }
 
-impl StashPrefs {
+impl Prefs for StashPrefs {
     const FILE: &'static str = "stash.txt";
 
-    /// Read the saved preferences; anything absent or unknown keeps its default.
-    pub fn load(dir: &ConfigDir) -> Self {
+    fn parse(text: &str) -> Self {
         let mut prefs = Self::default();
-        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
         for line in text.lines() {
             match line.trim() {
                 "include_untracked=yes" => prefs.include_untracked = true,
@@ -189,18 +309,13 @@ impl StashPrefs {
         prefs
     }
 
-    /// Save the preferences (errors are ignored).
-    pub fn save(&self, dir: &ConfigDir) {
-        let text: String = [
-            (self.include_untracked, "include_untracked=yes\n"),
-            (self.keep_index, "keep_index=yes\n"),
-            (self.drop_without_asking, "drop_without_asking=yes\n"),
-            (self.show_count, "show_count=yes\n"),
+    fn lines(&self) -> Vec<Line> {
+        vec![
+            ("include_untracked", only_yes(self.include_untracked)),
+            ("keep_index", only_yes(self.keep_index)),
+            ("drop_without_asking", only_yes(self.drop_without_asking)),
+            ("show_count", only_yes(self.show_count)),
         ]
-        .iter()
-        .filter_map(|&(on, line)| on.then_some(line))
-        .collect();
-        let _ = dir.write(Self::FILE, &text);
     }
 }
 
@@ -223,13 +338,11 @@ impl Default for GridPrefs {
     }
 }
 
-impl GridPrefs {
+impl Prefs for GridPrefs {
     const FILE: &'static str = "grid.txt";
 
-    /// Read the saved settings; anything absent or unknown keeps its default.
-    pub fn load(dir: &ConfigDir) -> Self {
+    fn parse(text: &str) -> Self {
         let mut prefs = Self::default();
-        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
         for line in text.lines() {
             match line.trim() {
                 "show_artificial_commits=yes" => prefs.show_artificial_commits = true,
@@ -240,6 +353,19 @@ impl GridPrefs {
             }
         }
         prefs
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        vec![
+            (
+                "show_artificial_commits",
+                yes_no(self.show_artificial_commits),
+            ),
+            (
+                "draw_non_relatives_text_gray",
+                yes_no(self.draw_non_relatives_text_gray),
+            ),
+        ]
     }
 }
 
@@ -346,13 +472,11 @@ impl Default for RemotePrefs {
     }
 }
 
-impl RemotePrefs {
+impl Prefs for RemotePrefs {
     const FILE: &'static str = "remote.txt";
 
-    /// Read the saved preferences; anything absent or unknown keeps its default.
-    pub fn load(dir: &ConfigDir) -> Self {
+    fn parse(text: &str) -> Self {
         let mut prefs = Self::default();
-        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
         for line in text.lines() {
             let Some((key, value)) = line.trim().split_once('=') else {
                 continue;
@@ -380,27 +504,21 @@ impl RemotePrefs {
         prefs
     }
 
-    /// Save the preferences (errors are ignored).
-    pub fn save(&self, dir: &ConfigDir) {
-        let yes = |b: bool| if b { "yes" } else { "no" };
-        let mut text = format!(
-            "default_pull={}\nform_pull={}\nautostash={}\nclose_process_dialog={}\n\
-             confirm_new_branch={}\nconfirm_tracking={}\nconfirm_fetch_prune={}\n",
-            self.default_pull.name(),
-            self.form_pull.name(),
-            yes(self.autostash),
-            yes(!self.keep_dialog_open),
-            yes(self.confirm_new_branch),
-            yes(self.confirm_tracking),
-            yes(self.confirm_fetch_prune),
-        );
-        if let Some((_, name)) = RejectedAction::NAMES
+    fn lines(&self) -> Vec<Line> {
+        let rejected = RejectedAction::NAMES
             .iter()
             .find(|(a, _)| Some(*a) == self.on_rejected)
-        {
-            text.push_str(&format!("on_rejected={name}\n"));
-        }
-        let _ = dir.write(Self::FILE, &text);
+            .map(|(_, name)| (*name).to_owned());
+        vec![
+            ("default_pull", vec![self.default_pull.name().to_owned()]),
+            ("form_pull", vec![self.form_pull.name().to_owned()]),
+            ("autostash", yes_no(self.autostash)),
+            ("close_process_dialog", yes_no(!self.keep_dialog_open)),
+            ("confirm_new_branch", yes_no(self.confirm_new_branch)),
+            ("confirm_tracking", yes_no(self.confirm_tracking)),
+            ("confirm_fetch_prune", yes_no(self.confirm_fetch_prune)),
+            ("on_rejected", rejected.into_iter().collect()),
+        ]
     }
 }
 
@@ -441,13 +559,11 @@ pub fn strip_password(url: &str) -> String {
     }
 }
 
-impl ClonePrefs {
+impl Prefs for ClonePrefs {
     const FILE: &'static str = "clone.txt";
 
-    /// Read the saved settings; anything absent or unknown keeps its default.
-    pub fn load(dir: &ConfigDir) -> Self {
+    fn parse(text: &str) -> Self {
         let mut prefs = Self::default();
-        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
         for line in text.lines() {
             match line.split_once('=') {
                 Some(("source", url)) if !url.is_empty() => {
@@ -465,28 +581,22 @@ impl ClonePrefs {
         prefs
     }
 
+    fn lines(&self) -> Vec<Line> {
+        vec![
+            ("source", self.sources.clone()),
+            ("destination", self.destination.iter().cloned().collect()),
+            ("submodules", yes_no(self.submodules)),
+        ]
+    }
+}
+
+impl ClonePrefs {
     /// Move (or add) `url` to the front of the sources, without its password.
     pub fn add_source(&mut self, url: &str) {
         let url = strip_password(url);
         self.sources.retain(|s| *s != url);
         self.sources.insert(0, url);
         self.sources.truncate(MAX_CLONE_SOURCES);
-    }
-
-    /// Save the settings (errors are ignored).
-    pub fn save(&self, dir: &ConfigDir) {
-        // A value with a line break cannot be stored one per line.
-        let one_line = |s: &&String| !s.contains(['\n', '\r']);
-        let mut text = String::new();
-        for url in self.sources.iter().filter(one_line) {
-            text.push_str(&format!("source={url}\n"));
-        }
-        if let Some(folder) = self.destination.as_ref().filter(one_line) {
-            text.push_str(&format!("destination={folder}\n"));
-        }
-        let yes = if self.submodules { "yes" } else { "no" };
-        text.push_str(&format!("submodules={yes}\n"));
-        let _ = dir.write(Self::FILE, &text);
     }
 }
 
@@ -500,27 +610,29 @@ pub enum ThemeChoice {
     Dark,
 }
 
-impl ThemeChoice {
+impl Prefs for ThemeChoice {
     const FILE: &'static str = "theme.txt";
 
-    /// Read the saved choice; anything absent or unknown is [`ThemeChoice::System`].
-    pub fn load(dir: &ConfigDir) -> Self {
-        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
-        match text.trim() {
-            "theme=light" => Self::Light,
-            "theme=dark" => Self::Dark,
-            _ => Self::System,
+    fn parse(text: &str) -> Self {
+        let mut choice = Self::System;
+        for line in text.lines() {
+            match line.trim() {
+                "theme=system" => choice = Self::System,
+                "theme=light" => choice = Self::Light,
+                "theme=dark" => choice = Self::Dark,
+                _ => {}
+            }
         }
+        choice
     }
 
-    /// Save the choice (errors are ignored).
-    pub fn save(self, dir: &ConfigDir) {
+    fn lines(&self) -> Vec<Line> {
         let name = match self {
             Self::System => "system",
             Self::Light => "light",
             Self::Dark => "dark",
         };
-        let _ = dir.write(Self::FILE, &format!("theme={name}\n"));
+        vec![("theme", vec![name.to_owned()])]
     }
 }
 
@@ -540,6 +652,8 @@ impl WindowGeometry {
     pub fn load(dir: &ConfigDir) -> Option<Self> {
         let text = fs::read_to_string(dir.file(Self::FILE)).ok()?;
         let nums: Vec<f32> = text
+            .lines()
+            .next()?
             .split_whitespace()
             .filter_map(|t| t.parse().ok())
             .collect();
@@ -551,20 +665,30 @@ impl WindowGeometry {
         Some(Self { size, pos })
     }
 
-    /// Save the geometry (errors are ignored).
+    /// Save the geometry (errors are ignored). Lines after the first are not this program's.
     pub fn save(&self, dir: &ConfigDir) {
         let mut text = format!("{} {}", self.size[0].round(), self.size[1].round());
         if let Some([x, y]) = self.pos {
             text.push_str(&format!(" {} {}", x.round(), y.round()));
         }
         text.push('\n');
-        let _ = dir.write(Self::FILE, &text);
+        let Ok(old) = dir.read(Self::FILE) else {
+            return;
+        };
+        let mut text = text.into_bytes();
+        text.extend(old.split_inclusive(|&b| b == b'\n').skip(1).flatten());
+        let _ = dir.write(Self::FILE, text);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Save `prefs` over what the file says.
+    fn store<T: Prefs>(prefs: &T, dir: &ConfigDir) {
+        prefs.save(dir, &T::load(dir)).unwrap();
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir =
@@ -605,13 +729,13 @@ mod tests {
             local_changes: LocalChanges::Stash,
             pop_stash: Some(false),
         };
-        prefs.save(&cfg);
+        store(&prefs, &cfg);
         assert_eq!(CheckoutPrefs::load(&cfg), prefs);
         let reset = CheckoutPrefs {
             local_changes: LocalChanges::Reset,
             pop_stash: None,
         };
-        reset.save(&cfg);
+        store(&reset, &cfg);
         assert_eq!(CheckoutPrefs::load(&cfg), CheckoutPrefs::default());
         let _ = fs::remove_dir_all(dir);
     }
@@ -627,7 +751,7 @@ mod tests {
             drop_without_asking: true,
             show_count: true,
         };
-        prefs.save(&cfg);
+        store(&prefs, &cfg);
         assert_eq!(StashPrefs::load(&cfg), prefs);
         let _ = fs::remove_dir_all(dir);
     }
@@ -647,7 +771,7 @@ mod tests {
             confirm_fetch_prune: false,
             on_rejected: Some(RejectedAction::DefaultPull),
         };
-        prefs.save(&cfg);
+        store(&prefs, &cfg);
         assert_eq!(RemotePrefs::load(&cfg), prefs);
         // A `no` of an earlier build is not a choice.
         cfg.write(RemotePrefs::FILE, "keep_dialog_open=no\n")
@@ -673,7 +797,7 @@ mod tests {
         assert_eq!(prefs.sources.len(), MAX_CLONE_SOURCES);
         assert_eq!(prefs.sources[0], "https://ada@example.com/a.git");
         assert_eq!(prefs.sources[1], "/repo/24");
-        prefs.save(&cfg);
+        store(&prefs, &cfg);
         let text = fs::read_to_string(dir.join("clone.txt")).unwrap();
         assert!(!text.contains("s3cr") && !text.contains("other"), "{text}");
         assert_eq!(ClonePrefs::load(&cfg), prefs);
@@ -723,7 +847,7 @@ mod tests {
         let cfg = ConfigDir::new(&dir);
         assert_eq!(ThemeChoice::load(&cfg), ThemeChoice::System);
         for choice in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System] {
-            choice.save(&cfg);
+            store(&choice, &cfg);
             assert_eq!(ThemeChoice::load(&cfg), choice);
         }
         cfg.write(ThemeChoice::FILE, "theme=solarized\n").unwrap();
@@ -742,6 +866,73 @@ mod tests {
         };
         g.save(&cfg);
         assert_eq!(WindowGeometry::load(&cfg), Some(g));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_keeps_the_lines_it_does_not_change() {
+        let dir = temp("keep-lines");
+        let cfg = ConfigDir::new(&dir);
+        let file = "# mine\nkeep_index=yes\nfuture_key=7\n\nshow_count=no\nkeep_index=yes";
+        cfg.write(StashPrefs::FILE, file).unwrap();
+        let before = StashPrefs::load(&cfg);
+        // Nothing changed: not a byte is written.
+        before.save(&cfg, &before).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("stash.txt")).unwrap(), file);
+        // Another process writes in between.
+        cfg.write(StashPrefs::FILE, format!("{file}\nshow_count=yes\n"))
+            .unwrap();
+        let mut after = before;
+        after.keep_index = false;
+        after.include_untracked = true;
+        after.save(&cfg, &before).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("stash.txt")).unwrap(),
+            "# mine\nfuture_key=7\n\nshow_count=no\nshow_count=yes\ninclude_untracked=yes\n"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn every_settings_file_keeps_an_unknown_line() {
+        fn check<T: Prefs>(cfg: &ConfigDir, change: impl FnOnce(&mut T)) {
+            // Not UTF-8: it is not this program's to rewrite.
+            cfg.write(T::FILE, b"unknown=\xff\n").unwrap();
+            T::update(cfg, change).unwrap();
+            let text = fs::read(cfg.file(T::FILE)).unwrap();
+            assert!(text.starts_with(b"unknown=\xff\n"), "{}", T::FILE);
+            assert!(text.len() > 10, "{}", T::FILE);
+        }
+        let dir = temp("unknown");
+        let cfg = ConfigDir::new(&dir);
+        check::<CheckoutPrefs>(&cfg, |p| p.pop_stash = Some(true));
+        check::<StashPrefs>(&cfg, |p| p.show_count = true);
+        check::<GridPrefs>(&cfg, |p| p.show_artificial_commits = false);
+        check::<RemotePrefs>(&cfg, |p| p.autostash = true);
+        check::<ClonePrefs>(&cfg, |p| p.add_source("/a"));
+        check::<ThemeChoice>(&cfg, |p| *p = ThemeChoice::Dark);
+        check::<crate::op_prefs::OperationPrefs>(&cfg, |p| p.merge_no_ff = true);
+        assert_eq!(ThemeChoice::load(&cfg), ThemeChoice::Dark);
+
+        cfg.write(WindowGeometry::FILE, "10 10\nnote 5\n").unwrap();
+        let geometry = WindowGeometry {
+            size: [900.0, 600.0],
+            pos: None,
+        };
+        geometry.save(&cfg);
+        let text = fs::read_to_string(dir.join("window.txt")).unwrap();
+        assert_eq!(text, "900 600\nnote 5\n");
+        assert_eq!(WindowGeometry::load(&cfg), Some(geometry));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() {
+        let dir = temp("unreadable");
+        let cfg = ConfigDir::new(&dir);
+        fs::create_dir_all(dir.join("stash.txt")).unwrap();
+        assert!(StashPrefs::try_load(&cfg).is_err());
+        assert!(StashPrefs::update(&cfg, |p| p.show_count = true).is_err());
         let _ = fs::remove_dir_all(dir);
     }
 }

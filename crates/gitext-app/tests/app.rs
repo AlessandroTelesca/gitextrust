@@ -5438,11 +5438,8 @@ fn cloning_from_the_start_page_shows_progress_and_opens_the_repository() {
     assert_eq!(h.state().recent().paths(), std::slice::from_ref(&work_tree));
     assert_eq!(
         fx.setting("clone.txt"),
-        format!(
-            "source={}\ndestination={}\nsubmodules=yes\n",
-            fx.source,
-            fx.work()
-        )
+        // Only what the clone changed: "submodules" is the default.
+        format!("source={}\ndestination={}\n", fx.source, fx.work())
     );
 }
 
@@ -7189,6 +7186,8 @@ fn the_bar_wraps_its_buttons_in_a_narrow_window_and_leaves_the_selected_row_in_v
     h.state_mut().reload_windows();
     press(&mut h, Modifiers::NONE, Key::F5);
     wait_for_label(&mut h, Role::Button, "Abort");
+    // The button comes from the status: the rows are read again beside it.
+    wait_until(&mut h, "the history to load", loaded);
     h.run();
     let row = rect(&h, Role::ListItem, &subject);
     let tabs = h

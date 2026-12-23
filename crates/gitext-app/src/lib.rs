@@ -125,7 +125,7 @@ use appearance::{Appearance, SchemeReader};
 use artificial::{Artificial, is_artificial};
 use branch_ops::{BranchCommand, BranchOps};
 use clone_ops::CloneOps;
-use config::{ConfigDir, GridPrefs, PullAction, RecentRepos, ThemeChoice, WindowGeometry};
+use config::{ConfigDir, GridPrefs, Prefs, PullAction, RecentRepos, ThemeChoice, WindowGeometry};
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
 use ops::{OpCommand, Ops};

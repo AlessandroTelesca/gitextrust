@@ -27,6 +27,7 @@ use gitext_git::{
 use gitext_ui::Icon;
 
 use crate::ConfigDir;
+use crate::config::remember;
 use crate::dialogs;
 use crate::op_prefs::OperationPrefs;
 use crate::ops::{OpCommand, Outcome, Target, operation_title};
@@ -991,32 +992,20 @@ impl SequencerOps {
             | Job::Abort(..)
             | Job::Quit(_) => return,
         }
-        self.prefs = prefs;
-        if let Some(dir) = &self.config_dir {
-            // The reset dialogs keep theirs in the same file.
-            let mut saved = OperationPrefs::load(dir);
-            saved.merge_no_commit = prefs.merge_no_commit;
-            saved.merge_no_ff = prefs.merge_no_ff;
-            saved.pick_commit = prefs.pick_commit;
-            saved.pick_reference = prefs.pick_reference;
-            saved.revert_commit = prefs.revert_commit;
-            saved.save(dir);
-        }
+        // The reset dialogs keep theirs in the same file.
+        remember(&mut self.prefs, self.config_dir.as_ref(), |p| {
+            p.merge_no_commit = prefs.merge_no_commit;
+            p.merge_no_ff = prefs.merge_no_ff;
+            p.pick_commit = prefs.pick_commit;
+            p.pick_reference = prefs.pick_reference;
+            p.revert_commit = prefs.revert_commit;
+        });
     }
 
     /// GE's `RebaseAutostash`.
     fn remember_autostash(&mut self, autostash: bool) {
-        self.prefs.rebase_autostash = autostash;
-        self.save_rebase_prefs();
-    }
-
-    fn save_rebase_prefs(&self) {
-        if let Some(dir) = &self.config_dir {
-            let mut saved = OperationPrefs::load(dir);
-            saved.rebase_autostash = self.prefs.rebase_autostash;
-            saved.rebase_no_confirm = self.prefs.rebase_no_confirm;
-            saved.save(dir);
-        }
+        let dir = self.config_dir.as_ref();
+        remember(&mut self.prefs, dir, |p| p.rebase_autostash = autostash);
     }
 
     fn answered(&mut self, answer: Option<usize>, out: &mut Outcome) {
@@ -1032,8 +1021,8 @@ impl SequencerOps {
                     return;
                 }
                 if dont_ask {
-                    self.prefs.rebase_no_confirm = true;
-                    self.save_rebase_prefs();
+                    let dir = self.config_dir.as_ref();
+                    remember(&mut self.prefs, dir, |p| p.rebase_no_confirm = true);
                 }
                 match *then {
                     Confirmed::Prepare(options) => self.prepare(options, out),

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use egui::{Context, Id, ViewportId};
 use gitext_ui::theme::{self, Theme};
 
-use crate::config::{ConfigDir, ThemeChoice};
+use crate::config::{ConfigDir, Prefs, ThemeChoice};
 
 /// How long the desktop may take to answer.
 const PORTAL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -219,10 +219,16 @@ impl Appearance {
 
     /// The user chose in the View menu.
     pub(crate) fn choose(&mut self, ctx: &Context, choice: ThemeChoice) {
-        self.shared.state().choice = choice;
         if let Some(dir) = &self.config {
-            choice.save(dir);
+            // The menu reports no failure: the choice holds until the program ends.
+            let _ = ThemeChoice::update(dir, |saved| *saved = choice);
         }
+        self.set(ctx, choice);
+    }
+
+    /// Use `choice`, which is saved already.
+    pub(crate) fn set(&mut self, ctx: &Context, choice: ThemeChoice) {
+        self.shared.state().choice = choice;
         self.shared.refresh(Some(ctx));
         self.update(ctx);
     }

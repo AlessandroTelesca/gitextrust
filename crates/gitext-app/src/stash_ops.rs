@@ -16,6 +16,7 @@ use gitext_git::{
 use gitext_ui::Icon;
 
 use crate::config::{ConfigDir, StashPrefs};
+use crate::config::{Prefs, remember};
 use crate::dialogs;
 
 /// What a menu, the toolbar, the side panel or a hotkey asks for.
@@ -320,11 +321,9 @@ impl StashOps {
         self.prefs
     }
 
-    pub(crate) fn set_prefs(&mut self, prefs: StashPrefs) {
-        self.prefs = prefs;
-        if let Some(dir) = &self.config_dir {
-            prefs.save(dir);
-        }
+    /// Change the preferences and save the change.
+    pub(crate) fn remember(&mut self, change: impl Fn(&mut StashPrefs)) {
+        remember(&mut self.prefs, self.config_dir.as_ref(), change);
     }
 
     /// Whether a question or a command is in the way of everything else.
@@ -452,9 +451,7 @@ impl StashOps {
                 let confirm = session.confirm.take();
                 if let Some((stash, dont_ask)) = confirm.filter(|_| answer == Some(0)) {
                     if dont_ask {
-                        let mut prefs = self.reload_prefs();
-                        prefs.drop_without_asking = true;
-                        self.set_prefs(prefs);
+                        self.remember(|p| p.drop_without_asking = true);
                     }
                     return self.start(StashRequest::Drop(stash));
                 }

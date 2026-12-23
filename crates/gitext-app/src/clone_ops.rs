@@ -16,6 +16,8 @@ use gitext_git::{
 use gitext_ui::Icon;
 
 use crate::clone_dialog::{CloneDialog, DialogAction};
+use crate::config::Prefs;
+use crate::config::remember;
 use crate::config::{ClonePrefs, ConfigDir, strip_password};
 use crate::dialogs;
 use crate::process_dialog::End;
@@ -260,10 +262,9 @@ impl CloneOps {
         self.runner.askpass = Some(program);
     }
 
-    fn save_prefs(&self) {
-        if let Some(dir) = &self.config_dir {
-            self.prefs.save(dir);
-        }
+    /// Change what the dialog remembers and save the change.
+    fn remember(&mut self, change: impl Fn(&mut ClonePrefs)) {
+        remember(&mut self.prefs, self.config_dir.as_ref(), change);
     }
 
     /// Show the dialog. `repo` is the open repository, `recent` the recently opened ones.
@@ -381,13 +382,16 @@ impl CloneOps {
                 };
                 if done.success {
                     let path = options.destination;
-                    self.prefs.add_source(&options.source.to_string_lossy());
-                    self.prefs.destination = Some(session.dialog.destination().to_owned());
+                    let source = options.source.to_string_lossy().into_owned();
+                    let destination = session.dialog.destination().to_owned();
                     // As git names it, so that opening it does not list it a second time.
                     let listed = discover(&path).map_or_else(|_| path.clone(), |i| i.work_tree);
                     out.cloned = Some(listed);
                     session.cloned = Some((path, options.bare));
-                    self.save_prefs();
+                    self.remember(|p| {
+                        p.add_source(&source);
+                        p.destination = Some(destination.clone());
+                    });
                 } else if let Some(partial) = done.partial {
                     let text = format!(
                         "A partial clone was left in {}. Delete it before you clone there again.",
@@ -524,7 +528,7 @@ impl CloneOps {
                 return;
             }
         };
-        self.prefs.submodules = session.dialog.submodules;
+        let submodules = session.dialog.submodules;
         // Gives up the listing of the branches.
         session.listing = None;
         session.dialog.loading = false;
@@ -547,7 +551,7 @@ impl CloneOps {
             session.cloning = None;
             out.message = message("Clone Failed", e);
         }
-        self.save_prefs();
+        self.remember(|p| p.submodules = submodules);
     }
 
     fn load_branches(&mut self, ctx: &Context, out: &mut Outcome) {

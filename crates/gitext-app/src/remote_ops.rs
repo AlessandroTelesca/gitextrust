@@ -22,6 +22,8 @@ use gitext_git::{
 };
 use gitext_ui::Icon;
 
+use crate::config::Prefs;
+use crate::config::remember;
 use crate::config::{ConfigDir, PullAction, RejectedAction, RemotePrefs};
 use crate::dialogs;
 use crate::process_dialog::End;
@@ -837,16 +839,14 @@ impl RemoteOps {
         self.runner.log()
     }
 
-    fn save_prefs(&self) {
-        if let Some(dir) = &self.config_dir {
-            self.prefs.save(dir);
-        }
+    /// Change the settings and save the change.
+    fn remember(&mut self, change: impl Fn(&mut RemotePrefs)) {
+        remember(&mut self.prefs, self.config_dir.as_ref(), change);
     }
 
     /// "Keep dialog open" of the process window, which every command shares.
     pub(crate) fn set_keep_dialog_open(&mut self, keep: bool) {
-        self.prefs.keep_dialog_open = keep;
-        self.save_prefs();
+        self.remember(|p| p.keep_dialog_open = keep);
     }
 
     /// Stop every running command and wait for it.
@@ -895,8 +895,7 @@ impl RemoteOps {
     ) -> Outcome {
         let mut out = Outcome::default();
         if let RemoteCommand::SetDefaultPull(action) = command {
-            self.prefs.default_pull = action;
-            self.save_prefs();
+            self.remember(|p| p.default_pull = action);
             return out;
         }
         if self.session.is_some() {
@@ -1106,12 +1105,15 @@ impl RemoteOps {
             }
             DialogOutcome::Pull(plan) => {
                 // `UpdateSettingsDuringPull`.
-                self.prefs.form_pull = match plan.action {
+                let form_pull = match plan.action {
                     PullAction::Merge | PullAction::Rebase => plan.action,
                     _ => PullAction::Fetch,
                 };
-                self.prefs.autostash = plan.autostash;
-                self.save_prefs();
+                let autostash = plan.autostash;
+                self.remember(|p| {
+                    p.form_pull = form_pull;
+                    p.autostash = autostash;
+                });
                 self.advance_pull(plan, out);
             }
             DialogOutcome::Push(plan) => self.advance_push(plan, out),
@@ -1503,7 +1505,7 @@ impl RemoteOps {
             None => {}
             Some(Question::FetchPrune { plan, dont_ask }) => {
                 if yes && dont_ask {
-                    self.prefs.confirm_fetch_prune = false;
+                    self.remember(|p| p.confirm_fetch_prune = false);
                 }
                 if yes {
                     self.dialog_outcome(DialogOutcome::Pull(plan), out);
@@ -1541,8 +1543,7 @@ impl RemoteOps {
             Some(Question::NewBranch { mut plan, dont_ask }) => {
                 if yes {
                     if dont_ask {
-                        self.prefs.confirm_new_branch = false;
-                        self.save_prefs();
+                        self.remember(|p| p.confirm_new_branch = false);
                     }
                     plan.new_branch_accepted = true;
                     self.advance_push(plan, out);
@@ -1584,8 +1585,7 @@ impl RemoteOps {
                 };
                 // Closing the question is not an answer to remember.
                 if dont_ask && answer.is_some() && action.is_some() {
-                    self.prefs.on_rejected = action;
-                    self.save_prefs();
+                    self.remember(|p| p.on_rejected = action);
                 }
                 match action {
                     Some(action) => self.pull_and_push(plan, action, merge_commit, out),

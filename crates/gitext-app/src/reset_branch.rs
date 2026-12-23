@@ -38,6 +38,7 @@ use gitext_ui::{Icon, widgets};
 use crate::ConfigDir;
 use crate::branch_dialogs::{combo_box_with_arrow, error_line, focus_selected, group, labeled};
 use crate::branch_ops::BranchCommand;
+use crate::config::remember;
 use crate::conflicts_dialog::is_untouched;
 use crate::dialogs;
 use crate::op_prefs::OperationPrefs;
@@ -610,13 +611,10 @@ impl ResetBranchOps {
                     ));
                     return;
                 }
-                if d.checkout != self.prefs.reset_checkout {
-                    self.prefs.reset_checkout = d.checkout;
-                    if let Some(dir) = &self.config_dir {
-                        let mut saved = OperationPrefs::load(dir);
-                        saved.reset_checkout = d.checkout;
-                        saved.save(dir);
-                    }
+                let checkout = d.checkout;
+                if checkout != self.prefs.reset_checkout {
+                    let dir = self.config_dir.as_ref();
+                    remember(&mut self.prefs, dir, |p| p.reset_checkout = checkout);
                 }
                 let (target, force) = (d.commit.id, d.force);
                 session

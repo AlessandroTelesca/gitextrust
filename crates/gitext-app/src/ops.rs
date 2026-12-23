@@ -23,6 +23,7 @@ use gitext_git::{GitRunner, ObjectId, Operation};
 use gitext_ui::Icon;
 
 use crate::Action;
+use crate::config::Prefs;
 use crate::conflicts_dialog::ConflictsDialog;
 use crate::op_prefs::OperationPrefs;
 use crate::process_runner::Wake;
