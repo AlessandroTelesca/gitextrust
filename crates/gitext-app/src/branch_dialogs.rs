@@ -5,6 +5,7 @@
 //! CheckoutRevision,DeleteBranch,RenameBranch}.axaml` of the C# port.
 
 use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
 use egui::{
     Align, Context, Frame, Id, Key, Layout, Margin, Popup, PopupCloseBehavior, Rect, Response,
     ScrollArea, Sense, Shape, Stroke, Ui, pos2, vec2,
@@ -544,6 +545,15 @@ pub(crate) fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
         });
 }
 
+/// Give the keyboard to a field and select what it was filled with, so that typing replaces it.
+pub(crate) fn focus_selected(ui: &Ui, field: &Response, text: &str) {
+    field.request_focus();
+    let mut state = TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
+    let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), field.id);
+}
+
 /// The arrow inside the right edge of a combo box.
 pub(crate) fn combo_arrow(ui: &mut Ui, field: Rect, id: Id, label: &str) -> Response {
     let rect = Rect::from_min_max(
@@ -863,7 +873,7 @@ impl CheckoutDialog {
         });
         // The first pass of a new window only measures it, and takes no focus.
         if self.focus && !ui.is_sizing_pass() && ui.is_enabled() {
-            field.request_focus();
+            focus_selected(ui, &field, &self.branch);
             self.focus = false;
         }
         if field.changed() {
@@ -1021,7 +1031,7 @@ impl DeleteDialog {
             .labelled_by(label)
         });
         if std::mem::take(&mut self.focus) {
-            field.request_focus();
+            focus_selected(ui, &field, &self.text);
         }
         if field.changed() {
             self.error = None;

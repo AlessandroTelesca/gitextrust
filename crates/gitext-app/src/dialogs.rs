@@ -303,7 +303,7 @@ impl OpenDialog {
                 )
                 .labelled_by(caption.id);
             if std::mem::take(&mut self.focus_field) {
-                field.request_focus();
+                crate::branch_dialogs::focus_selected(ui, &field, &self.text);
             }
             if field.changed() {
                 self.error = None;

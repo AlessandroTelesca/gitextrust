@@ -6107,6 +6107,29 @@ fn merging_from_the_menu_and_hotkey_makes_the_merge_commit() {
 }
 
 #[test]
+fn a_prefilled_combo_is_selected_when_its_dialog_opens() {
+    let dir = make_topic_repo("op-combo-selected");
+    let mut h = open_ops(&dir);
+    for label in ["Merge branch", "Rebase on"] {
+        if label == "Merge branch" {
+            pick_on_row(&mut h, "Topic file", "Merge into current branch...");
+        } else {
+            press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
+        }
+        wait_for_label(&mut h, Role::TextInput, label);
+        h.run();
+        assert!(!value_of(&h, label).is_empty());
+        h.get_by_role_and_label(Role::TextInput, label)
+            .type_text("x");
+        h.run();
+        assert_eq!(value_of(&h, label), "x", "typing replaces it");
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(!has(&h, Role::TextInput, label));
+    }
+}
+
+#[test]
 fn a_merge_without_commit_is_finished_in_the_commit_dialog() {
     let dir = make_topic_repo("op-merge-nocommit");
     let before = commit_of(&dir, "HEAD");

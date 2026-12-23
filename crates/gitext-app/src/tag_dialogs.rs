@@ -11,7 +11,7 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
 use crate::branch_dialogs::{
-    combo_arrow, commit_summary, default_button, error_slot, find_commit, labeled,
+    combo_arrow, commit_summary, default_button, error_slot, find_commit, focus_selected, labeled,
 };
 use crate::dialogs;
 use crate::fmt;
@@ -309,7 +309,7 @@ impl DeleteDialog {
             .labelled_by(label)
         });
         if std::mem::take(&mut self.focus) {
-            field.request_focus();
+            focus_selected(ui, &field, &self.text);
         }
         if field.changed() {
             self.error = None;
