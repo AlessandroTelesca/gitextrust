@@ -438,8 +438,13 @@ impl StashWindow {
     }
 
     fn save_options(&self) -> SaveStash {
+        // While a stash is shown the box holds its message, not the one typed for a new one.
+        let message = match self.shown {
+            None => self.message.trim().to_owned(),
+            Some(_) => String::new(),
+        };
         SaveStash {
-            message: self.message.trim().to_owned(),
+            message,
             ..SaveStash::default()
         }
     }
