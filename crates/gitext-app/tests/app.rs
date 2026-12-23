@@ -4984,6 +4984,20 @@ fn the_counts_follow_the_commit_dialog_f5_and_the_window_focus() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn dialog_closed_app(app: &GitExtApp) -> bool {
+    app.window_titles().is_empty()
+}
+
+/// Click the grid row of `subject` and wait until it is the selected one.
+fn select_row(h: &mut Harness<'_, GitExtApp>, subject: &str) {
+    row(h, subject).click();
+    wait_until(h, "the row to be selected", |app| {
+        app.repo()
+            .and_then(|r| r.selected_revision())
+            .is_some_and(|r| r.subject == subject)
+    });
+}
+
 #[test]
 fn a_file_of_an_artificial_row_blames_the_checked_out_commit() {
     let dir = make_dirty_repo("artificial-blame");
@@ -5006,12 +5020,10 @@ fn a_file_of_an_artificial_row_blames_the_checked_out_commit() {
         // What is not committed yet is not part of the blame, as in GE.
         assert!(in_window(h, Role::ListItem, pending).is_none());
         h.key_press(Key::Escape);
-        h.run();
-        assert!(h.state().window_titles().is_empty());
+        wait_until(h, "the blame window to close", dialog_closed_app);
     };
 
-    row(&h, WORK_TREE_ROW).click();
-    h.run();
+    select_row(&mut h, WORK_TREE_ROW);
     click(&mut h, Role::Tab, "Diff");
     wait_for_label(&mut h, Role::ListItem, "+TWO");
     blame(&mut h, "a.txt", "two", "TWO");
@@ -5030,20 +5042,20 @@ fn a_file_of_an_artificial_row_blames_the_checked_out_commit() {
             .is_disabled()
     );
     h.key_press(Key::Escape);
-    h.run();
+    wait_for(&mut h, "the menu to close", |h| {
+        !has(h, Role::MenuItem, "Blame")
+    });
 
     // The file tree of both rows too.
-    row(&h, WORK_TREE_ROW).click();
-    h.run();
+    select_row(&mut h, WORK_TREE_ROW);
     click(&mut h, Role::Tab, "File tree");
     wait_for_label(&mut h, Role::TreeItem, "a.txt");
     pick_from_menu(&mut h, Role::TreeItem, "a.txt", "Blame");
     assert_eq!(h.state().window_titles(), ["Blame (a.txt)"]);
     wait_in_window(&mut h, Role::ListItem, "two");
     h.key_press(Key::Escape);
-    h.run();
-    row(&h, INDEX_ROW).click();
-    h.run();
+    wait_until(&mut h, "the blame window to close", dialog_closed_app);
+    select_row(&mut h, INDEX_ROW);
     click(&mut h, Role::TreeItem, "gone.txt");
     h.key_press(Key::B);
     h.step();
