@@ -132,6 +132,9 @@ pub struct DiffDocument {
     max_cols: usize,
     max_number: u32,
     numbered: bool,
+    /// Of a combined diff: the columns of the parents, which the text of its lines starts with.
+    /// 0 for any other.
+    parents: usize,
 }
 
 impl DiffDocument {
@@ -166,6 +169,7 @@ impl DiffDocument {
             max_cols,
             max_number,
             numbered,
+            parents: 0,
         }
     }
 
@@ -241,7 +245,12 @@ impl DiffDocument {
         let text: Vec<&str> = lines
             .iter()
             .filter_map(|&l| self.lines.get(l))
-            .map(|l| l.text.as_str())
+            .map(|l| match l.kind {
+                DiffLineKind::Context | DiffLineKind::Added | DiffLineKind::Removed => {
+                    l.text.get(self.parents..).unwrap_or_default()
+                }
+                _ => l.text.as_str(),
+            })
             .collect();
         text.join("\n")
     }
@@ -266,6 +275,7 @@ pub struct DiffBuilder {
     old_no: u32,
     new_no: u32,
     hunks: usize,
+    parents: usize,
 }
 
 impl DiffBuilder {
@@ -324,6 +334,20 @@ impl DiffBuilder {
         self.push(DiffLineKind::Removed, Some(old), None, content)
     }
 
+    /// A line of a combined diff: `text` starts with a column for each of the `parents`. It has
+    /// a number where it is in the result, and none in the old versions.
+    pub fn combined(
+        &mut self,
+        parents: usize,
+        kind: DiffLineKind,
+        text: impl Into<String>,
+    ) -> &mut Self {
+        self.parents = parents;
+        let new = (kind != DiffLineKind::Removed).then_some(self.new_no);
+        self.new_no += u32::from(new.is_some());
+        self.push(kind, None, new, text)
+    }
+
     /// The `\ No newline at end of file` line.
     pub fn no_newline(&mut self) -> &mut Self {
         self.push(DiffLineKind::NoNewline, None, None, "")
@@ -331,7 +355,14 @@ impl DiffBuilder {
 
     /// The document of everything added so far; the builder is empty afterwards.
     pub fn build(&mut self) -> DiffDocument {
-        DiffDocument::new(std::mem::take(self).lines)
+        let built = std::mem::take(self);
+        let mut document = DiffDocument::new(built.lines);
+        document.parents = built.parents;
+        if built.parents > 0 {
+            // The columns would count as part of the line.
+            document.dim.clear();
+        }
+        document
     }
 }
 
@@ -452,10 +483,12 @@ fn expand(
     (out, moved)
 }
 
-/// Chars of a hunk header up to and including the closing `@@`.
+/// Chars of a hunk header up to and including the closing `@@` (or `@@@`).
 fn hunk_range_chars(text: &str) -> usize {
-    match text.strip_prefix("@@").and_then(|rest| rest.find("@@")) {
-        Some(end) => text[..end + 4].chars().count(),
+    let ats = text.len() - text.trim_start_matches('@').len();
+    let close = &text[..ats];
+    match text[ats..].find(close).filter(|_| ats > 1) {
+        Some(end) => text[..2 * ats + end].chars().count(),
         None => text.chars().count(),
     }
 }
@@ -759,7 +792,7 @@ impl Rows for DiffDocument {
             _ => (None, None, p.window_bg),
         };
         Row {
-            prefix: line.kind.prefix(),
+            prefix: line.kind.prefix().filter(|_| self.parents == 0),
             text: &line.text,
             bg,
             gutter_bg,
@@ -1482,6 +1515,29 @@ mod tests {
         fn sendable<T: Send + 'static>() {}
         sendable::<DiffDocument>();
         sendable::<crate::text_view::TextDocument>();
+    }
+
+    #[test]
+    fn a_combined_diff_keeps_its_columns_and_numbers_the_result() {
+        let mut diff = DiffBuilder::default();
+        diff.hunk("@@@ -1,1 -1,1 +7,2 @@@ f", 1, 7);
+        diff.combined(2, DiffLineKind::Removed, " -theirs")
+            .combined(2, DiffLineKind::Added, "++both")
+            .combined(2, DiffLineKind::Context, "  kept");
+        let doc = diff.build();
+        let numbers: Vec<_> = doc.lines().iter().map(|l| (l.old_no, l.new_no)).collect();
+        assert_eq!(
+            numbers,
+            [(None, None), (None, None), (None, Some(7)), (None, Some(8))]
+        );
+        assert_eq!(doc.row(1).prefix, None);
+        assert_eq!(doc.row(2).text, "++both");
+        assert_eq!(
+            doc.copy_text(&BTreeSet::from([1, 2, 3])),
+            "theirs\nboth\nkept"
+        );
+        assert_eq!(hunk_range_chars("@@@ -1,1 -1,1 +7,2 @@@ f"), 22);
+        assert_eq!(hunk_range_chars("@@ -1 +1 @@ f"), 11);
     }
 
     #[test]

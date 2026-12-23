@@ -460,20 +460,24 @@ fn diff_area(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
         Stroke::new(1.0, p.border),
         egui::StrokeKind::Inside,
     );
+    let mut text = area.shrink(1.0);
+    // The banner of conflicts has a strip of its own above the text.
+    if w.has_conflicts() {
+        text.min.y = (area.min.y + 2.0 * BANNER_OFFSET.y + BANNER_SIZE.y).min(text.max.y);
+    }
     let builder = UiBuilder::new()
         .id_salt("commit_diff_area")
-        .max_rect(area.shrink(1.0))
+        .max_rect(text)
         .accessibility_role(Role::Group)
         .accessibility_label("Selected diff");
     ui.scope_builder(builder, |ui| diff_content(ui, w, keys));
-    // Added after the diff, so it lies on top of it.
     if w.has_conflicts() {
         conflicts_banner(ui, w, area);
     }
     ui.allocate_rect(area, Sense::hover());
 }
 
-/// GE's `SolveMergeconflicts`, over the top left of the diff.
+/// GE's `SolveMergeconflicts`, at the top left of the diff.
 fn conflicts_banner(ui: &mut Ui, w: &mut CommitWindow, area: Rect) {
     let p = palette();
     let rect = Rect::from_min_size(area.min + BANNER_OFFSET, BANNER_SIZE);
@@ -514,10 +518,16 @@ fn diff_content(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
             }
             return;
         }
-        Content::Document { doc, partial, .. } => {
+        Content::Document {
+            doc, partial, diff, ..
+        } => {
             let out = DiffView::new(doc)
                 .id_salt("commit_diff")
                 .show(ui, &mut w.view);
+            if diff.files.iter().any(|f| f.is_combined) {
+                context_menu(&out.response, |ui| combined_menu(ui, side));
+                return;
+            }
             if !partial {
                 return;
             }
@@ -560,6 +570,21 @@ fn diff_content(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
         Some(Key::R) => w.ask_reset_lines(),
         _ => {}
     }
+}
+
+/// Why no lines of a conflicted file are staged or reset.
+const NO_LINES: &str = "A conflicted file has no lines of its own to stage or reset. Resolve the \
+                        conflict, then stage the whole file.";
+
+/// The menu of a combined diff: what other diffs offer, and why not here.
+fn combined_menu(ui: &mut Ui, side: Side) {
+    let (text, key, icon) = match side {
+        Side::Unstaged => ("Stage selected line(s)", "S", Icon::Stage),
+        Side::Staged => ("Unstage selected line(s)", "U", Icon::Unstage),
+    };
+    menu_item(ui, Some(icon), text, Some(key), false).on_disabled_hover_text(NO_LINES);
+    menu_item(ui, None, "Reset selected line(s)", Some("R"), false)
+        .on_disabled_hover_text(NO_LINES);
 }
 
 /// The buttons, the toolbar and the message.

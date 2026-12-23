@@ -13,8 +13,8 @@
 //!     --src-prefix=a/ --dst-prefix=b/ <base> <commit> -- [<old path>] <path>
 //! ```
 //!
-//! Combined diffs of merges (`diff --cc`, `diff --combined`) are recognised
-//! ([`FilePatch::is_combined`]) but their hunks are **not** parsed.
+//! Combined diffs, of conflicts and merges (`diff --cc`, `diff --combined`), are parsed too
+//! ([`FilePatch::is_combined`]). Their lines have a column per parent in front.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -77,7 +77,9 @@ pub struct Line {
     /// Added, removed, ...
     pub kind: LineKind,
     /// The content without the leading `+`, `-` or space, and without the `\n`; a `\r` of a
-    /// CRLF file is kept. For [`LineKind::NoNewlineMarker`] the whole marker line.
+    /// CRLF file is kept. For [`LineKind::NoNewlineMarker`] the whole marker line. In a
+    /// [combined diff](FilePatch::is_combined) the columns of the parents are **kept**, one per
+    /// [`Hunk::parents`].
     pub text: String,
     /// Line number in the old file (context and removed lines).
     pub old_lineno: Option<u32>,
@@ -100,6 +102,10 @@ pub struct Hunk {
     pub section_header: String,
     /// The lines in patch order.
     pub lines: Vec<Line>,
+    /// The first line and the number of lines in each parent, of a hunk of a combined diff;
+    /// `old_start` and `old_len` are then the first of them, and no line has an old number.
+    /// Empty for any other hunk.
+    pub parents: Vec<(u32, u32)>,
 }
 
 /// The part of a patch that belongs to one `diff --git` header.
@@ -122,7 +128,8 @@ pub struct FilePatch {
     pub is_copy: bool,
     /// git treats the content as binary (`Binary files ... differ`); there are no hunks.
     pub is_binary: bool,
-    /// A combined diff (`diff --cc`): the hunks are not parsed.
+    /// A combined diff (`diff --cc`): what the result differs in from each of several parents.
+    /// It cannot be applied, so none of it can be staged by lines.
     pub is_combined: bool,
     /// The changed blocks; empty for pure renames, mode changes, empty files and binary files.
     pub hunks: Vec<Hunk>,
@@ -413,7 +420,7 @@ fn parse_file(first: &[u8], rest: &[u8], lines: &mut Lines<'_>) -> FilePatch {
     file
 }
 
-/// A combined diff: header kept, hunks skipped.
+/// A combined diff: header and hunks.
 fn parse_combined(first: &[u8], rest: &[u8], lines: &mut Lines<'_>) -> FilePatch {
     let name = path::from_bytes(&path::unquoted(rest.trim_ascii_end()));
     let mut file = FilePatch {
@@ -423,19 +430,84 @@ fn parse_combined(first: &[u8], rest: &[u8], lines: &mut Lines<'_>) -> FilePatch
         is_combined: true,
         ..FilePatch::default()
     };
-    let mut in_header = true;
+    // `* Unmerged path x` and the like may follow instead of hunks.
     while let Some(line) = lines.peek() {
-        if is_diff_header(line) {
+        if is_diff_header(line) || line.starts_with(b"@@") || line.starts_with(b"* ") {
             break;
         }
-        in_header &= !line.starts_with(b"@@");
-        if in_header {
-            file.is_binary |= line.starts_with(b"Binary files ");
-            file.header.push(lossy(line));
-        }
+        file.is_binary |= line.starts_with(b"Binary files ");
+        file.header.push(lossy(line));
         lines.next();
     }
+    while let Some(hunk) = parse_combined_hunk(lines) {
+        file.hunks.push(hunk);
+    }
     file
+}
+
+/// `@@@ -a,b -c,d +e,f @@@[ section]`, with one `@` more and one `-` range more per parent.
+fn parse_combined_header(line: &[u8]) -> Option<Hunk> {
+    let ats = line.iter().take_while(|&&b| b == b'@').count();
+    if ats < 3 {
+        return None;
+    }
+    let rest = line.get(ats..)?;
+    let end = rest
+        .windows(ats + 1)
+        .position(|w| w.first() == Some(&b' ') && w[1..].iter().all(|&b| b == b'@'))?;
+    let mut ranges = std::str::from_utf8(&rest[..end]).ok()?.split_whitespace();
+    let parents = (1..ats)
+        .map(|_| parse_range(ranges.next()?.strip_prefix('-')?))
+        .collect::<Option<Vec<_>>>()?;
+    let (new_start, new_len) = parse_range(ranges.next()?.strip_prefix('+')?)?;
+    let (old_start, old_len) = *parents.first()?;
+    let section = &rest[end + 1 + ats..];
+    Some(Hunk {
+        old_start,
+        old_len,
+        new_start,
+        new_len,
+        section_header: lossy(section.strip_prefix(b" ").unwrap_or(section)),
+        lines: Vec::new(),
+        parents,
+    })
+}
+
+/// The next hunk of a combined diff. It goes on as long as lines start with a column per parent,
+/// which nothing that may follow does.
+fn parse_combined_hunk(lines: &mut Lines<'_>) -> Option<Hunk> {
+    let mut hunk = parse_combined_header(lines.peek()?)?;
+    lines.next();
+    let columns = hunk.parents.len();
+    let mut new = hunk.new_start;
+    while let Some(line) = lines.peek() {
+        let marks = line.get(..columns);
+        let kind = match marks {
+            _ if line.starts_with(b"\\") => LineKind::NoNewlineMarker,
+            Some(marks) if marks.iter().all(|b| b" +-".contains(b)) => {
+                if marks.contains(&b'-') {
+                    LineKind::Removed
+                } else if marks.contains(&b'+') {
+                    LineKind::Added
+                } else {
+                    LineKind::Context
+                }
+            }
+            _ => break,
+        };
+        lines.next();
+        let in_result = matches!(kind, LineKind::Context | LineKind::Added);
+        hunk.lines.push(Line {
+            kind,
+            text: lossy(line),
+            old_lineno: None,
+            new_lineno: in_result.then_some(new),
+        });
+        if in_result {
+            new = new.saturating_add(1);
+        }
+    }
+    Some(hunk)
 }
 
 /// `start[,len]`, the length defaulting to 1.
@@ -461,6 +533,7 @@ fn parse_hunk_header(line: &[u8]) -> Option<Hunk> {
         new_len,
         section_header: lossy(section.strip_prefix(b" ").unwrap_or(section)),
         lines: Vec::new(),
+        parents: Vec::new(),
     })
 }
 

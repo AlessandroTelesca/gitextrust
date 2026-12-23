@@ -16,7 +16,7 @@ use gitext_git::{
     PatchOptions, StatusOptions, changed_files, file_diff, staged_diff, status, unstaged_diff,
 };
 use gitext_ui::diff_view::{
-    DiffBuilder, DiffDocument, DiffView, DiffViewState, ViewMessage, show_message,
+    DiffBuilder, DiffDocument, DiffLineKind, DiffView, DiffViewState, ViewMessage, show_message,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, fonts, icons, widgets};
@@ -638,11 +638,22 @@ pub(crate) fn build_document(diff: &FileDiff) -> (DiffDocument, LineMap) {
             map.push(None);
         }
         for (h, hunk) in patch.hunks.iter().enumerate() {
-            let mut header = format!(
-                "@@ -{} +{} @@",
-                range(hunk.old_start, hunk.old_len),
-                range(hunk.new_start, hunk.new_len)
-            );
+            let parents = hunk.parents.len();
+            let mut header = if parents == 0 {
+                format!(
+                    "@@ -{} +{} @@",
+                    range(hunk.old_start, hunk.old_len),
+                    range(hunk.new_start, hunk.new_len)
+                )
+            } else {
+                let at = "@".repeat(parents + 1);
+                let old: String = hunk
+                    .parents
+                    .iter()
+                    .map(|&(start, len)| format!(" -{}", range(start, len)))
+                    .collect();
+                format!("{at}{old} +{} {at}", range(hunk.new_start, hunk.new_len))
+            };
             if !hunk.section_header.is_empty() {
                 header.push(' ');
                 header.push_str(hunk.section_header.trim_start());
@@ -651,7 +662,17 @@ pub(crate) fn build_document(diff: &FileDiff) -> (DiffDocument, LineMap) {
             map.push(None);
             for (l, line) in hunk.lines.iter().enumerate() {
                 let text = line.text.as_str();
-                map.push((file == 0).then_some((h, l)));
+                // Lines of a combined diff are not staged one by one.
+                map.push((file == 0 && parents == 0).then_some((h, l)));
+                if parents > 0 && line.kind != LineKind::NoNewlineMarker {
+                    let kind = match line.kind {
+                        LineKind::Added => DiffLineKind::Added,
+                        LineKind::Removed => DiffLineKind::Removed,
+                        _ => DiffLineKind::Context,
+                    };
+                    builder.combined(parents, kind, text);
+                    continue;
+                }
                 match line.kind {
                     LineKind::Context => builder.context(text),
                     LineKind::Added => builder.added(text),

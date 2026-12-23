@@ -268,6 +268,9 @@ fn blank_context_without_space_and_damaged_input_do_not_panic() {
         "diff --git a/f b/f\n@@ -1,9 +1,9 @@\n a\n",
         "diff --git a/f b/f\n@@ -4294967295,2 +4294967295,2 @@\n a\n b\n",
         "diff --cc \n@@@",
+        "diff --cc f\n@@@ garbage",
+        "diff --cc f\n@@@ -1 +1 @@@\n",
+        "diff --cc f\n@@@@ -1 -1 -4294967295,2 +4294967295,2 @@@@\n   a\n   b\n",
     ] {
         let _ = parse_patch(bad.as_bytes());
     }
@@ -275,7 +278,7 @@ fn blank_context_without_space_and_damaged_input_do_not_panic() {
 
 /// Ports `TestCombinedDiff`.
 #[test]
-fn combined_diffs_are_recognised_but_not_parsed() {
+fn combined_diffs_are_recognised_and_parsed() {
     let files = parse_patch(
         b"diff --cc GitCommands/Patches/PatchProcessor.cs\n\
           index ec3da25f4,5acc3b45b..000000000\n\
@@ -287,12 +290,55 @@ fn combined_diffs_are_recognised_but_not_parsed() {
           - a\n -b\n++c\n",
     );
     assert_eq!(files.len(), 2);
-    assert!(files.iter().all(|f| f.is_combined && f.hunks.is_empty()));
+    assert!(files.iter().all(|f| f.is_combined));
+    assert!(files[0].hunks.is_empty());
     assert_eq!(
         files[0].new_path,
         p("GitCommands/Patches/PatchProcessor.cs")
     );
     assert_eq!(files[1].header.len(), 2);
+    let hunk = &files[1].hunks[0];
+    assert_eq!(hunk.parents, [(1, 1), (1, 1)]);
+    let lines: Vec<_> = hunk
+        .lines
+        .iter()
+        .map(|l| (l.kind, l.text.as_str(), l.old_lineno, l.new_lineno))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (Removed, "- a", None, None),
+            (Removed, " -b", None, None),
+            (Added, "++c", None, Some(1)),
+        ]
+    );
+}
+
+#[test]
+fn a_conflict_is_parsed_with_its_markers_and_more_than_one_hunk() {
+    let f = one("diff --cc f\nindex 1,2..0\n--- a/f\n+++ b/f\n\
+         @@@ -1,2 -1,2 +1,4 @@@ fn main()\n\
+         ++<<<<<<< HEAD\n +ours\n++=======\n+ theirs\n  both\n\
+         @@@ -9 -9,0 +11 @@@\n- gone\n  \n\\ No newline at end of file\n\
+         * Unmerged path g\n");
+    assert_eq!(f.hunks.len(), 2);
+    assert_eq!(f.hunks[0].section_header, "fn main()");
+    assert_eq!((f.hunks[0].new_start, f.hunks[0].new_len), (1, 4));
+    let kinds: Vec<_> = f.hunks[0].lines.iter().map(|l| l.kind).collect();
+    assert_eq!(kinds, [Added, Added, Added, Added, Context]);
+    assert_eq!(f.hunks[0].lines[4].new_lineno, Some(5));
+    assert_eq!(f.hunks[1].parents, [(9, 1), (9, 0)]);
+    let kinds: Vec<_> = f.hunks[1].lines.iter().map(|l| l.kind).collect();
+    assert_eq!(kinds, [Removed, Context, NoNl]);
+}
+
+/// An octopus merge has three parents and more.
+#[test]
+fn a_combined_diff_of_three_parents_has_three_columns() {
+    let f = one("diff --combined f\n@@@@ -1 -1 -1 +1 @@@@\n-  a\n+++b\n");
+    assert_eq!(f.hunks[0].parents, [(1, 1), (1, 1), (1, 1)]);
+    assert_eq!(f.hunks[0].lines[0].kind, Removed);
+    assert_eq!(f.hunks[0].lines[1].text, "+++b");
 }
 
 /// Ports `TestCorrectlyLoadPatch` and `TestCorrectlyLoadReversePatch`.

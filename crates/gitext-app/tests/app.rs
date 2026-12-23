@@ -9784,3 +9784,43 @@ fn nothing_else_is_checked_out_while_an_operation_is_in_progress() {
     assert!(git_keeps(&dir, "MERGE_HEAD"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_conflicted_file_shows_its_combined_diff_below_the_banner() {
+    const BANNER: &str = "There are unresolved merge conflicts";
+    let dir = make_conflict_repo("commit-combined");
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "b.txt"], &["a.txt"]);
+    click_file(&mut h, UNSTAGED, "b.txt");
+    wait_for(&mut h, "the hunk", |h| diff_line(h, "++=======").is_some());
+    h.run();
+    for line in [
+        "diff --cc b.txt",
+        "@@@ -1 -1 +1,5 @@@",
+        "++<<<<<<< HEAD",
+        " +ours",
+        "+ theirs",
+        "++>>>>>>> other",
+    ] {
+        assert!(diff_line(&h, line).is_some(), "{line}");
+    }
+    let banner = h.get_by_role_and_label(Role::Button, BANNER).rect();
+    let first = diff_line(&h, "diff --cc b.txt").unwrap().rect();
+    assert!(banner.bottom() <= first.top(), "{banner} over {first}");
+
+    diff_line(&h, " +ours").unwrap().click_secondary();
+    h.step();
+    h.step();
+    for item in ["Stage selected line(s)", "Reset selected line(s)"] {
+        let node = h.get_by_role_and_label(Role::MenuItem, item);
+        assert!(node.accesskit_node().is_disabled(), "{item}");
+    }
+
+    // The Stash window shows the same of the working directory.
+    let mut h = open_ops(&dir);
+    click(&mut h, Role::Button, "Manage stashes");
+    stash_file(&mut h, "b.txt");
+    wait_for(&mut h, "the hunk", |h| diff_line(h, "++=======").is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}

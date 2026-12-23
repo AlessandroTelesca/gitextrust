@@ -85,8 +85,8 @@
 //! Stashes as revisions, git notes, reflog selector, `GetRevisionsFromRange/List`, `git am`
 //! (only detected), patches, bisect,
 //! revision filters (author, date, message, path), `--boundary`/`--parents`/`--first-parent`
-//! options, the encodings other than UTF-8 for commit data and file contents, hunks of combined
-//! (merge) diffs, resetting selected lines of staged changes, GE's own commit templates (an
+//! options, the encodings other than UTF-8 for commit data and file contents, resetting selected
+//! lines of staged changes, GE's own commit templates (an
 //! application setting), `SSH_ASKPASS`/`DISPLAY`/`HOME`
 //! overrides and `TERM=msys` of `EnvironmentConfiguration` (Windows/network specific),
 //! `ExternalOperationException` logging (`CommandLog`).
