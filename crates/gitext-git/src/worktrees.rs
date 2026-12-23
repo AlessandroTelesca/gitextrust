@@ -454,12 +454,18 @@ pub fn worktree_record(runner: &GitRunner, dir: &Path) -> Result<WorktreeRecord>
     let admin = admin_dir(runner, dir)?;
     let has = |name: &str| admin.join(name).exists();
     let am = has("rebase-apply/applying");
+    // Between two steps of a sequence only its list says what is going on.
+    let todo = std::fs::read(admin.join("sequencer/todo")).unwrap_or_default();
+    let reverting = todo.starts_with(b"revert");
     let operations = [
         ("merge", has("MERGE_HEAD")),
         ("rebase", has("rebase-merge") || has("rebase-apply") && !am),
         ("am", am),
-        ("cherry-pick", has("CHERRY_PICK_HEAD")),
-        ("revert", has("REVERT_HEAD")),
+        (
+            "cherry-pick",
+            has("CHERRY_PICK_HEAD") || !todo.is_empty() && !reverting,
+        ),
+        ("revert", has("REVERT_HEAD") || reverting),
         ("bisect", has("BISECT_LOG")),
     ];
     let autostashes = [
