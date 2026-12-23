@@ -16,6 +16,7 @@ use crate::path;
 use crate::runner::GitRunner;
 use crate::sequencer::{commit_id, invalid};
 use crate::status::{StatusOptions, status};
+use crate::worktrees::list_worktrees;
 
 /// What `git reset` does besides moving the branch. There is deliberately no default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,35 +86,6 @@ pub struct ResetPreview {
     pub unreachable: Vec<UnreachableCommit>,
 }
 
-/// A linked or the main work tree.
-struct Worktree {
-    path: PathBuf,
-    head: Option<String>,
-    branch: Option<String>,
-}
-
-fn worktrees(runner: &GitRunner) -> Result<Vec<Worktree>> {
-    let out = runner.run_ok(["worktree", "list", "--porcelain"])?;
-    let mut list: Vec<Worktree> = Vec::new();
-    for line in out.stdout.split(|&b| b == b'\n') {
-        if let Some(path) = line.strip_prefix(b"worktree ") {
-            list.push(Worktree {
-                path: path::from_bytes(path),
-                head: None,
-                branch: None,
-            });
-        } else if let Some(worktree) = list.last_mut() {
-            let text = String::from_utf8_lossy(line);
-            if let Some(id) = text.strip_prefix("HEAD ") {
-                worktree.head = Some(id.to_owned());
-            } else if let Some(branch) = text.strip_prefix("branch ") {
-                worktree.branch = Some(branch.to_owned());
-            }
-        }
-    }
-    Ok(list)
-}
-
 fn head(runner: &GitRunner) -> Result<Option<ObjectId>> {
     let out = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"])?;
     Ok(ObjectId::from_hex(out.stdout.trim_ascii()))
@@ -140,12 +112,9 @@ fn unreachable(
         }
     }
     // Detached HEADs of the other work trees hold commits too.
-    let here = runner.run_ok(["rev-parse", "--show-toplevel"])?;
-    let here = path::from_bytes(here.stdout.trim_ascii_end());
-    for worktree in worktrees(runner)? {
-        if worktree.path != here
-            && let Some(id) = worktree.head.and_then(|h| h.parse::<ObjectId>().ok())
-            && !id.is_zero()
+    for worktree in list_worktrees(runner)? {
+        if !worktree.current
+            && let Some(id) = worktree.head
         {
             revisions.push_str(&format!("^{id}\n"));
         }
@@ -296,8 +265,8 @@ pub struct MovedBranch {
 pub fn branch_checked_out_in(runner: &GitRunner, branch: &str) -> Result<Option<PathBuf>> {
     let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
     let full = format!("refs/heads/{short}");
-    let trees = worktrees(runner)?;
-    if let Some(tree) = trees.iter().find(|w| w.branch.as_deref() == Some(&full)) {
+    let trees = list_worktrees(runner)?;
+    if let Some(tree) = trees.iter().find(|w| w.branch.as_deref() == Some(short)) {
         return Ok(Some(tree.path.clone()));
     }
     // A rebase or bisect detaches HEAD but still holds the branch.
