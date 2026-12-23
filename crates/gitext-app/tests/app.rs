@@ -5169,9 +5169,9 @@ fn artificial_rows_can_be_switched_off() {
 
 /// Press `key` once the frames that follow a closed menu are over.
 fn press_settled(h: &mut Harness<'_, GitExtApp>, key: Key) {
-    h.run();
+    settle(h);
     h.key_press(key);
-    h.run();
+    settle(h);
 }
 
 #[test]
