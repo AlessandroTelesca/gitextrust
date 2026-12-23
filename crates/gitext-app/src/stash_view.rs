@@ -47,6 +47,7 @@ pub(crate) fn show(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader, keys: 
     {
         w.message_box = None;
     }
+    w.show_conflicts(ui.ctx());
 }
 
 /// Ctrl+N and Ctrl+P: GE's next and previous entry of the "Show" list.

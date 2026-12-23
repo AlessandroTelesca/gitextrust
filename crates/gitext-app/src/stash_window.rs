@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use egui::Context;
 use gitext_git::{
     CommandCache, GitRunner, ObjectId, SaveStash, Stash, StatusOptions, WorkTreeStatus,
     list_stashes, stash_files, status,
@@ -20,7 +21,10 @@ use gitext_ui::diff_view::DiffViewState;
 use crate::artificial::Artificial;
 use crate::browse::{ListScroll, Loaded, Recent};
 use crate::config::ConfigDir;
+use crate::conflicts_dialog::ConflictsDialog;
+use crate::dialogs;
 use crate::diff_tab::{DiffContent, DiffKey, compare_paths, status_icon};
+use crate::ops::Target;
 use crate::stash_ops::{Finished, Outcome, StashOps, StashRequest, StashStart, error_text};
 
 /// Which part of the list a file belongs to.
@@ -88,15 +92,11 @@ enum Want {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// Takes the title and text of the question whether to solve conflicts.
-pub(crate) type Offer = Arc<dyn Fn(&'static str, String) + Send + Sync>;
-
 /// How the window reaches the main one.
 pub(crate) struct Links {
     /// Repaints this window.
     pub(crate) wake: Wake,
     pub(crate) changed: Wake,
-    pub(crate) offer: Offer,
     pub(crate) blocked: Arc<AtomicBool>,
 }
 
@@ -106,8 +106,10 @@ pub(crate) struct StashWindow {
     wake: Wake,
     /// Tells the main window that an action of this one changed the repository.
     changed: Wake,
-    /// Hands the main window the question about conflicts.
-    offer: Offer,
+    /// The conflicts an apply or pop ran into: the question whether to solve them.
+    resolve: Option<(&'static str, String)>,
+    /// GE's "Resolve merge conflicts", over this window as over the commit dialog.
+    conflicts: Option<Box<ConflictsDialog>>,
     /// Set by the main window while a dialog of a merge, reset or the like is up.
     blocked: Arc<AtomicBool>,
     pub(crate) ops: StashOps,
@@ -151,7 +153,6 @@ impl StashWindow {
         let Links {
             wake,
             changed,
-            offer,
             blocked,
         } = links;
         let (tx, rx) = mpsc::channel();
@@ -160,7 +161,8 @@ impl StashWindow {
             work_tree: work_tree.to_owned(),
             wake,
             changed,
-            offer,
+            resolve: None,
+            conflicts: None,
             blocked,
             ops: StashOps::new(config_dir),
             cache: Arc::default(),
@@ -193,12 +195,15 @@ impl StashWindow {
 
     /// Whether the window has to stay: a command is running.
     pub(crate) fn is_busy(&self) -> bool {
-        self.ops.is_busy()
+        self.ops.is_busy() || self.conflicts.as_ref().is_some_and(|c| c.is_busy())
     }
 
     /// Whether a box is in front of the window.
     pub(crate) fn is_modal(&self) -> bool {
-        self.ops.is_active() || self.message_box.is_some()
+        self.ops.is_active()
+            || self.message_box.is_some()
+            || self.resolve.is_some()
+            || self.conflicts.is_some()
     }
 
     /// Whether the main window has an operation dialog up: nothing may change the repository.
@@ -257,6 +262,9 @@ impl StashWindow {
     pub(crate) fn poll(&mut self) {
         let outcome = self.ops.poll();
         self.apply(outcome);
+        if let Some(conflicts) = &mut self.conflicts {
+            conflicts.poll();
+        }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Data(generation, data) if generation == self.generation => self.arrived(data),
@@ -327,7 +335,11 @@ impl StashWindow {
         let stashes: &[Stash] = data.stashes.as_deref().unwrap_or(&[]);
         let present = |id: ObjectId| stashes.iter().any(|s| s.id == id).then_some(id);
         let at = |i: usize| stashes.get(i).or(stashes.last()).map(|s| s.id);
+        // A message typed before the first read, or kept from an earlier window, stays in sight:
+        // the box would show a stash's own message instead.
+        let pending = self.data.is_none() && !self.message.is_empty();
         let shown = match want {
+            Want::Start(StashStart::Newest) if pending => None,
             Want::Start(StashStart::Newest) => at(0),
             Want::Start(StashStart::WorkTree) | Want::WorkTree => None,
             Want::Start(StashStart::Stash(id)) => present(id),
@@ -539,7 +551,8 @@ impl StashWindow {
             self.message_box = Some(message);
         }
         if let Some((title, text)) = outcome.resolve {
-            (self.offer)(title, text);
+            let text = format!("{text}\n\nSolve the merge conflicts now?");
+            self.resolve = Some((title, text));
         }
         let Some(finished) = outcome.finished else {
             return;
@@ -555,6 +568,46 @@ impl StashWindow {
         };
         self.read(want);
         (self.changed)();
+    }
+
+    /// Draw the question about conflicts, or the dialog that solves them. Both belong to this
+    /// window: it need not be the main one that has the screen's attention.
+    pub(crate) fn show_conflicts(&mut self, ctx: &Context) {
+        if let Some(dialog) = &mut self.conflicts {
+            let result = dialog.show(ctx);
+            if result.close {
+                self.conflicts = None;
+                (self.wake)();
+            }
+            if result.changed || result.close {
+                self.refresh();
+                // The browse window reads again too.
+                (self.changed)();
+            }
+            return;
+        }
+        // A message box of the same action goes first.
+        if self.message_box.is_some() {
+            return;
+        }
+        let Some((title, text)) = &self.resolve else {
+            return;
+        };
+        let buttons = [("Yes", true), ("No", true)];
+        let answer = dialogs::choose(ctx, title, text, Icon::Warning, None, &buttons, 0);
+        let Some(answer) = answer else {
+            return;
+        };
+        self.resolve = None;
+        if answer == Some(0) {
+            let target = Target {
+                runner: self.runner.clone(),
+                work_tree: self.work_tree.clone(),
+                wake: Arc::clone(&self.wake),
+            };
+            self.conflicts = Some(Box::new(ConflictsDialog::new(target, true)));
+        }
+        (self.wake)();
     }
 
     /// Store a patch that was read.

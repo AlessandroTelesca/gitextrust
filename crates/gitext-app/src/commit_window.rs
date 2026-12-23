@@ -36,6 +36,12 @@ const STALE_DIFF: &str = "The file changed; the diff was refreshed. Select the l
 /// `stage_lines`, `unstage_lines` or `reset_lines_worktree`.
 type LineCommand = fn(&GitRunner, &FileDiff, &[(usize, usize)]) -> gitext_git::Result<bool>;
 
+/// The message git has ready for the next commit, without its notes.
+fn read_prepared(runner: &GitRunner) -> Option<String> {
+    let message = prepared_message(runner).ok().flatten()?;
+    Some(message.trim_end().to_owned()).filter(|m| !m.is_empty())
+}
+
 /// One of the two file lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Side {
@@ -116,8 +122,11 @@ pub(crate) struct Snapshot {
     committer: String,
     merging: bool,
     rebasing: bool,
-    /// A merge, rebase, cherry-pick or revert: nothing to amend.
-    in_progress: bool,
+    /// A merge, rebase, cherry-pick or revert that did not stop to edit a commit: nothing to
+    /// amend.
+    no_amend: bool,
+    /// The message git prepared for the next commit, if it did.
+    prepared: Option<String>,
 }
 
 /// Read once, when the dialog opens.
@@ -281,6 +290,8 @@ pub(crate) struct CommitWindow {
 
     pub(crate) prompt: Option<Prompt>,
     conflicts: Option<Box<ConflictsDialog>>,
+    /// The prepared message of the last read.
+    prepared: Option<String>,
     pub(crate) focus: Option<Focus>,
     /// "Stage and commit": commit once the files are staged.
     then_commit: bool,
@@ -329,7 +340,11 @@ fn read_repository(runner: &GitRunner) -> Box<Snapshot> {
         committer: committer(runner),
         merging,
         rebasing,
-        in_progress: operation_state(runner).ok().flatten().is_some(),
+        no_amend: operation_state(runner)
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.editing || s.conflicts),
+        prepared: read_prepared(runner),
     })
 }
 
@@ -337,14 +352,10 @@ fn read_opening(runner: &GitRunner) -> Box<Opening> {
     let [message_file, merge_file] = git_paths(runner, ["COMMITMESSAGE", "MERGE_MSG"]);
     // What a merge, squash or `-n` operation left to be committed, without git's own notes;
     // else the draft.
-    let message = prepared_message(runner)
-        .ok()
-        .flatten()
-        .or_else(|| {
-            let bytes = std::fs::read(&message_file).ok()?;
-            Some(String::from_utf8_lossy(&bytes).into_owned())
-        })
-        .map(|text| text.trim_end().to_owned());
+    let message = read_prepared(runner).or_else(|| {
+        let bytes = std::fs::read(&message_file).ok()?;
+        Some(String::from_utf8_lossy(&bytes).trim_end().to_owned())
+    });
     Box::new(Opening {
         message,
         template: commit_template(runner).map_err(|e| e.to_string()),
@@ -599,6 +610,7 @@ impl CommitWindow {
             cursor: (1, 1),
             prompt: None,
             conflicts: None,
+            prepared: None,
             focus: None,
             then_commit: false,
             done: false,
@@ -813,12 +825,33 @@ impl CommitWindow {
                 .iter()
                 .position(|e| &e.path == f)
         });
-        let in_progress = snapshot.in_progress;
+        let no_amend = snapshot.no_amend;
+        let prepared = snapshot.prepared.clone();
         self.snapshot = Some(snapshot);
         // Ticked before a merge or the like started elsewhere.
-        if in_progress && self.amend {
+        if no_amend && self.amend {
             self.set_amend(false);
         }
+        self.take_prepared(prepared);
+    }
+
+    /// git has another message ready than the last time (a merge, squash or `-n` pick while
+    /// the window was open): it goes into the box, unless that holds something of the user's.
+    fn take_prepared(&mut self, prepared: Option<String>) {
+        if prepared == self.prepared {
+            return;
+        }
+        let untyped = self.message.is_empty()
+            || self.template.as_ref() == Some(&self.message)
+            || self.prepared.as_ref() == Some(&self.message);
+        if let Some(message) = &prepared
+            && untyped
+            && !self.amend
+        {
+            self.message.clone_from(message);
+            self.from_template = false;
+        }
+        self.prepared = prepared;
     }
 
     pub(crate) fn entries(&self, side: Side) -> &[StatusEntry] {
@@ -1115,11 +1148,11 @@ impl CommitWindow {
     // -----------------------------------------------------------------------------------------
 
     /// Whether there is a commit to amend, and nothing is in progress that the commit belongs
-    /// to.
+    /// to (a rebase stopped at `edit` is there to be amended).
     pub(crate) fn can_amend(&self) -> bool {
         self.snapshot
             .as_ref()
-            .is_some_and(|s| s.head_message.is_some() && !s.in_progress)
+            .is_some_and(|s| s.head_message.is_some() && !s.no_amend)
     }
 
     /// The Amend box was clicked: an empty editor gets the last message, and is empty again when

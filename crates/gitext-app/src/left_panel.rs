@@ -21,7 +21,9 @@ use crate::Action;
 use crate::branch_menu::tree_menu;
 use crate::branch_ops::BranchCommand;
 use crate::remote_ops::RemoteCommand;
-use crate::repo::{RefNode, RepoView};
+use crate::remotes_menu;
+use crate::remotes_ops::RemotesCommand;
+use crate::repo::{RefNode, RemoteNode, RepoView};
 use crate::stash_menu;
 use crate::stash_ops::{StashCommand, StashStart};
 use crate::stash_view::stash_label;
@@ -184,16 +186,24 @@ struct Row<'a> {
     stash: Option<&'a Stash>,
 }
 
+/// Row key of the folder of the inactive remotes (GE's "Inactive").
+const INACTIVE_KEY: &str = "r!";
+
+/// `skip`: row keys that are shown elsewhere (the inactive remotes).
 fn push_children<'a>(
     st: &TreeState,
     parent: &'a RefNode,
     prefix: &str,
     depth: usize,
     section: Section,
+    skip: &[String],
     out: &mut Vec<Row<'a>>,
 ) {
     for child in &parent.children {
         let key = format!("{prefix}/{}", child.name);
+        if skip.contains(&key) {
+            continue;
+        }
         match &child.leaf {
             Some(r) => out.push(Row {
                 key,
@@ -226,7 +236,7 @@ fn push_children<'a>(
                     stash: None,
                 });
                 if expanded {
-                    push_children(st, child, &key, depth + 1, section, out);
+                    push_children(st, child, &key, depth + 1, section, skip, out);
                 }
             }
         }
@@ -243,6 +253,14 @@ fn flatten<'a>(st: &TreeState, view: &'a RepoView) -> Vec<Row<'a>> {
         let node = section.node(view);
         let key = section.key();
         let expanded = !st.collapsed.contains(key);
+        let inactive: Vec<&str> = match section {
+            Section::Remotes => inactive_remotes(view),
+            _ => Vec::new(),
+        };
+        let skip: Vec<String> = inactive
+            .iter()
+            .map(|name| format!("{key}/{name}"))
+            .collect();
         out.push(Row {
             key: key.to_owned(),
             depth: 0,
@@ -250,18 +268,87 @@ fn flatten<'a>(st: &TreeState, view: &'a RepoView) -> Vec<Row<'a>> {
             name: section.title(),
             icon: section.icon(),
             expanded,
-            has_children: !node.children.is_empty(),
+            has_children: !node.children.is_empty() || !inactive.is_empty(),
             leaf: None,
             stash: None,
         });
         if expanded {
-            push_children(st, node, key, 1, section, &mut out);
+            push_children(st, node, key, 1, section, &skip, &mut out);
+            push_inactive(st, node, &inactive, &mut out);
         }
     }
     if !st.hidden[STASHES_TOGGLE] {
         push_stashes(st, view, &mut out);
     }
     out
+}
+
+fn inactive_remotes(view: &RepoView) -> Vec<&str> {
+    let remotes = view.upstreams.as_ref().map(|u| &u.remote_nodes);
+    let remotes = remotes.map(Vec::as_slice).unwrap_or_default();
+    remotes
+        .iter()
+        .filter(|r| r.disabled)
+        .map(|r| r.name.as_str())
+        .collect()
+}
+
+/// GE's "Inactive" folder. Unlike GE, a disabled remote keeps its tracking branches, which stay
+/// under it here.
+fn push_inactive<'a>(
+    st: &TreeState,
+    remotes: &'a RefNode,
+    inactive: &[&'a str],
+    out: &mut Vec<Row<'a>>,
+) {
+    if inactive.is_empty() {
+        return;
+    }
+    let folder = |key: String, depth, name, icon, has_children| Row {
+        expanded: !st.collapsed.contains(&key),
+        key,
+        depth,
+        kind: Kind::Folder,
+        name,
+        icon,
+        has_children,
+        leaf: None,
+        stash: None,
+    };
+    let row = folder(
+        INACTIVE_KEY.to_owned(),
+        1,
+        "Inactive",
+        Icon::FolderClosed,
+        true,
+    );
+    let expanded = row.expanded;
+    out.push(row);
+    if !expanded {
+        return;
+    }
+    for &name in inactive {
+        let node = name.split('/').try_fold(remotes, |node, part| {
+            node.children.iter().find(|c| c.name == part)
+        });
+        let key = format!("{}/{name}", Section::Remotes.key());
+        let has_children = node.is_some_and(|n| !n.children.is_empty());
+        let row = folder(key.clone(), 2, name, Icon::Remote, has_children);
+        let expanded = row.expanded;
+        out.push(row);
+        if let Some(node) = node
+            && expanded
+        {
+            push_children(st, node, &key, 3, Section::Remotes, &[], out);
+        }
+    }
+}
+
+/// The remote whose node has the row key `key`.
+fn remote_of<'a>(view: &'a RepoView, key: &str) -> Option<&'a RemoteNode> {
+    let name = key.strip_prefix("r/")?;
+    let remotes = &view.upstreams.as_ref()?.remote_nodes;
+    remotes.iter().find(|r| r.name == name)
 }
 
 /// The row key of a stash: it follows the entry when the list moves.
@@ -314,6 +401,7 @@ fn all_folder_keys(view: &RepoView) -> Vec<String> {
         out.push(section.key().to_owned());
         walk(section.node(view), section.key(), &mut out);
     }
+    out.push(INACTIVE_KEY.to_owned());
     out.push(STASHES_KEY.to_owned());
     out
 }
@@ -953,7 +1041,10 @@ fn tree(
                         Sense::CLICK,
                     )
                     .clicked();
-            let toggled = chevron_clicked || (expandable && resp.double_clicked());
+            // GE's `RemoteRepoNode.OnDoubleClick` manages the remote instead of expanding it.
+            let remote = remote_of(view, &row.key).filter(|_| row.kind == Kind::Folder);
+            let toggled =
+                chevron_clicked || (expandable && remote.is_none() && resp.double_clicked());
             if toggled {
                 if row.expanded {
                     st.collapsed.insert(row.key.clone());
@@ -996,6 +1087,18 @@ fn tree(
                     actions.push(Action::Stash(StashCommand::Window(open)));
                 }
                 context_menu(&resp, |ui| stash_menu::node_menu(ui, stash, actions));
+            }
+            if let Some(remote) = remote {
+                if resp.double_clicked() && !chevron_clicked {
+                    actions.push(Action::Remotes(RemotesCommand::Manage {
+                        remote: Some(remote.name.clone()),
+                        then: None,
+                    }));
+                }
+                context_menu(&resp, |ui| remotes_menu::node_menu(ui, remote, actions));
+            }
+            if row.kind == Kind::Section && row.key == Section::Remotes.key() {
+                context_menu(&resp, |ui| remotes_menu::root_menu(ui, actions));
             }
             if row.key == STASHES_KEY {
                 context_menu(&resp, |ui| stash_menu::root_menu(ui, actions));

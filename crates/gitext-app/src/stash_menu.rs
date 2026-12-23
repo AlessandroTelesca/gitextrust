@@ -220,34 +220,6 @@ impl GitExtApp {
         );
     }
 
-    /// Take over what the Stash window asks of the main one.
-    pub(crate) fn take_stash_offers(&mut self, ctx: &Context) {
-        for (work_tree, title, text) in self.windows.take_offers() {
-            let here = self
-                .repo
-                .as_ref()
-                .is_some_and(|r| r.info.work_tree == work_tree);
-            let free = self.dialog.is_none()
-                && !self.branches.is_active()
-                && !self.remotes.is_active()
-                && !self.reset.is_active()
-                && !self.tags.is_active()
-                && !self.ops.is_active();
-            if here && free {
-                // The question is asked here, so this window has to be seen.
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                self.offer_stash_resolve(ctx, title, text);
-            } else {
-                self.dialog = Some(Dialog::Message {
-                    title: title.to_owned(),
-                    text,
-                    icon: Icon::Warning,
-                });
-            }
-            ctx.request_repaint();
-        }
-    }
-
     pub(crate) fn after_stash(&mut self, ctx: &Context, outcome: Outcome) {
         if outcome.finished.is_some() {
             // Stashes move no branch or tag: the status and the stash list say it all.
