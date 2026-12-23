@@ -97,7 +97,7 @@ pub(crate) struct Outcome {
     /// A message box: title, text and icon.
     pub(crate) message: Option<(&'static str, String, Icon)>,
     /// Conflicts were left behind: the title of the question whether to solve them and what
-    /// happened. The main window asks it ([`crate::GitExtApp::offer_stash_resolve`]).
+    /// happened. The window the action ran in asks it.
     pub(crate) resolve: Option<(&'static str, String)>,
 }
 

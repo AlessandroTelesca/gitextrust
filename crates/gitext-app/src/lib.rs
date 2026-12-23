@@ -782,7 +782,6 @@ impl GitExtApp {
             }
             r.pump();
         }
-        self.take_stash_offers(&ctx);
         self.ops
             .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
         let outcome = self.ops.poll();

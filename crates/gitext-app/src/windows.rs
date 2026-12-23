@@ -9,6 +9,7 @@
 //! A window closes itself from its own frames (see `release`): a main window that it covers
 //! completely gets no frames to drop it with.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -28,7 +29,7 @@ use crate::config::ConfigDir;
 use crate::history_window::HistoryWindow;
 use crate::stash_ops::StashStart;
 use crate::stash_view;
-use crate::stash_window::{Links, Offer, StashWindow};
+use crate::stash_window::{Links, StashWindow};
 use crate::{APP_ID, WINDOW_ICON};
 
 /// `FormBlame.axaml`: `Width="784" Height="762"`.
@@ -274,14 +275,12 @@ pub(crate) struct Windows {
     icon: Option<Arc<IconData>>,
     /// Work trees a commit dialog wrote to, for the main window to read again.
     written: Arc<Mutex<Vec<(PathBuf, bool)>>>,
-    /// Conflicts the Stash window ran into, for the main window to offer to solve.
-    offers: Arc<Mutex<Vec<StashOffer>>>,
+    /// The stash messages typed in Stash windows that were closed, by work tree: the next one
+    /// starts with it.
+    drafts: HashMap<PathBuf, String>,
     /// Whether the main window has an operation dialog up.
     blocked: Arc<AtomicBool>,
 }
-
-/// The work tree, title and text of conflicts to be offered for solving.
-pub(crate) type StashOffer = (PathBuf, &'static str, String);
 
 impl Windows {
     /// Open a window on the repository `info`.
@@ -366,6 +365,7 @@ impl Windows {
         config_dir: Option<ConfigDir>,
         start: StashStart,
     ) {
+        self.drop_closed();
         let open = self.open.iter().find(|(_, w)| {
             let w = lock(w);
             !w.closed && matches!(&w.page, Page::Stash(s) if s.work_tree() == info.work_tree)
@@ -394,22 +394,15 @@ impl Windows {
             })
         };
         let runner = info.runner();
-        let offer: Offer = {
-            let (ctx, offers) = (ctx.clone(), Arc::clone(&self.offers));
-            let work_tree = info.work_tree.clone();
-            Arc::new(move |title, text| {
-                let mut list = offers.lock().unwrap_or_else(PoisonError::into_inner);
-                list.push((work_tree.clone(), title, text));
-                ctx.request_repaint_of(ViewportId::ROOT);
-            })
-        };
         let links = Links {
             wake,
             changed,
-            offer,
             blocked: Arc::clone(&self.blocked),
         };
-        let stash = StashWindow::new(runner, &info.work_tree, config_dir, start, links);
+        let mut stash = StashWindow::new(runner, &info.work_tree, config_dir, start, links);
+        if let Some(draft) = self.drafts.remove(&info.work_tree) {
+            stash.message = draft;
+        }
         let page = Page::Stash(Box::new(stash));
         self.push(
             ctx,
@@ -422,9 +415,18 @@ impl Windows {
         );
     }
 
-    /// The conflicts the Stash window ran into since the last call.
-    pub(crate) fn take_offers(&mut self) -> Vec<StashOffer> {
-        std::mem::take(&mut self.offers.lock().unwrap_or_else(PoisonError::into_inner))
+    /// Forget the closed windows, but keep what was typed in a Stash window.
+    fn drop_closed(&mut self) {
+        let drafts = &mut self.drafts;
+        self.open.retain(|(_, w)| {
+            let w = lock(w);
+            if w.closed
+                && let Page::Stash(s) = &w.page
+            {
+                drafts.insert(s.work_tree().to_owned(), s.message.clone());
+            }
+            !w.closed
+        });
     }
 
     /// Say whether the main window has an operation dialog up.
@@ -506,7 +508,7 @@ impl Windows {
 
     /// Show every window; must run in each frame of the root viewport.
     pub(crate) fn show(&mut self, ctx: &Context) {
-        self.open.retain(|(_, w)| !lock(w).closed);
+        self.drop_closed();
         if self.open.is_empty() {
             return;
         }

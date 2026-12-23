@@ -6928,16 +6928,45 @@ fn the_conflicts_of_a_pop_are_solved_in_the_dialog_and_the_stash_stays() {
 }
 
 #[test]
-fn the_conflicts_of_an_apply_in_the_stash_window_are_offered_in_the_main_one() {
+fn the_conflicts_of_an_apply_in_the_stash_window_are_solved_there() {
     let (dir, conf) = make_stash_clash("st-window-conflict");
     let mut h = open_configured(&conf, &dir);
     click(&mut h, Role::Button, "Manage stashes");
     stash_button(&mut h, "Apply Selected Stash");
     expect_stash_conflicts(&mut h);
-    click(&mut h, Role::Button, "No");
+    click(&mut h, Role::Button, "Yes");
+    wait_for(&mut h, "the conflicts dialog", |h| {
+        h.query_all_by_label_contains("Choose theirs")
+            .next()
+            .is_some()
+    });
+    assert_eq!(h.state().window_titles(), ["Stash"]);
+    h.get_by_label_contains("Choose theirs").click();
+    // As GE's Stash form: no question whether to commit, the dialog just goes.
+    wait_for(&mut h, "the conflicts dialog gone", |h| {
+        h.query_all_by_label_contains("Choose theirs")
+            .next()
+            .is_none()
+    });
     settle(&mut h);
+    assert_eq!(run(&dir, &["ls-files", "-u"]), "");
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
     assert_eq!(stashes(&dir).len(), 1);
-    assert!(text_of(&dir, "a.txt").contains("<<<<<<<"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_typed_stash_message_is_there_again_after_closing_the_window() {
+    let (dir, conf) = make_stash_repo("st-draft");
+    let mut h = open_configured(&conf, &dir);
+    click(&mut h, Role::Button, "Manage stashes");
+    replace_text_in_window_message(&mut h, "half typed");
+    close_stash_window(&mut h);
+    click(&mut h, Role::Button, "Manage stashes");
+    wait_for(&mut h, "the message", |h| {
+        h.query_by_role_and_label(Role::MultilineTextInput, "Message:")
+            .is_some_and(|n| n.accesskit_node().value().as_deref() == Some("half typed"))
+    });
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -7329,4 +7358,83 @@ fn close_stash_window(h: &mut Harness<'_, GitExtApp>) {
         h.state().window_titles().is_empty()
     });
     settle(h);
+}
+
+#[test]
+fn stash_selected_takes_a_deleted_and_a_renamed_file() {
+    let (dir, conf) = make_stash_repo("st-del-ren");
+    std::fs::remove_file(dir.join("gone.txt")).unwrap();
+    run(&dir, &["mv", "noeol.txt", "moved.txt"]);
+    let mut h = open_configured(&conf, &dir);
+    click(&mut h, Role::Button, "Manage stashes");
+    stash_file(&mut h, "gone.txt");
+    stash_button(&mut h, "Stash selected changes");
+    wait_stashes(&mut h, &dir, 1);
+    assert!(dir.join("gone.txt").exists(), "the deletion is put away");
+    assert!(dir.join("moved.txt").exists());
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    stash_file(&mut h, "moved.txt (noeol.txt)");
+    stash_button(&mut h, "Stash selected changes");
+    wait_stashes(&mut h, &dir, 2);
+    let status = run(&dir, &["status", "--porcelain"]);
+    assert!(
+        dir.join("noeol.txt").exists() && !dir.join("moved.txt").exists(),
+        "{status}"
+    );
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The names of the selected files of the Stash window's list.
+fn selected_stash_files(h: &Harness<'_, GitExtApp>) -> Vec<String> {
+    h.get_by_role_and_label(Role::List, "Files")
+        .query_all_by_role(Role::ListItem)
+        .filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+        .filter_map(|n| n.accesskit_node().label())
+        .collect()
+}
+
+#[test]
+fn the_files_of_the_stash_window_are_selected_with_ctrl_shift_and_the_keys() {
+    let (dir, conf) = make_stash_repo("st-select");
+    write(&dir, "gone.txt", "edited\n");
+    let mut h = open_configured(&conf, &dir);
+    click(&mut h, Role::Button, "Manage stashes");
+    stash_file(&mut h, "a.txt");
+    assert_eq!(selected_stash_files(&h), ["a.txt"]);
+    let item = |h: &Harness<'_, GitExtApp>, name: &str, modifiers| {
+        h.get_by_role_and_label(Role::List, "Files")
+            .get_by_role_and_label(Role::ListItem, name)
+            .click_modifiers(modifiers);
+    };
+    item(&h, "new.txt", Modifiers::COMMAND);
+    h.run();
+    assert_eq!(selected_stash_files(&h), ["a.txt", "new.txt"]);
+    item(&h, "a.txt", Modifiers::NONE);
+    h.run();
+    item(&h, "new.txt", Modifiers::SHIFT);
+    h.run();
+    assert_eq!(selected_stash_files(&h), ["a.txt", "gone.txt", "new.txt"]);
+    h.key_press(Key::Home);
+    h.run();
+    assert_eq!(selected_stash_files(&h), ["a.txt"]);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowDown);
+    h.run();
+    assert_eq!(selected_stash_files(&h), ["a.txt", "gone.txt"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    assert_eq!(selected_stash_files(&h), ["a.txt", "gone.txt", "new.txt"]);
+
+    // Two of the three go into the stash.
+    item(&h, "a.txt", Modifiers::NONE);
+    h.run();
+    item(&h, "new.txt", Modifiers::COMMAND);
+    h.run();
+    stash_button(&mut h, "Stash selected changes");
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    assert!(!dir.join("new.txt").exists());
+    assert_eq!(text_of(&dir, "gone.txt"), "edited\n");
+    let _ = std::fs::remove_dir_all(dir);
 }
