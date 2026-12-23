@@ -35,6 +35,7 @@
 //! | What is in progress; continue, skip, abort | [`operation_state`], [`continue_operation`], [`skip_operation`], [`abort_operation`] | `GitModule.InTheMiddleOf*`, `MergeConflictHandler` |
 //! | Conflicted files | [`list_conflicts`], [`resolve`], [`mark_resolved`], [`side_labels`], [`write_conflict_stage`] | `FormResolveConflicts` |
 //! | Merge tool | [`run_merge_tool`], [`merge_tool_config`], [`list_merge_tools`] | `GitModule.RunMergeTool` |
+//! | Reset the branch, move another one | [`reset`](fn@reset), [`reset_preview`], [`move_branch`] | `FormResetCurrentBranch`, `FormResetAnotherBranch` |
 //! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
@@ -44,7 +45,7 @@
 //! `Send`. Paths are [`PathBuf`](std::path::PathBuf)s relative to the work tree root with git's
 //! bytes unchanged; text content is decoded as UTF-8, lossily.
 //!
-//! The functions that write (stage, unstage, discard, apply, commit, merge, rebase, ...)
+//! The functions that write (stage, unstage, discard, apply, commit, merge, rebase, reset, ...)
 //! never go through the
 //! [`CommandCache`], which only holds answers about immutable objects, and there is nothing to
 //! invalidate in it. Caches keyed by [`settled_stamp`] notice the new index and HEAD by
@@ -107,6 +108,7 @@ mod progress;
 mod rebase;
 mod refs;
 mod remote;
+mod reset;
 mod revert;
 mod runner;
 mod sequencer;
@@ -171,6 +173,10 @@ pub use remote::{
     PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteResult, TagMode, Unfinished,
     ahead_behind, delete_remote_branch, fetch, list_remotes, prune_remote, pull, push,
     redact_passwords, unfinished,
+};
+pub use reset::{
+    MovedBranch, ResetMode, ResetPreview, ResetResult, UnreachableCommit, branch_checked_out_in,
+    move_branch, reset, reset_preview,
 };
 pub use revert::{RevertOptions, revert};
 pub use runner::{CancelToken, GitRunner, GitStream, Output};

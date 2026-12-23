@@ -30,6 +30,8 @@ mod pick;
 mod rebase;
 #[path = "git/remote.rs"]
 mod remote;
+#[path = "git/reset.rs"]
+mod reset;
 #[path = "git/staging.rs"]
 mod staging;
 
