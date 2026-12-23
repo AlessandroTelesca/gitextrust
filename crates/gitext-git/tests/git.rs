@@ -16,6 +16,8 @@ use gitext_git::{
 
 #[path = "git/branch.rs"]
 mod branch;
+#[path = "git/clone.rs"]
+mod clone;
 #[path = "git/commit.rs"]
 mod commit;
 #[path = "git/remote.rs"]

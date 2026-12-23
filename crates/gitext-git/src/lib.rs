@@ -36,6 +36,7 @@
 //! | Tags: create, delete, push, read | [`create_tag`], [`delete_tags`], [`push_tag`], [`push_all_tags`], [`delete_remote_tag`], [`tag_details`] | `FormCreateTag`, `FormDeleteTag` |
 //! | Manage remotes and branch upstreams | [`configured_remotes`], [`add_remote`], [`set_remote_urls`], [`set_remote_enabled`], [`rename_remote`], [`remove_remote`], [`branch_upstreams`] | `FormRemotes`, `ConfigFileRemoteSettingsManager` |
 //! | Linked work trees | [`list_worktrees`], [`add_worktree`], [`remove_worktree`], [`prune_worktrees`] | `FormManageWorktree`, `FormCreateWorktree` |
+//! | Clone, list a remote's branches | [`clone_repository`], [`list_remote_branches`], [`clone_directory_name`] | `FormClone`, `Commands.Clone` |
 //!
 //! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
 //! history and tree functions block: call them off the UI thread. Their results are
@@ -85,6 +86,7 @@ pub mod askpass;
 mod blame;
 mod branch;
 mod cache;
+mod clone;
 mod commit;
 mod diff;
 mod discover;
@@ -120,6 +122,10 @@ pub use branch::{
     validate_branch_name,
 };
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
+pub use clone::{
+    CloneBranch, CloneOptions, CloneResult, PartialClone, clone_directory_name, clone_repository,
+    list_remote_branches,
+};
 pub use commit::{
     CommitOptions, CommitResult, commit, commit_template, format_commit_message,
     last_commit_message,
