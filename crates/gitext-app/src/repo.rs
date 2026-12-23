@@ -12,14 +12,15 @@ use std::time::{Duration, Instant};
 
 use gitext_git::{
     CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, RefKind,
-    RefsSnapshot, RepoInfo, Revision, StatusOptions, WorkTreeStatus, list_branches, list_remotes,
-    read_revision, status,
+    RefsSnapshot, RepoInfo, Revision, Stash, StatusOptions, WorkTreeStatus, list_branches,
+    list_remotes, list_stashes, read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLOR_COUNT;
 
 use crate::artificial::{Artificial, ChangeCounts, INDEX_ID, is_artificial};
 use crate::browse::Browse;
+use crate::tag_notes::TagNotes;
 
 /// Rows built beyond the last visible one. The graph needs up to 60 look-ahead rows while the log
 /// is still loading (`cached_count` lags `cache_to` by that much), so keep a margin above it.
@@ -199,6 +200,8 @@ fn read_upstreams(runner: &GitRunner) -> Option<Upstreams> {
 struct WorkState {
     status: Result<WorkTreeStatus, String>,
     user: (String, String),
+    /// `None` if git could not list them.
+    stashes: Option<Vec<Stash>>,
 }
 
 fn read_work_state(runner: &GitRunner) -> WorkState {
@@ -211,6 +214,7 @@ fn read_work_state(runner: &GitRunner) -> WorkState {
     WorkState {
         status: status(runner, &StatusOptions::default()).map_err(|e| e.to_string()),
         user: (config("user.name"), config("user.email")),
+        stashes: list_stashes(runner).ok(),
     }
 }
 
@@ -295,6 +299,10 @@ pub struct RepoView {
     pub ref_tree: RefTree,
     /// Ahead and behind counts; those of the previous load until the new ones arrive.
     pub upstreams: Option<Upstreams>,
+    /// The stash list, newest first; read with the status.
+    pub(crate) stashes: Arc<Vec<Stash>>,
+    /// The messages of the annotated tags of the selected commit.
+    pub(crate) tag_notes: TagNotes,
     upstreams_rx: Receiver<Upstreams>,
     /// Revisions in arrival (log) order.
     pub revisions: Vec<Revision>,
@@ -353,6 +361,8 @@ impl RepoView {
             refs: None,
             ref_tree: RefTree::default(),
             upstreams: None,
+            stashes: Arc::default(),
+            tag_notes: TagNotes::default(),
             upstreams_rx: mpsc::channel().1,
             revisions: Vec::new(),
             index: HashMap::new(),
@@ -442,6 +452,9 @@ impl RepoView {
             [Artificial::WorkTree, Artificial::Index].map(|which| ChangeCounts::of(s, which))
         });
         self.work.user = read.user;
+        if let Some(stashes) = read.stashes {
+            self.stashes = Arc::new(stashes);
+        }
         let shown = self.work.status.as_deref();
         self.browse
             .set_status(shown.ok_or_else(|| error.unwrap_or_default()));
@@ -560,6 +573,12 @@ impl RepoView {
         self.detail.poll();
         self.browse.poll();
         let mut changed = self.poll_status();
+        changed |= self.tag_notes.sync(
+            &self.runner,
+            self.refs.as_deref(),
+            self.selected,
+            &self.wake,
+        );
         while let Ok(upstreams) = self.upstreams_rx.try_recv() {
             self.upstreams = Some(upstreams);
             changed = true;

@@ -516,7 +516,7 @@ pub(crate) fn error_line(ui: &mut Ui, text: &str) {
 
 /// A row kept for an error that comes and goes while typing: a modal is centred, so it would
 /// move under the pointer if it grew.
-fn error_slot(ui: &mut Ui, error: Option<&str>) {
+pub(crate) fn error_slot(ui: &mut Ui, error: Option<&str>) {
     let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(size);
@@ -634,7 +634,7 @@ pub(crate) fn combo_box_with_arrow(
 }
 
 /// The commit a typed revision names, as far as the loaded history knows.
-fn find_commit(
+pub(crate) fn find_commit(
     repo: &RepoView,
     text: &str,
     preset: Option<&(String, ObjectId)>,
@@ -668,7 +668,7 @@ fn find_commit(
 }
 
 /// GE's `CommitSummaryUserControl`: who, when and what the commit is.
-fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<ObjectId>) {
+pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<ObjectId>) {
     let found = repo.zip(id).and_then(|(repo, id)| {
         let revision = &repo.revisions[repo.index_of(&id)?];
         let names: Vec<&str> = revision.refs.iter().map(|r| r.short_name()).collect();
