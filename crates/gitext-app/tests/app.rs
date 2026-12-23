@@ -9824,3 +9824,74 @@ fn a_conflicted_file_shows_its_combined_diff_below_the_banner() {
     wait_for(&mut h, "the hunk", |h| diff_line(h, "++=======").is_some());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Through accesskit: an embedded window may lie over the toolbar.
+fn click_below(h: &mut Harness<'_, GitExtApp>, label: &str) {
+    wait_for_label(h, Role::Button, label);
+    h.get_by_role_and_label(Role::Button, label)
+        .click_accesskit();
+    h.step();
+    h.step();
+}
+
+#[test]
+fn the_commit_dialog_reads_again_after_a_stash_of_the_stash_window() {
+    let (dir, conf) = make_stash_repo("commit-after-stash");
+    let mut h = open_configured(&conf, &dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt", "new.txt"], &[]);
+    h.get_by_role_and_label(Role::MultilineTextInput, "Commit message")
+        .click();
+    h.step();
+    h.get_by_role_and_label(Role::MultilineTextInput, "Commit message")
+        .type_text("typed by hand");
+    h.run();
+    click_file(&mut h, UNSTAGED, "new.txt");
+    h.run();
+
+    click_below(&mut h, "Manage stashes");
+    stash_button(&mut h, "Stash all changes");
+    wait_stashes(&mut h, &dir, 1);
+    let tracked_gone = |h: &Harness<'_, GitExtApp>| !files(h, UNSTAGED).contains(&"a.txt".into());
+    wait_for(&mut h, "the commit dialog to read again", tracked_gone);
+
+    h.get_by_role_and_label(Role::Button, "Stash options")
+        .click_accesskit();
+    h.step();
+    h.step();
+    h.get_by_role_and_label(Role::MenuItem, "Stash pop")
+        .click_accesskit();
+    wait_stashes(&mut h, &dir, 0);
+    wait_files(&mut h, &["a.txt", "new.txt"], &[]);
+    let message = h.get_by_role_and_label(Role::MultilineTextInput, "Commit message");
+    assert_eq!(
+        message.accesskit_node().value().as_deref(),
+        Some("typed by hand")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_commit_dialog_reads_again_when_it_gets_the_focus_back() {
+    let dir = make_commit_repo("commit-focus");
+    std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    let mut h = open_app(&dir);
+    open_commit_dialog(&mut h);
+    wait_files(&mut h, &["a.txt"], &[]);
+    wait_for(&mut h, "the patch", |h| diff_line(h, "+TWO").is_some());
+    click_line(&mut h, "+TWO", Modifiers::NONE);
+
+    std::fs::write(dir.join("later.txt"), "later\n").unwrap();
+    h.input_mut().focused = false;
+    h.step();
+    h.input_mut().focused = true;
+    wait_files(&mut h, &["a.txt", "later.txt"], &[]);
+    h.run();
+    // The same patch is still there, its selected line too.
+    let line = diff_line(&h, "+TWO").unwrap();
+    assert_eq!(
+        line.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

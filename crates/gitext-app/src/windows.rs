@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use egui::{
     CentralPanel, Context, IconData, Key, Modifiers, Popup, Ui, ViewportBuilder, ViewportClass,
@@ -131,8 +131,57 @@ fn blame_title(path: &Path) -> String {
     format!("Blame ({})", display(path))
 }
 
+/// Set by a command of another window: what this one shows is out of date. It reads again in its
+/// own next frame, as the main window may get none while this one covers it.
+#[derive(Default)]
+struct Outdated {
+    /// The work tree or the index changed.
+    files: AtomicBool,
+    /// A commit was made.
+    history: AtomicBool,
+}
+
+/// The windows that hear of each other's commands: viewport, work tree and the flags.
+type Peers = Arc<Mutex<Vec<(ViewportId, PathBuf, Weak<Outdated>)>>>;
+
+/// How a command of a window tells the other ones of the same work tree, and the main window;
+/// `true` for a new commit.
+fn wrote(
+    ctx: &Context,
+    writer: ViewportId,
+    work_tree: &Path,
+    peers: &Peers,
+    written: &Arc<Mutex<Vec<(PathBuf, bool)>>>,
+) -> Arc<dyn Fn(bool) + Send + Sync> {
+    let (ctx, peers) = (ctx.clone(), Arc::clone(peers));
+    let work_tree = work_tree.to_path_buf();
+    let written = Arc::clone(written);
+    Arc::new(move |committed| {
+        written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((work_tree.clone(), committed));
+        for (id, tree, outdated) in &*peers.lock().unwrap_or_else(PoisonError::into_inner) {
+            if *id != writer
+                && *tree == work_tree
+                && let Some(outdated) = outdated.upgrade()
+            {
+                outdated.files.store(true, Ordering::Relaxed);
+                if committed {
+                    outdated.history.store(true, Ordering::Relaxed);
+                }
+                ctx.request_repaint_of(*id);
+            }
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
+    })
+}
+
 /// One open window.
 struct FileWindow {
+    outdated: Arc<Outdated>,
+    /// `None` until the window had the focus once, then whether it has it.
+    was_focused: Option<bool>,
     title: String,
     size: [f32; 2],
     min_size: [f32; 2],
@@ -147,6 +196,15 @@ struct FileWindow {
 impl FileWindow {
     /// Take over finished background reads.
     fn poll(&mut self) {
+        let files = self.outdated.files.swap(false, Ordering::Relaxed);
+        let history = self.outdated.history.swap(false, Ordering::Relaxed);
+        // Blame and File history show commits only.
+        if match self.page {
+            Page::Commit(_) | Page::Stash(_) => files,
+            Page::Blame(_) | Page::History(_) => history,
+        } {
+            self.reload();
+        }
         while let Some(loaded) = self.loader.try_recv() {
             match &mut self.page {
                 Page::Blame(b) => b.view.store(loaded),
@@ -179,6 +237,17 @@ impl FileWindow {
             return;
         }
         self.poll();
+        // Coming back to the commit dialog: files may have changed meanwhile.
+        if ctx.input(|i| i.focused) {
+            if self.was_focused == Some(false)
+                && let Page::Commit(c) = &mut self.page
+            {
+                c.refresh_quietly();
+            }
+            self.was_focused = Some(true);
+        } else if self.was_focused.is_some() {
+            self.was_focused = Some(false);
+        }
         // Embedded windows share the root's input: only the one on top takes the window's keys.
         let keys = native || ctx.top_layer_id() == Some(ui.layer_id());
         // Escape closes an open menu first, not the window behind it.
@@ -275,6 +344,7 @@ pub(crate) struct Windows {
     icon: Option<Arc<IconData>>,
     /// Work trees a commit dialog wrote to, for the main window to read again.
     written: Arc<Mutex<Vec<(PathBuf, bool)>>>,
+    peers: Peers,
     /// The stash messages typed in Stash windows that were closed, by work tree: the next one
     /// starts with it.
     drafts: HashMap<PathBuf, String>,
@@ -316,7 +386,8 @@ impl Windows {
                 )
             }
         };
-        self.push(ctx, viewport, title, size, MIN_SIZE, loader, page);
+        let tree = &info.work_tree;
+        self.push(ctx, viewport, title, size, MIN_SIZE, loader, page, tree);
     }
 
     /// Open the commit dialog of the repository `info`, or bring the open one to the front.
@@ -331,15 +402,13 @@ impl Windows {
         }
         let viewport = self.new_viewport(ctx);
         let wake = Arc::clone(&viewport.wake);
-        let written: Arc<dyn Fn(bool) + Send + Sync> = {
-            let (ctx, written) = (ctx.clone(), Arc::clone(&self.written));
-            let work_tree = info.work_tree.clone();
-            Arc::new(move |committed| {
-                let mut list = written.lock().unwrap_or_else(PoisonError::into_inner);
-                list.push((work_tree.clone(), committed));
-                ctx.request_repaint_of(ViewportId::ROOT);
-            })
-        };
+        let written = wrote(
+            ctx,
+            viewport.id,
+            &info.work_tree,
+            &self.peers,
+            &self.written,
+        );
         let runner = info.runner();
         let loader = Loader::new(runner.clone(), Arc::clone(&wake));
         let commit = CommitWindow::new(runner, &info.work_tree, wake, written);
@@ -353,6 +422,7 @@ impl Windows {
             COMMIT_MIN_SIZE,
             loader,
             page,
+            &info.work_tree,
         );
     }
 
@@ -385,13 +455,14 @@ impl Windows {
         let loader = Loader::new(info.runner(), Arc::clone(&wake));
         // Staged, stashed and applied changes move no ref: the status says it all.
         let changed: Wake = {
-            let (ctx, written) = (ctx.clone(), Arc::clone(&self.written));
-            let work_tree = info.work_tree.clone();
-            Arc::new(move || {
-                let mut list = written.lock().unwrap_or_else(PoisonError::into_inner);
-                list.push((work_tree.clone(), false));
-                ctx.request_repaint_of(ViewportId::ROOT);
-            })
+            let wrote = wrote(
+                ctx,
+                viewport.id,
+                &info.work_tree,
+                &self.peers,
+                &self.written,
+            );
+            Arc::new(move || wrote(false))
         };
         let runner = info.runner();
         let links = Links {
@@ -412,6 +483,7 @@ impl Windows {
             STASH_MIN_SIZE,
             loader,
             page,
+            &info.work_tree,
         );
     }
 
@@ -499,8 +571,22 @@ impl Windows {
         min_size: [f32; 2],
         loader: Loader,
         page: Page,
+        work_tree: &Path,
     ) {
+        let outdated = Arc::new(Outdated::default());
+        {
+            let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+            peers.retain(|(_, _, outdated)| outdated.strong_count() > 0);
+            let entry = (
+                viewport.id,
+                work_tree.to_path_buf(),
+                Arc::downgrade(&outdated),
+            );
+            peers.push(entry);
+        }
         let window = FileWindow {
+            outdated,
+            was_focused: None,
             title,
             size,
             min_size,

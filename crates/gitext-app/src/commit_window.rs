@@ -201,6 +201,8 @@ pub(crate) enum Written {
 enum Event {
     Read(Option<Box<Opening>>, Box<Snapshot>),
     Written(Written, Box<Snapshot>),
+    /// A read for the focus, with the number of commands started before it.
+    Quiet(u64, Box<Snapshot>),
     Diff(Box<Shown>),
 }
 
@@ -268,6 +270,13 @@ pub(crate) struct CommitWindow {
     /// The list whose selection counts.
     pub(crate) current: Side,
     generation: u64,
+
+    /// Asked to read again while a command was running, which may have read before the change.
+    stale: bool,
+    /// A read for the focus that came back, which leaves the buttons alone, is under way.
+    reading_quietly: bool,
+    /// Commands started, so that a quiet read from before one is not taken over.
+    writes: u64,
 
     pub(crate) shown: Option<Shown>,
     reading_diff: bool,
@@ -597,6 +606,9 @@ impl CommitWindow {
             lists: Default::default(),
             current: Side::Unstaged,
             generation: 0,
+            stale: false,
+            reading_quietly: false,
+            writes: 0,
             shown: None,
             reading_diff: false,
             forced: HashSet::new(),
@@ -650,6 +662,18 @@ impl CommitWindow {
         if self.busy.is_none() {
             self.busy = Some(Busy::Reading);
             self.spawn(|runner| Event::Read(None, read_repository(runner)));
+        } else {
+            self.stale = true;
+        }
+    }
+
+    /// The window has the focus again, and files may have changed meanwhile. Read them without
+    /// taking the buttons away from the click that brought the focus.
+    pub(crate) fn refresh_quietly(&mut self) {
+        if self.busy.is_none() && !self.reading_quietly && self.snapshot.is_some() {
+            self.reading_quietly = true;
+            let writes = self.writes;
+            self.spawn(move |runner| Event::Quiet(writes, read_repository(runner)));
         }
     }
 
@@ -662,6 +686,7 @@ impl CommitWindow {
             Write::Commit(_) => Busy::Committing,
             _ => Busy::Writing,
         });
+        self.writes += 1;
         // The main window hears of a commit, or of another change, even if this one is gone by
         // then.
         let committed = Arc::clone(&self.committed);
@@ -735,23 +760,45 @@ impl CommitWindow {
                         Written::Problem(title, text) => self.inform(title, text, Icon::Warning),
                     }
                 }
+                Event::Quiet(writes, snapshot) => {
+                    self.reading_quietly = false;
+                    if writes == self.writes && self.busy.is_none() {
+                        self.take_snapshot(snapshot);
+                    }
+                }
                 Event::Diff(shown) => {
                     self.reading_diff = false;
                     if shown.generation == self.generation {
-                        // Keep the place in a file that was read again.
-                        let same = self
-                            .shown
-                            .as_ref()
-                            .is_some_and(|s| s.side == shown.side && s.path == shown.path);
-                        if same {
-                            self.view.scroll_to_top_line(self.view.first_visible_line());
-                        }
-                        self.shown = Some(*shown);
+                        self.show_diff(*shown);
                     }
                 }
             }
+            // Asked for while the command that just ended was running.
+            if self.busy.is_none() && !self.done && std::mem::take(&mut self.stale) {
+                self.refresh();
+            }
         }
         self.request_diff();
+    }
+
+    fn show_diff(&mut self, shown: Shown) {
+        // Keep the place in a file that was read again.
+        let same = self
+            .shown
+            .as_mut()
+            .filter(|s| s.side == shown.side && s.path == shown.path);
+        if let Some(old) = same {
+            // With the same patch, the lines that are selected stay so.
+            if let (Content::Document { diff: a, .. }, Content::Document { diff: b, .. }) =
+                (&old.content, &shown.content)
+                && a.raw == b.raw
+            {
+                old.generation = shown.generation;
+                return;
+            }
+            self.view.scroll_to_top_line(self.view.first_visible_line());
+        }
+        self.shown = Some(shown);
     }
 
     fn take_opening(&mut self, opening: Opening) {
@@ -775,6 +822,11 @@ impl CommitWindow {
     /// Show a new state of the repository, keeping the selection where it was.
     fn take_snapshot(&mut self, snapshot: Box<Snapshot>) {
         self.generation += 1;
+        let first_read = self.snapshot.is_none();
+        let focus_before = (
+            self.current,
+            self.lists[self.current as usize].focused.clone(),
+        );
         let mut entries: [Vec<StatusEntry>; 2] = Default::default();
         if let Ok(status) = &snapshot.status {
             entries[0] = status.unstaged_files().cloned().collect();
@@ -820,11 +872,14 @@ impl CommitWindow {
             list.selected.extend(list.focused.clone());
             list.anchor = list.focused.clone();
         }
-        list.scroll.reveal = list.focused.as_ref().and_then(|f| {
-            self.entries[self.current as usize]
-                .iter()
-                .position(|e| &e.path == f)
-        });
+        // The list stays where it was scrolled to, unless another file got the focus.
+        if first_read || focus_before != (self.current, list.focused.clone()) {
+            list.scroll.reveal = list.focused.as_ref().and_then(|f| {
+                self.entries[self.current as usize]
+                    .iter()
+                    .position(|e| &e.path == f)
+            });
+        }
         let no_amend = snapshot.no_amend;
         let prepared = snapshot.prepared.clone();
         self.snapshot = Some(snapshot);
