@@ -7278,6 +7278,14 @@ fn a_click_beside_a_dialog_leaves_it_and_what_was_typed() {
     assert!(!has(&h, Role::TextInput, "Tag name"));
 }
 
+/// The right edge of that button.
+fn caption_right(h: &Harness<'_, GitExtApp>) -> f64 {
+    h.query_all_by_role_and_label(Role::Button, "Close")
+        .map(|node| node.accesskit_node().bounding_box().unwrap().x1)
+        .max_by(f64::total_cmp)
+        .unwrap()
+}
+
 /// The top edge of the dialog with the close button in its caption.
 fn caption_top(h: &Harness<'_, GitExtApp>) -> f64 {
     h.query_all_by_role_and_label(Role::Button, "Close")
@@ -7305,13 +7313,14 @@ fn a_dialog_that_grows_keeps_its_top_edge() {
 
     open_remotes_dialog(&mut h);
     h.run();
-    let top = caption_top(&h);
+    let (top, right) = (caption_top(&h), caption_right(&h));
     click(
         &mut h,
         Role::Button,
         "Default pull behavior (fetch & merge)",
     );
     h.run();
+    assert_eq!(caption_right(&h), right, "the width");
     assert!(
         (caption_top(&h) - top).abs() < 1.0,
         "{top} {}",

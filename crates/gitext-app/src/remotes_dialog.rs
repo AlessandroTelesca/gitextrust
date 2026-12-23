@@ -559,7 +559,8 @@ impl RemotesDialog {
             return;
         }
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 8.0) / 3.0;
+            // Three of them and the gaps between must not widen the dialog.
+            let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
             for title in [
                 "Local branch name",
                 "Remote repository",
