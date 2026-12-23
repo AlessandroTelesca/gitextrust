@@ -162,7 +162,9 @@ pub use diff::{
 pub use discover::{RepoInfo, discover};
 pub use error::{GitError, Result};
 pub use git_config::{ConfigLevel, GitConfig, read_git_config, set_git_config};
-pub use history::{FileHistory, FileRevision, HistoryOptions, file_history};
+pub use history::{
+    FileHistory, FileRevision, HistoryGraph, HistoryOptions, file_history, history_of,
+};
 pub use log::{
     LOG_FORMAT, LogEvent, LogOptions, LogReader, LogTask, Parser, Revision, SortOrder,
     read_revision,

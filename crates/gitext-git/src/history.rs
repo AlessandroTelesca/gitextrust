@@ -1,8 +1,10 @@
 //! The history of one file, following renames.
 //!
 //! Port of the file history of Git Extensions (`FormFileHistory`, the path filter of
-//! `RevisionGridControl`), with its default "follow renames". Unlike the C#, which first collects
-//! all names with `--follow` and then logs those paths again, this is one `git log --follow`.
+//! `RevisionGridControl`), with its default "follow renames". The C# first collects all names
+//! with `--follow` and then logs those paths again. Here the commits come from the one
+//! `git log --follow`, as soon as git finds them, and [`HistoryGraph`] is what the second log
+//! adds: once all names are known, how the commits hang together.
 //!
 //! # Command
 //!
@@ -14,8 +16,24 @@
 //!
 //! `--diff-merges=cc` lists a merge only if the file differs from all its parents (conflict
 //! resolutions, changes combined from both sides).
+//!
+//! `--follow` neither simplifies the history nor rewrites parents, and it changes to the former
+//! name at one point of the log, so it passes over what other branches did under that name later.
+//! Once it has ended, [`HistoryGraph`] asks git about all the names, as Git Extensions does with
+//! its default "Show full history" and "Simplify merges" unchecked:
+//!
+//! ```text
+//! git --literal-pathspecs rev-list --parents <start> -- <every name>
+//! ```
+//!
+//! That is which commits the history has (a change whose result a merge dropped is not one), in
+//! what order, and how they are joined. The commits it has that `--follow` passed over are read
+//! with `git log --no-walk`, see [`HistoryGraph::read_unlisted`].
 
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::diff::ChangeStatus;
@@ -116,8 +134,13 @@ struct Pending {
 }
 
 impl Pending {
-    fn finish(self) -> Option<FileRevision> {
-        let (status, old_path, path) = self.change?;
+    /// `None` for a commit without a file line, unless `unchanged` names the file of those.
+    fn finish(self, unchanged: Option<&Path>) -> Option<FileRevision> {
+        let merge_without = || {
+            let file = unchanged?.to_owned();
+            (self.revision.parents.len() > 1).then_some((ChangeStatus::Modified, None, file))
+        };
+        let (status, old_path, path) = self.change.clone().or_else(merge_without)?;
         Some(FileRevision {
             revision: self.revision,
             path,
@@ -151,6 +174,8 @@ struct HistoryParser {
     source: Option<PathBuf>,
     /// The status is one letter per parent of a merge.
     combined: bool,
+    /// List merges without a file line too, under this name.
+    unchanged: Option<PathBuf>,
 }
 
 impl HistoryParser {
@@ -161,6 +186,7 @@ impl HistoryParser {
             status: None,
             source: None,
             combined: false,
+            unchanged: None,
         }
     }
 
@@ -185,7 +211,7 @@ impl HistoryParser {
             return None;
         }
         if is_commit_record(token) {
-            let done = self.pending.take().and_then(Pending::finish);
+            let done = self.end();
             self.pending = self.parser.parse(token).map(|revision| Pending {
                 revision,
                 change: None,
@@ -210,7 +236,8 @@ impl HistoryParser {
     }
 
     fn end(&mut self) -> Option<FileRevision> {
-        self.pending.take().and_then(Pending::finish)
+        let unchanged = self.unchanged.as_deref();
+        self.pending.take().and_then(|p| p.finish(unchanged))
     }
 }
 
@@ -237,12 +264,17 @@ impl FileHistory {
         options: &HistoryOptions,
         token: CancelToken,
     ) -> Result<FileHistory> {
-        Ok(FileHistory {
-            stream: runner.stream_with(options.git_args(file), token)?,
+        let stream = runner.stream_with(options.git_args(file), token)?;
+        Ok(Self::over(stream, HistoryParser::new(options.all_bodies)))
+    }
+
+    fn over(stream: GitStream, parser: HistoryParser) -> FileHistory {
+        FileHistory {
+            stream,
             splitter: RecordSplitter::new(),
-            parser: HistoryParser::new(options.all_bodies),
+            parser,
             done: false,
-        })
+        }
     }
 
     /// Token that stops this reader from any thread.
@@ -279,6 +311,185 @@ impl Iterator for FileHistory {
             }
         }
     }
+}
+
+/// `git rev-list` for the commits that touch any of `names`, from `start` (HEAD if `None`).
+fn rev_list_args(flag: &str, start: &str, names: &[PathBuf]) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["--literal-pathspecs", "rev-list", flag, start, "--"]
+        .iter()
+        .map(OsString::from)
+        .collect();
+    args.extend(names.iter().map(OsString::from));
+    args
+}
+
+/// The lines of `git rev-list`: a commit and, with `--parents`, its parents.
+fn rev_list(
+    runner: &GitRunner,
+    args: Vec<OsString>,
+    token: CancelToken,
+    mut line: impl FnMut(ObjectId, Vec<ObjectId>),
+) -> Result<()> {
+    let mut stream = runner.stream_with(args, token)?;
+    let mut output = String::new();
+    stream.read_to_string(&mut output).map_err(GitError::Io)?;
+    stream.finish()?;
+    for text in output.lines() {
+        let mut ids = text.split(' ').filter_map(|id| id.parse().ok());
+        if let Some(id) = ids.next() {
+            line(id, ids.collect());
+        }
+    }
+    Ok(())
+}
+
+/// How the commits of a history hang together: the commits git's default history simplification
+/// has of it, newest first, each with its parents rewritten to commits it has.
+#[derive(Debug, Default)]
+pub struct HistoryGraph {
+    order: Vec<ObjectId>,
+    parents: HashMap<ObjectId, Vec<ObjectId>>,
+}
+
+impl HistoryGraph {
+    /// Read the graph of the commits that touch any of `names`: the current name and, with
+    /// renames, every former one. `start` is that of [`HistoryOptions::start`].
+    pub fn read(
+        runner: &GitRunner,
+        names: &[PathBuf],
+        start: Option<ObjectId>,
+        token: CancelToken,
+    ) -> Result<HistoryGraph> {
+        let start = start.map_or_else(|| "HEAD".to_owned(), |id| id.to_hex());
+        let mut graph = HistoryGraph::default();
+        let args = rev_list_args("--parents", &start, names);
+        rev_list(runner, args, token, |id, parents| {
+            graph.order.push(id);
+            graph.parents.insert(id, parents);
+        })?;
+        Ok(graph)
+    }
+
+    /// Whether the history has the commit.
+    pub fn contains(&self, id: &ObjectId) -> bool {
+        self.parents.contains_key(id)
+    }
+
+    /// The commits of the history that `listed` lacks, newest first: those `--follow` passed
+    /// over. Merges that changed none of `names` against all their parents are listed under
+    /// `file`, as they join the lines of others. `all_bodies` is that of [`HistoryOptions`].
+    pub fn read_unlisted(
+        &self,
+        runner: &GitRunner,
+        names: &[PathBuf],
+        file: &Path,
+        listed: impl Fn(&ObjectId) -> bool,
+        all_bodies: bool,
+        token: CancelToken,
+    ) -> Result<Vec<FileRevision>> {
+        let unlisted: Vec<&ObjectId> = self.order.iter().filter(|id| !listed(id)).collect();
+        let mut found = Vec::new();
+        // A command line holds only so much.
+        for ids in unlisted.chunks(1000) {
+            let mut args: Vec<OsString> = [
+                "--literal-pathspecs",
+                "-c",
+                "log.showSignature=false",
+                "log",
+                "-z",
+                "--encoding=UTF-8",
+                "--name-status",
+                "--diff-merges=cc",
+                "--find-renames",
+                "--find-copies",
+                "--no-walk=unsorted",
+            ]
+            .iter()
+            .map(OsString::from)
+            .collect();
+            args.push(format!("--pretty=format:{LOG_FORMAT}%x00").into());
+            args.extend(ids.iter().map(|id| OsString::from(id.to_hex())));
+            args.push("--".into());
+            args.extend(names.iter().map(OsString::from));
+            let mut parser = HistoryParser::new(all_bodies);
+            parser.unchanged = Some(file.to_owned());
+            let stream = runner.stream_with(args, token.clone())?;
+            for entry in FileHistory::over(stream, parser) {
+                found.push(entry?);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The commits of the history that `have` accepts, in git's order, but every commit before
+    /// its parents (git's order is by date, which a wrong clock upsets). A graph is drawn that
+    /// way.
+    pub fn rows(&self, have: impl Fn(&ObjectId) -> bool) -> Vec<ObjectId> {
+        let rows: Vec<ObjectId> = self.order.iter().copied().filter(have).collect();
+        let at: HashMap<ObjectId, usize> = rows.iter().copied().zip(0..).collect();
+        let parents: Vec<Vec<usize>> = rows
+            .iter()
+            .map(|&id| {
+                let among = self.parents_among(id, |p| at.contains_key(p));
+                among.iter().map(|p| at[p]).collect()
+            })
+            .collect();
+        let mut children = vec![0_usize; rows.len()];
+        for &parent in parents.iter().flatten() {
+            children[parent] += 1;
+        }
+        let mut ready: BinaryHeap<Reverse<usize>> = (0..rows.len())
+            .filter(|&i| children[i] == 0)
+            .map(Reverse)
+            .collect();
+        let mut sorted = Vec::with_capacity(rows.len());
+        while let Some(Reverse(i)) = ready.pop() {
+            sorted.push(rows[i]);
+            for &parent in &parents[i] {
+                children[parent] -= 1;
+                if children[parent] == 0 {
+                    ready.push(Reverse(parent));
+                }
+            }
+        }
+        sorted
+    }
+
+    /// The parents of `id` among the commits `shown` accepts, in order: a parent that is not
+    /// shown gives way to its own. Empty for the first commit of those shown.
+    pub fn parents_among(&self, id: ObjectId, shown: impl Fn(&ObjectId) -> bool) -> Vec<ObjectId> {
+        let mut found = Vec::new();
+        let mut seen = HashSet::new();
+        // The next to look at is on top, the first parent first.
+        let mut left: Vec<ObjectId> = self.parents.get(&id).cloned().unwrap_or_default();
+        left.reverse();
+        while let Some(parent) = left.pop() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            if shown(&parent) {
+                found.push(parent);
+            } else if let Some(further) = self.parents.get(&parent) {
+                left.extend(further.iter().rev());
+            }
+        }
+        found
+    }
+}
+
+/// Every commit `rev` leads to that touches one of `names`, simplified away or not.
+pub fn history_of(
+    runner: &GitRunner,
+    names: &[PathBuf],
+    rev: &str,
+    token: CancelToken,
+) -> Result<HashSet<ObjectId>> {
+    let mut found = HashSet::new();
+    let args = rev_list_args("--full-history", rev, names);
+    rev_list(runner, args, token, |id, _| {
+        found.insert(id);
+    })?;
+    Ok(found)
 }
 
 /// The whole history of `file`, newest first. Empty if no commit reachable from the start has

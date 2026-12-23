@@ -22,6 +22,8 @@ mod clone;
 mod commit;
 #[path = "git/conflicts.rs"]
 mod conflicts;
+#[path = "git/history.rs"]
+mod history;
 #[path = "git/interrupted.rs"]
 mod interrupted;
 #[path = "git/merge.rs"]
