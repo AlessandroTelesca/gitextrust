@@ -7151,6 +7151,63 @@ fn create_tag_here(h: &mut Harness<'_, GitExtApp>, subject: &str) {
     wait_for_label(h, Role::TextInput, "Tag name");
 }
 
+#[test]
+fn the_bar_wraps_its_buttons_in_a_narrow_window_and_leaves_the_selected_row_in_view() {
+    let dir = make_clash_repo("op-bar-narrow");
+    for i in 0..12 {
+        commit_file(&dir, "more.txt", &format!("{i}\n"), &format!("More {i}"));
+    }
+    let mut h = open_ops(&dir);
+    h.set_size(Vec2::new(600.0, 640.0));
+    h.run();
+    let rect = |h: &Harness<'_, GitExtApp>, role, label: &str| {
+        h.get_by_role_and_label(role, label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    // The lowest row that is wholly in the grid, above the tabs.
+    let tabs = h
+        .get_by_label("File tree")
+        .accesskit_node()
+        .bounding_box()
+        .unwrap()
+        .y0;
+    let subject = (0..12)
+        .rev()
+        .map(|i| format!("More {i}"))
+        .take_while(|label| {
+            h.query_by_role_and_label(Role::ListItem, label)
+                .and_then(|node| node.accesskit_node().bounding_box())
+                .is_some_and(|row| row.y1 <= tabs)
+        })
+        .last()
+        .unwrap();
+    click(&mut h, Role::ListItem, &subject);
+    h.run();
+    run_conflicting(&dir, &["merge", "other"]);
+    h.state_mut().reload_windows();
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_for_label(&mut h, Role::Button, "Abort");
+    h.run();
+    let row = rect(&h, Role::ListItem, &subject);
+    let tabs = h
+        .get_by_label("File tree")
+        .accesskit_node()
+        .bounding_box()
+        .unwrap()
+        .y0;
+    assert!(row.y1 <= tabs, "{row:?} {tabs}");
+    let headline = rect(
+        &h,
+        Role::Label,
+        "Merge is currently in progress with merge conflicts.",
+    );
+    let abort = rect(&h, Role::Button, "Abort");
+    assert!(abort.y0 >= headline.y1, "{headline:?} {abort:?}");
+    assert!(abort.x1 <= 600.0, "{abort:?}");
+}
+
 /// The top edge of the dialog with the close button in its caption.
 fn caption_top(h: &Harness<'_, GitExtApp>) -> f64 {
     h.query_all_by_role_and_label(Role::Button, "Close")

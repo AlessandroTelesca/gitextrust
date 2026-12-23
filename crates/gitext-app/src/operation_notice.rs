@@ -135,27 +135,52 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+            let mut offered = state.map_or_else(Vec::new, buttons);
+            if pending {
+                offered.push(("Save to stash list", OpCommand::SaveAutostash));
+            }
+            if conflicts {
+                offered.push(("Resolve...", OpCommand::ResolveConflicts));
+            }
             let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT + 2.0);
-            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-                // Right to left, so the buttons read in GE's order.
-                if let Some(state) = state {
-                    buttons(ui, state, actions);
+            // Right to left, so the buttons read in GE's order.
+            let layout = Layout::right_to_left(Align::Center);
+            let subject = state.and_then(|s| s.subject.as_deref());
+            let title = |ui: &mut Ui, label: egui::Label| {
+                ui.add(icons::image(ui.ctx(), icon));
+                let label = ui.add(label);
+                if let Some(subject) = subject {
+                    label.on_hover_text(subject);
                 }
-                if pending && ui.button("Save to stash list").clicked() {
-                    actions.push(Action::Operation(OpCommand::SaveAutostash));
-                }
-                if conflicts && ui.button("Resolve...").clicked() {
-                    actions.push(Action::Operation(OpCommand::ResolveConflicts));
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(icons::image(ui.ctx(), icon));
-                    let text = egui::RichText::new(headline).color(color);
-                    let label = ui.add(egui::Label::new(text).truncate());
-                    if let Some(subject) = state.and_then(|s| s.subject.as_deref()) {
-                        label.on_hover_text(subject);
+            };
+            let mut add = |ui: &mut Ui| {
+                for (text, command) in offered.iter().cloned() {
+                    if ui.button(text).clicked() {
+                        actions.push(Action::Operation(command));
                     }
+                }
+            };
+            let text = egui::RichText::new(&headline).color(color);
+            let width = |text: &str| text_width(ui, text) + ui.spacing().item_spacing.x;
+            let needed = metrics::ICON_SIZE
+                + ui.spacing().item_spacing.x
+                + width(&headline)
+                + offered
+                    .iter()
+                    .map(|(text, _)| width(text) + 2.0 * ui.spacing().button_padding.x)
+                    .sum::<f32>();
+            if needed <= row.x {
+                ui.allocate_ui_with_layout(row, layout, |ui| {
+                    add(ui);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        title(ui, egui::Label::new(text).truncate());
+                    });
                 });
-            });
+            } else {
+                // The buttons go under the headline rather than cut it off.
+                ui.horizontal(|ui| title(ui, egui::Label::new(text).wrap()));
+                ui.allocate_ui_with_layout(row, layout.with_main_wrap(true), add);
+            }
             let notes = [
                 state.and_then(note).map(Cow::Borrowed),
                 state.and_then(cut_note).map(Cow::Owned),
@@ -167,29 +192,35 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
         });
 }
 
-fn buttons(ui: &mut Ui, state: &OperationState, actions: &mut Vec<Action>) {
+/// How wide `text` is in one line.
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::FontId::proportional(metrics::UI_FONT_SIZE);
+    let color = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    galley.size().x
+}
+
+/// The buttons of the operation, from the right.
+fn buttons(state: &OperationState) -> Vec<(&'static str, OpCommand)> {
     let operation = state.operation;
+    let mut offered = Vec::new();
     if operation == Operation::Am {
-        return;
+        return offered;
     }
-    let mut button = |ui: &mut Ui, text: &str, command: OpCommand| {
-        if ui.button(text).clicked() {
-            actions.push(Action::Operation(command));
-        }
-    };
     if operation != Operation::Rebase && !state.unstarted {
-        button(ui, "End and keep...", OpCommand::EndAndKeep(operation));
+        offered.push(("End and keep...", OpCommand::EndAndKeep(operation)));
     }
-    button(ui, "Abort", OpCommand::Abort(operation));
+    offered.push(("Abort", OpCommand::Abort(operation)));
     // A cut off step without a commit has nothing to skip.
     let skippable = !(state.interrupted && state.current.is_none());
     if operation != Operation::Merge && !state.unstarted && skippable {
-        button(ui, "Skip", OpCommand::Skip(operation));
+        offered.push(("Skip", OpCommand::Skip(operation)));
     }
     if !state.conflicts && !state.unstarted {
-        button(ui, "Continue", OpCommand::Continue(operation));
+        offered.push(("Continue", OpCommand::Continue(operation)));
     }
     if operation == Operation::Rebase && !state.unstarted {
-        button(ui, "Edit todo...", OpCommand::RebaseTodo);
+        offered.push(("Edit todo...", OpCommand::RebaseTodo));
     }
+    offered
 }
