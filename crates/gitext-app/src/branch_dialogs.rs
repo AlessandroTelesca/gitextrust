@@ -837,7 +837,7 @@ pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<Ob
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height(SUMMARY_HEIGHT);
-            ScrollArea::vertical().show(ui, |ui| {
+            widgets::scroll_area(ui, ScrollArea::vertical(), |ui| {
                 let Some((revision, names)) = found else {
                     ui.label(egui::RichText::new("No revision").color(palette().text_muted));
                     return;

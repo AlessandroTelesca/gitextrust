@@ -665,10 +665,12 @@ fn message_editor(ui: &mut Ui, w: &mut CommitWindow) {
     let inner = area.shrink(1.0);
     let enabled = w.busy != Some(Busy::Committing);
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-        ScrollArea::vertical()
-            .id_salt("commit_message_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        widgets::scroll_area(
+            ui,
+            ScrollArea::vertical()
+                .id_salt("commit_message_scroll")
+                .auto_shrink([false, false]),
+            |ui| {
                 let font = FontId::monospace(metrics::MONO_FONT_SIZE);
                 let row = ui.fonts_mut(|f| f.row_height(&font));
                 let rows = (inner.height() / row).floor().max(1.0) as usize;
@@ -693,7 +695,8 @@ fn message_editor(ui: &mut Ui, w: &mut CommitWindow) {
                     w.cursor = line_and_column(&w.message, range.primary);
                 }
                 output.response.response.accessible_name("Commit message");
-            });
+            },
+        );
     });
     ui.allocate_rect(area, Sense::hover());
 }

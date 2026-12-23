@@ -930,10 +930,12 @@ impl TodoEditor {
             .group_message(&group)
             .unwrap_or_else(|| self.combined(&group));
         let key = self.rows[owner].key;
-        ScrollArea::vertical()
-            .id_salt("todo_message_scroll")
-            .max_height(DETAILS_HEIGHT - 24.0)
-            .show(ui, |ui| {
+        widgets::scroll_area(
+            ui,
+            ScrollArea::vertical()
+                .id_salt("todo_message_scroll")
+                .max_height(DETAILS_HEIGHT - 24.0),
+            |ui| {
                 let field = TextEdit::multiline(&mut text)
                     .id(Id::unique(("todo_message", key)))
                     .desired_rows(7)
@@ -944,7 +946,8 @@ impl TodoEditor {
                     self.set_message(at, text.clone());
                     self.error = None;
                 }
-            });
+            },
+        );
     }
 
     fn commit_view(&self, ui: &mut Ui, at: usize) {
@@ -953,11 +956,13 @@ impl TodoEditor {
             return;
         };
         let id = row.item.commit.map(|c| c.short(10)).unwrap_or_default();
-        ScrollArea::vertical()
-            .id_salt(("todo_details", row.key))
-            .max_height(DETAILS_HEIGHT)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        widgets::scroll_area(
+            ui,
+            ScrollArea::vertical()
+                .id_salt(("todo_details", row.key))
+                .max_height(DETAILS_HEIGHT)
+                .auto_shrink([false, false]),
+            |ui| {
                 ui.label(format!(
                     "Commit {id} by {} <{}>",
                     details.author, details.email
@@ -975,7 +980,8 @@ impl TodoEditor {
                 for (status, path) in &details.files {
                     ui.label(format!("{status}  {path}"));
                 }
-            });
+            },
+        );
     }
 
     fn buttons(&mut self, ui: &mut Ui) -> DialogResult {

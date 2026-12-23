@@ -638,10 +638,13 @@ pub fn message(ctx: &Context, title: &str, text: &str, icon: Icon) -> bool {
         ui.horizontal_top(|ui| {
             ui.add(icons::image(ui.ctx(), icon));
             ui.add_space(6.0);
-            ScrollArea::vertical()
-                .max_height(260.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
+            widgets::scroll_area(
+                ui,
+                ScrollArea::vertical()
+                    .max_height(260.0)
+                    .auto_shrink([false, true]),
+                |ui| ui.add(egui::Label::new(text).wrap()),
+            );
         });
         ui.add_space(10.0);
         ok_button(ui, "message_dialog")
@@ -683,10 +686,13 @@ pub(crate) fn choose(
         ui.horizontal_top(|ui| {
             ui.add(icons::image(ui.ctx(), icon));
             ui.add_space(6.0);
-            ScrollArea::vertical()
-                .max_height(260.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| ui.add(egui::Label::new(text).wrap()));
+            widgets::scroll_area(
+                ui,
+                ScrollArea::vertical()
+                    .max_height(260.0)
+                    .auto_shrink([false, true]),
+                |ui| ui.add(egui::Label::new(text).wrap()),
+            );
         });
         if let Some((label, value)) = check {
             ui.add_space(6.0);
