@@ -1040,6 +1040,59 @@ fn editing_is_an_edit_stop_only() {
     assert!(state_of(&result).editing);
 }
 
+#[test]
+fn a_squash_message_stays_when_continued_and_goes_when_skipped() {
+    for how in ["continue", "by hand", "skip"] {
+        // `two` is squashed into the first commit, or into an earlier squash.
+        for chain in [false, true] {
+            let case = format!("{how} {chain}");
+            let mut fx = Fx::new();
+            fx.change("f", "base\n", "base");
+            fx.change("f", "one\n", "one");
+            fx.git(&["checkout", "-q", "-b", "topic"]);
+            fx.change("a", "a\n", "A");
+            if chain {
+                fx.change("b", "b\n", "B");
+            }
+            fx.change("f", "two\n", "two");
+            fx.change("z", "z\n", "last");
+            fx.git(&["checkout", "-q", "main"]);
+            fx.change("f", "main\n", "main f");
+            fx.git(&["checkout", "-q", "topic"]);
+            // `one` is left behind, so `two` conflicts.
+            let options = RebaseOptions {
+                from: Some(format!("topic~{}", if chain { 4 } else { 3 })),
+                ..interactive("main")
+            };
+            let mut list = todo(&fx, &options);
+            let two = list.items.len() - 2;
+            for item in &mut list.items[1..=two] {
+                item.command = TodoCommand::Squash;
+            }
+            list.items[two].message = Some("the typed message".into());
+            expect(&run(&fx, &options, Some(&list)), Outcome::Conflicts);
+            fx.git(&["checkout", "-q", "HEAD", "--", "f"]);
+            let result = match how {
+                "skip" => fx.skip(Operation::Rebase),
+                "by hand" => {
+                    fx.try_git(&["commit", "-q", "--no-edit"]);
+                    fx.resume(Operation::Rebase, &ContinueOptions::default())
+                }
+                _ => fx.resume(Operation::Rebase, &ContinueOptions::default()),
+            };
+            expect(&result, Outcome::Finished);
+            assert_eq!(fx.subjects("HEAD~2..HEAD")[0], "last", "{case}");
+            let message = fx.message("HEAD~1");
+            assert_eq!(
+                message == "the typed message",
+                how != "skip",
+                "{case}: {message:?}"
+            );
+            assert_eq!(fx.rev("HEAD~2"), fx.rev("main"), "{case}");
+        }
+    }
+}
+
 /// Counts its runs in the git directory and kills git and all it started at the second.
 const KILL_AT_THE_SECOND: &str =
     "n=.git/hook-runs; echo x >>$n; [ $(wc -l <$n) -lt 2 ] || kill -9 0";

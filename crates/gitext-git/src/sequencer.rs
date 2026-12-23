@@ -1357,8 +1357,10 @@ pub fn continue_operation(
         // Keep lines of the message that start with `#`.
         args.splice(0..0, ["-c", "commit.cleanup=whitespace"]);
     }
+    let settled = rebase::settle_message(runner, false)?;
     let result = run_shown(&quiet, &args, context, &mut on_event);
     let _ = std::fs::remove_file(&message_file);
+    settled.undo_unless_done()?;
     before.finish(runner, result)
 }
 
@@ -1399,7 +1401,9 @@ pub fn skip_operation(
     let mut before = Before::resume(runner)?;
     before.staged &= staged == StagedWork::Protect;
     let args = [operation.name(), "--skip"];
+    let settled = rebase::settle_message(runner, true)?;
     let result = run_shown(&no_editor(runner), &args, context, &mut on_event);
+    settled.undo_unless_done()?;
     before.finish(runner, result)
 }
 

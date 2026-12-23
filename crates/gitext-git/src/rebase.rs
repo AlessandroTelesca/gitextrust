@@ -236,6 +236,11 @@ impl TodoItem {
 /// left out if the group made no commit (skipped or empty). The lines are folded back into
 /// [`TodoItem::message`] when the list is read again; only an amend whose group is already under
 /// way stays visible, as an `exec` item: keep it.
+///
+/// A message on a `squash` or `fixup` whose conflict is resolved to "no change" is applied when
+/// the rebase is continued with [`continue_operation`](crate::continue_operation), and not when
+/// the step is skipped. git moves HEAD in neither case, so a rebase continued elsewhere (a
+/// terminal) takes both as a skip.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TodoList {
     /// In the order they run: the oldest commit first.
@@ -561,6 +566,72 @@ pub(crate) fn progress(runner: &GitRunner, dir: &Path) -> Result<RebaseProgress>
         head_name: rebase_head_name(line("head-name")),
         onto: line("onto").and_then(|s| s.parse().ok()),
     })
+}
+
+/// What [`settle_message`] changed.
+pub(crate) struct Settled(Option<Change>);
+
+struct Change {
+    todo: PathBuf,
+    /// The step that looks at HEAD, next to run.
+    step: Vec<u8>,
+    file: PathBuf,
+    /// Its content; `None` if it was not there.
+    before: Option<Vec<u8>>,
+}
+
+impl Settled {
+    /// Puts things back if git did not get past the step: it is still to be continued or
+    /// skipped.
+    pub(crate) fn undo_unless_done(self) -> Result<()> {
+        let Some(change) = self.0 else {
+            return Ok(());
+        };
+        let todo = std::fs::read(&change.todo).unwrap_or_default();
+        if steps(&todo).next() != Some(change.step.as_slice()) {
+            return Ok(());
+        }
+        match change.before {
+            Some(before) => std::fs::write(&change.file, before)?,
+            None => std::fs::remove_file(&change.file)?,
+        }
+        Ok(())
+    }
+}
+
+/// Before `--continue` or `--skip` at a `squash` or `fixup` that has a message of its own: the
+/// step after it takes it as skipped if HEAD did not move. That is also so for one whose
+/// conflict was resolved to nothing, and need not be for a skipped one. So it is said here:
+/// continued, the message is applied; skipped, it is not. (A rebase continued elsewhere goes by
+/// HEAD.)
+pub(crate) fn settle_message(runner: &GitRunner, skipped: bool) -> Result<Settled> {
+    let dir = git_paths(runner, &["rebase-merge"])?
+        .pop()
+        .unwrap_or_default();
+    let todo = dir.join("git-rebase-todo");
+    let file = std::fs::read(&todo).unwrap_or_default();
+    let messages = std::path::absolute(message_dir(runner)?)?;
+    let Some(step) = steps(&file).next().filter(|line| line.starts_with(CHECK)) else {
+        return Ok(Settled(None));
+    };
+    let Some(n) = marker(step, &quoted_prefix(&messages), ".head'") else {
+        return Ok(Settled(None));
+    };
+    let file = messages.join(format!("{n}.{}", if skipped { "skip" } else { "head" }));
+    let before = std::fs::read(&file).ok();
+    if skipped {
+        std::fs::write(&file, b"")?;
+    } else if before.is_some() {
+        std::fs::remove_file(&file)?;
+    } else {
+        return Ok(Settled(None));
+    }
+    Ok(Settled(Some(Change {
+        todo,
+        step: step.to_vec(),
+        file,
+        before,
+    })))
 }
 
 /// Deletes the saved messages; only when no rebase needs them.
