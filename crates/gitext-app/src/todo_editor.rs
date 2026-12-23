@@ -652,7 +652,15 @@ impl TodoEditor {
                 self.focus = true;
             }
         });
-        let height = (ui.ctx().content_rect().height() - 360.0).clamp(90.0, 300.0);
+        // What the rest of the dialog takes, so that it keeps a margin in the window.
+        let mut around = 360.0;
+        if self.rebase_merges() {
+            around += 20.0;
+        }
+        if self.error.is_some() {
+            around += 36.0;
+        }
+        let height = (ui.ctx().content_rect().height() - around).clamp(90.0, 300.0);
         self.list_view(ui, height, covered);
         ui.add_space(6.0);
         self.lower(ui);
