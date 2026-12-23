@@ -765,7 +765,10 @@ pub(crate) fn choose(
                 button(ui, index, ui.available_width());
             }
         } else {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            // A row of its own height: the label is centred in the button, and the dialog does
+            // not grow.
+            let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 for index in (0..buttons.len()).rev() {
                     button(ui, index, metrics::DIALOG_BUTTON_MIN_WIDTH);
                 }
