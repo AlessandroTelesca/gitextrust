@@ -105,8 +105,10 @@ answer it is light.
   expression), and the patch in Git Extensions' colours with changes inside a line highlighted.
 - **File tree tab:** the files of the selected commit and their contents.
 - **Blame window:** author and date beside each block of lines, and blame of an earlier revision.
-- **File history window:** the commits that touched a file, across renames, with the commit, diff,
-  contents and blame of each.
+- **File history window:** the commits that touched a file, across renames, with their graph and
+  with the commit, diff, contents and blame of each. As in Git Extensions by default, a change
+  whose result a merge dropped is left out. The rows appear as git finds them; the graph follows
+  when all are read.
 
 ### Commit (Ctrl+Space)
 

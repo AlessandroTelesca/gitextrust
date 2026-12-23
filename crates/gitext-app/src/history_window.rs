@@ -1,14 +1,19 @@
 //! The File history window (GE's `FormFileHistory`): the commits that touched a file, across
-//! renames, above the Commit, Diff, View and Blame pages of the selected one.
+//! renames, with their graph, above the Commit, Diff, View and Blame pages of the selected one.
 //!
 //! The history streams in from `git log --follow`; closing the window kills git. It opens with
 //! the commit it was opened from selected, or else that commit's nearest ancestor that touched the
 //! file.
 //!
+//! Once the log has ended, [`HistoryGraph`] tells which of its commits git's default history
+//! simplification keeps, which it passed over and how they are joined: the list is then GE's,
+//! and the graph column is drawn.
+//!
 //! GE's filter box over the list keeps the commits that match; like `git log` with `--grep`,
-//! `--committer` and `--author`, every checked field has to.
+//! `--committer` and `--author`, every checked field has to. The graph joins each row to the next
+//! ones shown, through those the filter hides.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,9 +24,10 @@ use egui::{
     PopupCloseBehavior, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2,
 };
 use gitext_git::{
-    CancelToken, ChangeStatus, FileHistory, FileRevision, GitRunner, HistoryOptions, ObjectId,
-    RefsSnapshot, Revision,
+    CancelToken, ChangeStatus, FileHistory, FileRevision, GitRunner, HistoryGraph, HistoryOptions,
+    ObjectId, RefsSnapshot, Revision, history_of,
 };
+use gitext_graph::{PaintOptions, PaintRow, RevisionGraph, RevisionGraphDrawStyle};
 use gitext_ui::diff_view::DiffViewState;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
@@ -33,8 +39,9 @@ use crate::commit_info::{self, full_message};
 use crate::copy_menu;
 use crate::diff_tab::{DiffContent, DiffKey, filter_regex, patch_view};
 use crate::fmt;
-use crate::graph_paint::COLUMN_LEFT_MARGIN;
-use crate::grid::{Columns, GridState, id_chars_for_width, paint_message, paint_text};
+use crate::graph_paint::{COLUMN_LEFT_MARGIN, cell_metrics, graph_column_width, paint_graph_row};
+use crate::grid::{Columns, GridState, id_chars_for_width, paint_message, paint_text, snap};
+use crate::repo::new_graph;
 use crate::tree_tab::{FileContent, file_view};
 use crate::ui_chrome::{context_menu, join_tab, menu_item, menu_separator, popup_style, tab_strip};
 use crate::windows::{OpenRequest, PathKind};
@@ -53,7 +60,20 @@ const HASH_MIN: usize = 4;
 enum HistoryEvent {
     /// The next commit; `true` for the one to select when the window opens.
     Revision(Box<FileRevision>, bool),
+    /// After the last commit of the log: how the commits hang together.
+    Lines(Box<Lines>),
     Finished(Result<(), String>),
+}
+
+/// What is read once the log has ended.
+struct Lines {
+    graph: HistoryGraph,
+    /// The commits the log passed over.
+    unlisted: Vec<FileRevision>,
+    /// The commits that lead to HEAD, the others are drawn grey; `None`: all of them do.
+    from_head: Option<HashSet<ObjectId>>,
+    /// The commit to select when the window opens, if it is another than the log said.
+    nearest: Option<ObjectId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +154,12 @@ pub(crate) struct HistoryWindow {
 
     events: Receiver<HistoryEvent>,
     cancel: CancelToken,
+    /// Newest first; once [`Self::lines`] are read, every commit before its parents.
     entries: Vec<FileRevision>,
+    /// How the entries hang together and which lead to HEAD.
+    lines: Option<(HistoryGraph, Option<HashSet<ObjectId>>)>,
+    /// The graph of the rows shown; empty until the lines are read.
+    graph: RevisionGraph<ObjectId>,
     /// The entries the filter lets through, in order: the rows of the list.
     shown: Vec<usize>,
     filter: Filter,
@@ -144,6 +169,8 @@ pub(crate) struct HistoryWindow {
     /// Commit to select when it arrives, until the user picks one. While it is [`Self::from`],
     /// its nearest ancestor in the history counts too.
     wanted: Option<ObjectId>,
+    /// The user has picked a row.
+    picked: bool,
     scroll: ListScroll,
     want_focus: bool,
 
@@ -199,11 +226,14 @@ impl HistoryWindow {
             events: mpsc::channel().1,
             cancel: CancelToken::new(),
             entries: Vec::new(),
+            lines: None,
+            graph: new_graph(),
             shown: Vec::new(),
             filter: Filter::default(),
             state: State::Loading,
             selected: None,
             wanted: Some(request.commit),
+            picked: false,
             scroll: ListScroll::default(),
             want_focus: true,
             // `FormFileHistory` opens on the Diff tab.
@@ -227,8 +257,11 @@ impl HistoryWindow {
         let (tx, rx) = mpsc::channel();
         self.events = rx;
         self.entries.clear();
+        self.lines = None;
+        self.graph = new_graph();
         self.shown.clear();
         self.selected = None;
+        self.picked = false;
         self.state = State::Loading;
 
         let runner = self.runner.clone();
@@ -249,6 +282,12 @@ impl HistoryWindow {
                     ..HistoryOptions::default()
                 };
                 let mut read = || {
+                    // What the log lists, the names it goes through, and where in it the commit
+                    // to select is.
+                    let mut listed = Vec::new();
+                    let mut names = BTreeSet::from([path.clone()]);
+                    let mut chosen = None;
+                    let seeking = seek_ancestor;
                     for entry in FileHistory::open_with(&runner, &path, &options, token.clone())? {
                         let entry = entry?;
                         // GE's `SetToBeSelectedFromParents`: the first entry that leads to
@@ -259,13 +298,68 @@ impl HistoryWindow {
                                 || options.start.is_some()
                                 || is_ancestor(&runner, id, &from.to_hex()));
                         seek_ancestor &= !nearest;
+                        if nearest {
+                            chosen = Some(listed.len());
+                        }
+                        listed.push(id);
+                        if follow_renames {
+                            names.insert(entry.path.clone());
+                            names.extend(entry.old_path.clone());
+                        }
                         // The receiver is gone when the window was closed.
                         let event = HistoryEvent::Revision(Box::new(entry), nearest);
                         if tx.send(event).is_err() {
-                            break;
+                            return Ok(());
                         }
                         wake();
                     }
+                    if listed.is_empty() {
+                        return Ok(());
+                    }
+                    let names: Vec<PathBuf> = names.into_iter().collect();
+                    let graph = HistoryGraph::read(&runner, &names, options.start, token.clone())?;
+                    let have: HashSet<ObjectId> = listed.iter().copied().collect();
+                    let unlisted = graph.read_unlisted(
+                        &runner,
+                        &names,
+                        &path,
+                        |id| have.contains(id),
+                        true,
+                        token.clone(),
+                    )?;
+                    // A history from HEAD leads there as a whole. An unborn HEAD leads nowhere.
+                    let from_head = options
+                        .start
+                        .and_then(|_| history_of(&runner, &names, "HEAD", token.clone()).ok());
+                    // The log's choice may be gone, or a commit it passed over may be nearer.
+                    let nearest = seeking
+                        .then(|| {
+                            let chosen_id = chosen.map(|at| listed[at]);
+                            let not: HashSet<&ObjectId> =
+                                listed[..chosen.unwrap_or(listed.len())].iter().collect();
+                            let extra: HashSet<ObjectId> =
+                                unlisted.iter().map(|e| e.revision.id).collect();
+                            graph
+                                .rows(|id| have.contains(id) || extra.contains(id))
+                                .into_iter()
+                                .find(|&id| {
+                                    Some(id) == chosen_id
+                                        || (!not.contains(&id)
+                                            && !token.is_cancelled()
+                                            && (id == from
+                                                || options.start.is_some()
+                                                || is_ancestor(&runner, id, &from.to_hex())))
+                                })
+                                .filter(|&id| Some(id) != chosen_id)
+                        })
+                        .flatten();
+                    let lines = Lines {
+                        graph,
+                        unlisted,
+                        from_head,
+                        nearest,
+                    };
+                    let _ = tx.send(HistoryEvent::Lines(Box::new(lines)));
                     Ok::<_, gitext_git::GitError>(())
                 };
                 let result = read().map_err(|e| e.to_string());
@@ -315,6 +409,7 @@ impl HistoryWindow {
                         self.shown.push(index);
                     }
                 }
+                HistoryEvent::Lines(lines) => self.add_lines(*lines),
                 HistoryEvent::Finished(result) => {
                     self.state = match result {
                         Ok(()) => State::Finished,
@@ -323,6 +418,97 @@ impl HistoryWindow {
                 }
             }
         }
+    }
+
+    /// Make the list what git's history has, in the order the graph needs, and draw the graph.
+    fn add_lines(&mut self, lines: Lines) {
+        let before: Vec<ObjectId> = self.entries.iter().map(|e| e.revision.id).collect();
+        let old = self.selected.and_then(|i| before.get(i).copied());
+        let mut by_id: HashMap<ObjectId, FileRevision> =
+            self.entries.drain(..).map(|e| (e.revision.id, e)).collect();
+        for mut entry in lines.unlisted {
+            if let Some(refs) = &self.refs {
+                entry.revision.refs = refs.refs_at(&entry.revision.id).to_vec();
+            }
+            by_id.insert(entry.revision.id, entry);
+        }
+        let rows = lines.graph.rows(|id| by_id.contains_key(id));
+        self.entries = rows.iter().filter_map(|id| by_id.remove(id)).collect();
+        let at: HashMap<ObjectId, usize> = self
+            .entries
+            .iter()
+            .map(|e| e.revision.id)
+            .zip(0..)
+            .collect();
+        // The commit that was wanted may be one the log passed over. If the selected one has
+        // gone, the next older row that is left stands in.
+        let older = || {
+            let from = before.iter().position(|&id| Some(id) == old)?;
+            before[from..].iter().find_map(|id| at.get(id))
+        };
+        let nearest = lines.nearest.filter(|_| !self.picked);
+        let wanted = self.wanted.take();
+        self.selected = nearest
+            .or(wanted)
+            .and_then(|id| at.get(&id))
+            .or_else(|| old.and_then(|id| at.get(&id)))
+            .or_else(older)
+            .copied()
+            .or_else(|| self.entries.len().checked_sub(1));
+        self.lines = Some((lines.graph, lines.from_head));
+        self.shown = (0..self.entries.len())
+            .filter(|&i| self.filter.passes(&self.entries[i].revision))
+            .collect();
+        if self.current().is_none() {
+            self.selected = self.shown.first().copied().or(self.selected);
+        }
+        if !self.picked {
+            self.scroll.reveal = self.selected.and_then(|i| self.row_of(i));
+        }
+        self.build_graph();
+    }
+
+    /// Lay out the graph of the rows shown.
+    fn build_graph(&mut self) {
+        self.graph = new_graph();
+        let Some((lines, from_head)) = &self.lines else {
+            return;
+        };
+        let rows = self.shown.iter().map(|&i| &self.entries[i].revision);
+        let shown: HashSet<ObjectId> = rows.clone().map(|r| r.id).collect();
+        for rev in rows {
+            let parents = lines.parents_among(rev.id, |id| shown.contains(id));
+            // The graph takes one head, which its ancestors inherit from as they are added.
+            let relative = from_head.as_ref().is_none_or(|h| h.contains(&rev.id));
+            self.graph.set_head_id(relative.then_some(rev.id));
+            self.graph.add(rev.id, &parents, !rev.refs.is_empty());
+        }
+        // Outlined, if it is a row.
+        self.graph
+            .set_head_id(self.refs.as_ref().and_then(|r| r.head.id));
+        self.graph.loading_completed();
+    }
+
+    /// For the headless tests: subject, node lane and number of lanes of every row of the graph;
+    /// `None` until it is drawn.
+    pub(crate) fn lanes(&mut self) -> Option<Vec<(String, i32, i32)>> {
+        self.lines.as_ref()?;
+        let rows = self.graph.count();
+        if rows > 0 {
+            self.graph.cache_to(rows - 1, rows - 1);
+        }
+        (0..rows)
+            .map(|row| {
+                let info = self.graph.row_info(row)?;
+                let id = *self.graph.id_for_row(row)?;
+                let subject = self.entries.iter().find(|e| e.revision.id == id)?;
+                Some((
+                    subject.revision.subject.clone(),
+                    info.revision_lane,
+                    info.lane_count,
+                ))
+            })
+            .collect()
     }
 
     /// Keep a finished read of the Diff or View page.
@@ -350,12 +536,15 @@ impl HistoryWindow {
         self.shown = (0..self.entries.len())
             .filter(|&i| self.filter.passes(&self.entries[i].revision))
             .collect();
+        // Not a row the user picked.
         if self.current().is_none()
             && let Some(&first) = self.shown.first()
         {
-            self.select(first);
+            self.selected = Some(first);
+            self.wanted = None;
         }
         self.scroll.reveal = self.selected.and_then(|i| self.row_of(i));
+        self.build_graph();
     }
 
     /// `File History - <path> (<name at the selected commit>) - <repository>`.
@@ -386,6 +575,7 @@ impl HistoryWindow {
     fn select(&mut self, index: usize) {
         self.selected = Some(index);
         self.wanted = None;
+        self.picked = true;
         self.scroll.reveal = self.row_of(index);
     }
 
@@ -571,8 +761,7 @@ impl HistoryWindow {
         }
     }
 
-    /// The revision list: message, author, date and commit id, like the revision grid without
-    /// its graph.
+    /// The revision list: graph, message, author, date and commit id, like the revision grid.
     fn list(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         if self.shown.is_empty() {
@@ -628,8 +817,9 @@ impl HistoryWindow {
 
         let now = fmt::now_unix();
         let selected = self.selected;
-        let (entries, shown) = (&self.entries, &self.shown);
         let tabs = self.visible_tabs();
+        let (entries, shown, graph) = (&self.entries, &self.shown, &mut self.graph);
+        let cell = cell_metrics(row_height);
         let mut clicked = None;
         let mut page = None;
         self.scroll.show(
@@ -638,17 +828,35 @@ impl HistoryWindow {
             row_height,
             shown.len(),
             |ui, range| {
-                for row in range {
+                // As in the revision grid, the column is as wide as the lanes in view need.
+                let drawn = graph.count();
+                if drawn > 0 && !range.is_empty() {
+                    let last = (range.end - 1).min(drawn - 1);
+                    graph.cache_to(last, last);
+                }
+                let paint = PaintOptions {
+                    metrics: cell,
+                    draw_style: RevisionGraphDrawStyle::DrawNonRelativesGray,
+                    hover_highlighted: None,
+                };
+                let lines: Vec<Option<PaintRow>> = range
+                    .clone()
+                    .map(|row| (row < drawn).then(|| graph.paint_row(row, &paint))?)
+                    .collect();
+                let lanes = lines.iter().flatten().map(|l| l.lane_count).max();
+                let graph_w = graph_column_width(lanes.unwrap_or(1), cell.lane_width);
+                for (row, line) in range.zip(&lines) {
                     let i = shown[row];
-                    let response = revision_row(
-                        ui,
-                        list_id,
-                        row,
-                        &entries[i],
-                        selected == Some(i),
+                    let view = RowView {
+                        list: list_id,
+                        index: row,
+                        selected: selected == Some(i),
                         focused,
                         now,
-                    );
+                        line: line.as_ref(),
+                        graph_w,
+                    };
+                    let response = revision_row(ui, &entries[i], view);
                     // A right click selects too, so the menu acts on what is highlighted.
                     if response.clicked() || response.secondary_clicked() {
                         clicked = Some(i);
@@ -663,6 +871,7 @@ impl HistoryWindow {
             ui.memory_mut(|m| m.request_focus(list_id));
             self.selected = Some(i);
             self.wanted = None;
+            self.picked = true;
             ui.ctx().request_repaint();
         }
         if let Some(page) = page {
@@ -703,19 +912,38 @@ fn row_menu(
     menu_item(ui, None, "Open with difftool", Some("F3"), false);
 }
 
-/// One revision.
-fn revision_row(
-    ui: &mut Ui,
+/// How a row is to be drawn.
+struct RowView<'a> {
     list: Id,
     index: usize,
-    entry: &FileRevision,
     selected: bool,
     focused: bool,
     now: i64,
-) -> egui::Response {
+    /// Its part of the graph.
+    line: Option<&'a PaintRow>,
+    graph_w: f32,
+}
+
+/// One revision.
+fn revision_row(ui: &mut Ui, entry: &FileRevision, view: RowView) -> egui::Response {
+    let RowView {
+        list,
+        index,
+        selected,
+        focused,
+        now,
+        line,
+        graph_w,
+    } = view;
     let p = palette();
     let height = metrics::grid_row_height(metrics::text_line_height(metrics::UI_FONT_SIZE));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    // On whole pixels, as in the revision grid, so that the graph's lines join.
+    let ppp = ui.pixels_per_point();
+    let rect = Rect::from_min_max(
+        pos2(slot.left(), snap(slot.top(), ppp)),
+        pos2(slot.right(), snap(slot.bottom(), ppp)),
+    );
     let rev = &entry.revision;
     let response = ui.interact(rect, list.with(("row", rev.id)), Sense::CLICK);
     response.widget_info(|| WidgetInfo::selected(Role::Row, true, selected, rev.subject.clone()));
@@ -737,7 +965,11 @@ fn revision_row(
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     painter.rect_filled(rect, 0.0, bg);
     let widths = GridState::default();
-    let cols = Columns::layout(rect.left(), rect.right(), COLUMN_LEFT_MARGIN, &widths);
+    let cols = Columns::layout(rect.left(), rect.right(), graph_w, &widths);
+    if let Some(line) = line {
+        let graph_cell = Rect::from_x_y_ranges(cols.graph.0..=cols.graph.1, rect.y_range());
+        paint_graph_row(&painter, graph_cell, line, cell_metrics(height), p.text);
+    }
     let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
     let mono = FontId::new(metrics::MONO_FONT_SIZE, FontFamily::Monospace);
     paint_message(

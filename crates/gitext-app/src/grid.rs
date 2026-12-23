@@ -336,7 +336,7 @@ pub(crate) fn paint_message<'a>(
 }
 
 /// Round `v` (points) to a whole device pixel.
-fn snap(v: f32, pixels_per_point: f32) -> f32 {
+pub(crate) fn snap(v: f32, pixels_per_point: f32) -> f32 {
     (v * pixels_per_point).round() / pixels_per_point
 }
 

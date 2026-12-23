@@ -321,6 +321,14 @@ impl FileWindow {
         }
     }
 
+    /// [`HistoryWindow::lanes`] of a File history window.
+    fn lanes(&mut self) -> Option<Vec<(String, i32, i32)>> {
+        match &mut self.page {
+            Page::History(h) => h.lanes(),
+            _ => None,
+        }
+    }
+
     fn reload(&mut self) {
         match &mut self.page {
             Page::Blame(b) => b.view.clear(),
@@ -649,6 +657,12 @@ impl Windows {
                 window.reload();
             }
         }
+    }
+
+    /// [`HistoryWindow::lanes`] of the newest File history window.
+    pub(crate) fn history_lanes(&self) -> Option<Vec<(String, i32, i32)>> {
+        let open = self.open.iter().rev().map(|(_, w)| lock(w));
+        open.filter(|w| !w.closed).find_map(|mut w| w.lanes())
     }
 
     /// The titles of the open windows, oldest first.

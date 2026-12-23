@@ -11580,3 +11580,208 @@ fn the_list_takes_the_keyboard_and_fits_a_small_window() {
     assert_eq!(heads_of(&origin), before);
     clean_up("pm-keys", dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The graph of the File history window
+// ---------------------------------------------------------------------------------------------
+
+/// The app on the repository built by `script`, which gets `git` with a date of its own per
+/// call and writes `f` with one of its twenty lines replaced.
+fn open_graph_fixture(
+    name: &str,
+    script: impl FnOnce(&Path, &mut dyn FnMut(&[&str]), &dyn Fn(&str, &[(usize, &str)])),
+) -> (Harness<'static, GitExtApp>, PathBuf) {
+    let dir = temp_dir(name);
+    let mut minute = 0;
+    let mut run = |args: &[&str]| {
+        minute += 1;
+        git(&dir, &format!("2020-03-01 12:{minute:02}:00 +0000"), args);
+    };
+    let write = |file: &str, replaced: &[(usize, &str)]| {
+        let mut lines: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+        for &(at, new) in replaced {
+            lines[at - 1] = new.to_owned();
+        }
+        std::fs::write(dir.join(file), lines.join("\n") + "\n").unwrap();
+    };
+    run(&["init", "-q", "-b", "main"]);
+    script(&dir, &mut run, &write);
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    let mut h = Harness::builder()
+        .with_max_steps(MAX_STEPS)
+        .with_size(Vec2::new(1900.0, 900.0))
+        .build_eframe(|_cc| app);
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    (h, dir)
+}
+
+/// Open the history of `file` as of the commit `from` and wait for its graph.
+fn open_graph(h: &mut Harness<'_, GitExtApp>, from: &str, file: &str) {
+    click(h, Role::Tab, "File tree");
+    row(h, from).click();
+    h.step();
+    click(h, Role::TreeItem, file);
+    h.key_press(Key::H);
+    h.step();
+    wait_for(h, "the graph", |h| h.state().history_lanes().is_some());
+    h.run();
+}
+
+/// Subject, lane and number of lanes of the rows of the history's graph.
+fn graph_rows(h: &Harness<'_, GitExtApp>) -> Vec<(String, i32, i32)> {
+    h.state().history_lanes().unwrap()
+}
+
+fn expect_rows(h: &Harness<'_, GitExtApp>, expected: &[(&str, i32, i32)]) {
+    let got = graph_rows(h);
+    let got: Vec<(&str, i32, i32)> = got.iter().map(|(s, l, n)| (s.as_str(), *l, *n)).collect();
+    assert_eq!(got, expected);
+}
+
+fn selected_in_history(h: &Harness<'_, GitExtApp>, subject: &str) -> bool {
+    in_window(h, Role::Row, subject)
+        .is_some_and(|row| row.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
+}
+
+#[test]
+fn the_file_history_draws_the_graph_of_a_merge_and_keeps_it_true_under_the_filter() {
+    let (mut h, dir) = open_graph_fixture("history-graph", |_, run, write| {
+        write("f", &[]);
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "base"]);
+        run(&["checkout", "-q", "-b", "side"]);
+        write("f", &[(2, "side")]);
+        run(&["commit", "-q", "-am", "side"]);
+        run(&["checkout", "-q", "main"]);
+        write("f", &[(19, "main")]);
+        run(&["commit", "-q", "-am", "main"]);
+        run(&["merge", "-q", "--no-ff", "-m", "both", "side"]);
+        write("f", &[(2, "side"), (19, "main"), (10, "later")]);
+        run(&["commit", "-q", "-am", "later"]);
+    });
+    open_graph(&mut h, "later", "f");
+    // Every commit touches the file: this is the graph of the main window.
+    let merged = [
+        ("later", 0, 1),
+        ("both", 0, 1),
+        ("main", 0, 2),
+        ("side", 1, 2),
+        ("base", 0, 1),
+    ];
+    expect_rows(&h, &merged);
+    assert!(selected_in_history(&h, "later"));
+
+    // Through the rows the filter hides, to the next one shown.
+    filter_history(&mut h, "later|base");
+    expect_rows(&h, &[("later", 0, 1), ("base", 0, 1)]);
+    filter_history(&mut h, "side|base|later");
+    // "later" still reaches "base" both by its own line and by "side".
+    expect_rows(&h, &[("later", 0, 1), ("side", 1, 2), ("base", 0, 1)]);
+    filter_history(&mut h, "");
+    expect_rows(&h, &merged);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_dropped_change_leaves_the_history_and_its_ancestor_is_selected() {
+    let (mut h, dir) = open_graph_fixture("history-dropped", |_, run, write| {
+        write("f", &[]);
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "base"]);
+        run(&["checkout", "-q", "-b", "side"]);
+        write("f", &[(2, "dropped")]);
+        run(&["commit", "-q", "-am", "dropped"]);
+        run(&["checkout", "-q", "main"]);
+        write("f", &[(19, "kept")]);
+        run(&["commit", "-q", "-am", "kept"]);
+        run(&["merge", "-q", "-s", "ours", "-m", "ours", "side"]);
+    });
+    // Opened from the change that is not part of the history in the end.
+    open_graph(&mut h, "dropped", "f");
+    expect_rows(&h, &[("kept", 0, 1), ("base", 0, 1)]);
+    assert!(in_window(&h, Role::Row, "dropped").is_none());
+    assert!(selected_in_history(&h, "base"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_change_under_the_former_name_that_follow_passed_over_is_listed() {
+    let (mut h, dir) = open_graph_fixture("history-passed", |_, run, write| {
+        write("old", &[]);
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "add"]);
+        run(&["checkout", "-q", "-b", "side"]);
+        run(&["mv", "old", "new"]);
+        run(&["commit", "-q", "-m", "rename"]);
+        write("new", &[(2, "side")]);
+        run(&["commit", "-q", "-am", "side"]);
+        run(&["checkout", "-q", "main"]);
+        write("old", &[(19, "main")]);
+        run(&["commit", "-q", "-am", "main"]);
+        run(&["merge", "-q", "--no-ff", "-m", "both", "side"]);
+    });
+    open_graph(&mut h, "both", "new");
+    let subjects: Vec<String> = graph_rows(&h).into_iter().map(|r| r.0).collect();
+    assert_eq!(subjects, ["both", "main", "side", "rename", "add"]);
+    // It shows the file under the name it had there.
+    in_window(&h, Role::Row, "main").unwrap().click();
+    h.run();
+    wait_in_window(&mut h, Role::ListItem, "+main");
+    let title = h.state().window_titles().remove(0);
+    assert!(title.starts_with("File History - new (old) - "), "{title}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A shallow clone, a file that HEAD has no more, and a folder.
+#[test]
+fn the_file_history_graph_copes_with_the_ends_of_a_history() {
+    let source = temp_dir("history-ends-source");
+    let date = "2020-03-01 12:00:00 +0000";
+    let run = |args: &[&str]| git(&source, date, args);
+    run(&["init", "-q", "-b", "main"]);
+    std::fs::create_dir(source.join("d")).unwrap();
+    for (n, subject) in ["one", "two", "three"].into_iter().enumerate() {
+        std::fs::write(source.join("d/f"), format!("{n}\n")).unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", subject]);
+    }
+    run(&["rm", "-q", "d/f"]);
+    std::fs::create_dir_all(source.join("d")).unwrap();
+    std::fs::write(source.join("d/g"), "g\n").unwrap();
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "gone"]);
+
+    let dir = temp_dir("history-ends");
+    let url = format!("file://{}", source.display());
+    git(&dir, date, &["clone", "-q", "--depth", "3", &url, "."]);
+    let app = GitExtApp::with_options(options(None, Some(&dir)));
+    let mut h = Harness::builder()
+        .with_max_steps(MAX_STEPS)
+        .with_size(Vec2::new(1900.0, 900.0))
+        .build_eframe(|_cc| app);
+    wait_until(&mut h, "the history to load", loaded);
+    h.run();
+    // HEAD deleted "f": the history has the deletion, and ends where the clone does.
+    click(&mut h, Role::Tab, "Diff");
+    pick_from_menu(&mut h, Role::ListItem, "d/f", "File history");
+    wait_for(&mut h, "the graph", |h| h.state().history_lanes().is_some());
+    h.run();
+    let all = [("gone", 0, 1), ("three", 0, 1), ("two", 0, 1)];
+    expect_rows(&h, &all);
+    in_window(&h, Role::Row, "three").unwrap().click();
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+
+    // The folder, whose files changed in all of them.
+    click(&mut h, Role::Tab, "File tree");
+    wait_for_label(&mut h, Role::TreeItem, "d");
+    h.run();
+    pick_from_menu(&mut h, Role::TreeItem, "d", "File history");
+    wait_for(&mut h, "the graph", |h| h.state().history_lanes().is_some());
+    h.run();
+    expect_rows(&h, &all);
+    let _ = std::fs::remove_dir_all(source);
+    let _ = std::fs::remove_dir_all(dir);
+}

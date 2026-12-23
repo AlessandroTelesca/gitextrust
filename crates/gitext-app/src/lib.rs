@@ -426,6 +426,13 @@ impl GitExtApp {
         self.windows.titles()
     }
 
+    /// The graph of the newest File history window: subject, node lane and number of lanes of
+    /// each row, `None` until it is drawn. For the headless tests.
+    #[doc(hidden)]
+    pub fn history_lanes(&self) -> Option<Vec<(String, i32, i32)>> {
+        self.windows.history_lanes()
+    }
+
     /// What F5 in one of those windows does. For the headless tests: there the windows are
     /// embedded, and the main window takes the key before they see it.
     #[doc(hidden)]

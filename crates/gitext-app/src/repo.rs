@@ -439,7 +439,7 @@ pub struct RepoView {
     pub first_batch_after: Option<Duration>,
 }
 
-fn new_graph() -> RevisionGraph<ObjectId> {
+pub(crate) fn new_graph() -> RevisionGraph<ObjectId> {
     RevisionGraph::new(GraphConfig {
         lane_color_count: LANE_COLOR_COUNT as u32,
         ..Default::default()
