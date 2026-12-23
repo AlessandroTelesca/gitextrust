@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gitext_git::{
     GitError, GitRunner, RemoveForce, Worktree, WorktreeRemoval, WorktreeTarget, add_worktree,
-    list_worktrees, prune_worktrees, remove_worktree,
+    list_worktrees, prune_worktrees, remove_worktree, worktree_record,
 };
 
 use super::staging::isolated;
@@ -299,4 +299,27 @@ fn changes_git_was_told_to_overlook_count_too() {
         assert!(!dir.exists());
     }
     assert!(r.path().join("f").exists());
+}
+
+#[test]
+fn the_record_of_a_gone_work_tree_names_what_is_in_progress() {
+    let (r, runner, dirs) = repo();
+    let dir = dirs.path().join("side");
+    add(&runner, &dir, &new_branch("side"));
+    let admin = r.path().join(".git/worktrees/side");
+    let operations = || worktree_record(&runner, &dir).unwrap().operations;
+    assert!(operations().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    std::fs::create_dir(admin.join("sequencer")).unwrap();
+    std::fs::write(admin.join("sequencer/todo"), "pick 1234 one\n").unwrap();
+    assert_eq!(operations(), ["cherry-pick"]);
+    std::fs::write(admin.join("sequencer/todo"), "revert 1234 one\n").unwrap();
+    std::fs::write(admin.join("BISECT_LOG"), "").unwrap();
+    assert_eq!(operations(), ["revert", "bisect"]);
+    std::fs::create_dir(admin.join("rebase-apply")).unwrap();
+    std::fs::write(admin.join("rebase-apply/applying"), "").unwrap();
+    assert_eq!(operations(), ["am", "revert", "bisect"]);
+
+    assert!(worktree_record(&runner, &dirs.path().join("other")).is_err());
 }

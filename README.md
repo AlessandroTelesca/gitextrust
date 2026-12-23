@@ -182,7 +182,7 @@ answer it is light.
 
 - **Remote repositories** (Repository menu, the side panel, and "Manage remotes" of the pull and push
   dialogs): add, rename, change the fetch and push URLs, deactivate, activate and delete. A new
-  remote, or one with a new URL, is fetched.
+  remote, or one with a new URL, is fetched. The pull or push dialog comes back as you left it.
 - Its second tab sets what each local branch pulls from.
 - The menus of the side panel: fetch, fetch and prune, deactivate and activate, open the URL in the
   browser. Inactive remotes are in an "Inactive" folder and keep their remote-tracking branches.
@@ -194,6 +194,8 @@ answer it is light.
 - Create a worktree for an existing or a new branch, in a proposed folder beside the repository.
 - Deleting one asks first, since the whole folder goes, and asks again, naming the files, if it has
   changes that are nowhere else or is locked. The main and the open worktree cannot be deleted.
+- Deleting and pruning name the commits and unfinished operations that would be lost, and ask again
+  if that changes while the question is up.
 
 ## Screenshots
 

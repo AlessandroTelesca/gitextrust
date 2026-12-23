@@ -227,6 +227,6 @@ pub use worktree::{
     ResetReport, reset_paths_worktree, stage_paths, staged_diff, unstage_paths, unstaged_diff,
 };
 pub use worktrees::{
-    RemoveForce, Worktree, WorktreeRemoval, WorktreeTarget, add_worktree, list_worktrees,
-    prune_worktrees, remove_worktree, suggested_worktree_path,
+    RemoveForce, Worktree, WorktreeRecord, WorktreeRemoval, WorktreeTarget, add_worktree,
+    list_worktrees, prune_worktrees, remove_worktree, suggested_worktree_path, worktree_record,
 };

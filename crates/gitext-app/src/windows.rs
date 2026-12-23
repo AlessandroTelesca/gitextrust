@@ -440,6 +440,13 @@ impl Windows {
         }
     }
 
+    /// Whether a Stash window runs a command or reads the repository.
+    pub(crate) fn is_stash_pending(&self) -> bool {
+        self.open
+            .iter()
+            .any(|(_, w)| matches!(&lock(w).page, Page::Stash(s) if s.is_busy() || s.is_reading()))
+    }
+
     /// Whether a command of a Stash window is running.
     pub(crate) fn is_stash_busy(&self) -> bool {
         self.open

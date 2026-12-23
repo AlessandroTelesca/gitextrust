@@ -3,7 +3,8 @@
 //! background thread.
 //!
 //! One action runs at a time. Removing a work tree deletes its folder, so it is asked about
-//! first, and again, naming the files, before anything is forced.
+//! first, and again, naming the files, before anything is forced. What a question said is read
+//! again once it is answered, and asked again if it changed.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,9 +12,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::{Context, ViewportId};
 use gitext_git::{
-    GitError, GitRunner, RemoveForce, StatusOptions, Worktree, WorktreeRemoval, WorktreeTarget,
-    add_worktree, branch_checked_out_in, list_worktrees, operation_state, prune_worktrees,
-    remove_worktree, status,
+    GitError, GitRunner, ObjectId, RemoveForce, StatusEntry, StatusOptions, Worktree,
+    WorktreeRecord, WorktreeRemoval, WorktreeTarget, add_worktree, branch_checked_out_in,
+    list_worktrees, prune_worktrees, remove_worktree, status, worktree_record,
 };
 use gitext_ui::Icon;
 
@@ -55,29 +56,61 @@ pub(crate) struct Outcome {
     pub(crate) open: Option<PathBuf>,
 }
 
+/// What goes with a work tree besides its files.
+#[derive(Clone, PartialEq, Eq)]
+struct Holds {
+    branch: Option<String>,
+    locked: Option<String>,
+    /// The commit of a detached HEAD that no branch or tag holds.
+    unheld: Option<ObjectId>,
+    /// `None`: it could not be read.
+    record: Option<WorktreeRecord>,
+}
+
+/// What a forced removal deletes, as its question listed it.
+struct Lost {
+    force: RemoveForce,
+    files: Result<Vec<StatusEntry>, String>,
+    /// git's message about changed files it was told to overlook.
+    overlooked: Option<String>,
+    submodules: bool,
+}
+
+/// What a question before a removal said.
+struct Shown {
+    holds: Holds,
+    /// `None` for the first question, which forces nothing.
+    lost: Option<Lost>,
+}
+
 /// What a removal did.
 enum Removal {
     Removed,
-    /// Nothing happened: the question whether to force it.
-    Ask(RemoveForce, String),
+    /// Nothing happened: the question to ask.
+    Ask(Box<Shown>, String),
+}
+
+/// A work tree whose folder is gone, and what pruning it gives up.
+#[derive(Clone, PartialEq, Eq)]
+struct Gone {
+    path: PathBuf,
+    unheld: Option<ObjectId>,
+    record: Option<WorktreeRecord>,
 }
 
 enum Event {
     Listed(Result<Vec<Worktree>, String>),
     ForCreate(Result<CreateData, String>),
-    /// The work trees whose folder is gone.
-    ToPrune(Result<Vec<PathBuf>, String>),
-    /// What has to be said before a removal.
-    Inspected(PathBuf, Result<String, String>),
+    /// The work trees whose folder is gone; `true` if they changed since the question.
+    ToPrune(Result<Vec<Gone>, String>, bool),
     Removed(PathBuf, Result<Removal, String>),
     Pruned(Result<(), String>),
     Added(PathBuf, Result<(), String>),
 }
 
 enum Question {
-    Delete(PathBuf, String),
-    Force(PathBuf, RemoveForce, String),
-    Prune(String),
+    Remove(PathBuf, Box<Shown>, String),
+    Prune(Vec<Gone>, String),
     Switch(PathBuf, String),
 }
 
@@ -146,8 +179,29 @@ fn find<'a>(worktrees: &'a [Worktree], path: &Path) -> Option<&'a Worktree> {
     worktrees.iter().find(|w| w.path == path)
 }
 
-/// The first question before `path` is removed, or why it cannot be.
-fn inspect(runner: &GitRunner, path: &Path) -> Result<String, String> {
+/// `head` if no ref reaches it.
+fn unheld(runner: &GitRunner, head: ObjectId) -> Result<Option<ObjectId>, String> {
+    let hex = head.to_hex();
+    let holders = [
+        "for-each-ref",
+        "--count=1",
+        "--contains",
+        &hex,
+        "--format=%(refname)",
+    ];
+    let out = runner.run_ok(holders).map_err(error_text)?;
+    Ok(out.stdout.is_empty().then_some(head))
+}
+
+fn unheld_head(runner: &GitRunner, worktree: &Worktree) -> Result<Option<ObjectId>, String> {
+    match worktree.head.filter(|_| worktree.detached) {
+        Some(head) => unheld(runner, head),
+        None => Ok(None),
+    }
+}
+
+/// What goes with the work tree at `path`, or why it cannot be removed.
+fn holds(runner: &GitRunner, path: &Path) -> Result<Holds, String> {
     let worktrees = read_list(runner)?;
     let worktree = find(&worktrees, path)
         .ok_or_else(|| format!("{} is not a worktree any more.", path.display()))?;
@@ -163,106 +217,236 @@ fn inspect(runner: &GitRunner, path: &Path) -> Result<String, String> {
             inner.path.display()
         ));
     }
+    Ok(Holds {
+        branch: worktree.branch.clone(),
+        locked: worktree.locked.clone(),
+        unheld: unheld_head(runner, worktree)?,
+        record: worktree_record(runner, path).ok(),
+    })
+}
+
+/// The first question before `path` is removed.
+fn delete_text(path: &Path, holds: &Holds) -> String {
     let mut text = format!(
         "Are you sure you want to delete the worktree\n{}?\n\nThe whole folder is deleted, \
          ignored files included (build output, .env and the like). This cannot be undone.",
         path.display()
     );
-    if let Some(branch) = &worktree.branch {
+    if let Some(branch) = &holds.branch {
         text += &format!(" The branch '{branch}' stays.");
     }
-    if path.is_dir() {
-        let inside = runner.in_dir(path);
-        if let Ok(Some(state)) = operation_state(&inside) {
-            text += &format!(
-                "\n\nA {} is in progress there: it is given up with the worktree.",
-                state.operation.name()
-            );
-        }
+    let Some(record) = &holds.record else {
+        return text + "\n\nWhether an operation is in progress there could not be read.";
+    };
+    for operation in &record.operations {
+        text +=
+            &format!("\n\nA {operation} is in progress there: it is given up with the worktree.");
     }
-    if worktree.detached
-        && let Some(head) = worktree.head
-    {
-        let hex = head.to_hex();
-        let holders = [
-            "for-each-ref",
-            "--count=1",
-            "--contains",
-            &hex,
-            "--format=%(refname)",
-        ];
-        let out = runner.run_ok(holders).map_err(error_text)?;
-        if out.stdout.is_empty() {
-            text += &format!(
-                "\n\nIts HEAD is detached at {}: commits made there that no branch or tag holds \
-                 will be hard to find again.",
-                head.short(10)
-            );
-        }
+    for stash in &record.autostashes {
+        text += &format!(
+            "\n\nChanges an autostash set aside are in commit {}, which will be hard to find \
+             again.",
+            stash.short(10)
+        );
     }
-    Ok(text)
+    if let Some(head) = holds.unheld {
+        text += &format!(
+            "\n\nIts HEAD is detached at {}: commits made there that no branch or tag holds \
+             will be hard to find again.",
+            head.short(10)
+        );
+    }
+    text
 }
 
 /// The files of the work tree at `path` that a forced removal would lose.
-fn changed_files(runner: &GitRunner, path: &Path) -> String {
+fn changed_files(runner: &GitRunner, path: &Path) -> Result<Vec<StatusEntry>, String> {
+    if !path.is_dir() {
+        return Ok(Vec::new());
+    }
     let inside = runner.in_dir(path);
-    match status(&inside, &StatusOptions::default()) {
-        Ok(status) => {
+    status(&inside, &StatusOptions::default())
+        .map(|status| status.entries)
+        .map_err(error_text)
+}
+
+fn named(files: &Result<Vec<StatusEntry>, String>) -> String {
+    match files {
+        Ok(entries) => {
             let mut text = String::new();
-            for entry in status.entries.iter().take(NAMED_FILES) {
+            for entry in entries.iter().take(NAMED_FILES) {
                 text += &format!("\n    {}", entry.path.display());
             }
-            if status.entries.len() > NAMED_FILES {
-                let more = status.entries.len() - NAMED_FILES;
+            if entries.len() > NAMED_FILES {
+                let more = entries.len() - NAMED_FILES;
                 text += &format!("\n    and {more} more");
             }
             text
         }
-        Err(e) => format!("\n    (they could not be listed: {})", error_text(e)),
+        Err(e) => format!("\n    (they could not be listed: {e})"),
     }
 }
 
-fn remove(runner: &GitRunner, path: &Path, force: RemoveForce) -> Result<Removal, GitError> {
+/// The question before a forced removal. `message`: what git refused with.
+fn force_text(path: &Path, holds: &Holds, lost: &Lost, message: &str) -> String {
     let shown = path.display();
-    Ok(match remove_worktree(runner, path, force)? {
+    let files = named(&lost.files);
+    if lost.force == RemoveForce::Locked {
+        let reason = holds
+            .locked
+            .as_deref()
+            .filter(|reason| !reason.is_empty())
+            .map(|reason| format!(": {reason}"))
+            .unwrap_or_default();
+        let mut text = format!("{shown} is locked{reason}.");
+        if !files.is_empty() {
+            text += &format!("\n\nIt has changes that are nowhere else:{files}");
+        }
+        return text + "\n\nDelete it anyway? This cannot be undone.";
+    }
+    let mut text = if let Some(overlooked) = &lost.overlooked {
+        format!("{overlooked}{files}")
+    } else if files.is_empty() {
+        format!("{shown}:\n{}", message.trim())
+    } else {
+        format!("{shown} has changes that are nowhere else:{files}")
+    };
+    if lost.submodules {
+        text += "\n\nIt holds submodules: commits made in them and not pushed are lost too.";
+    }
+    text + "\n\nDelete it anyway? They cannot be recovered."
+}
+
+const CHANGED: &str = "It has changed since you were asked.\n\n";
+
+/// git refused with `message`: the question whether to force it.
+fn ask_force(
+    runner: &GitRunner,
+    path: &Path,
+    holds: Holds,
+    force: RemoveForce,
+    message: &str,
+) -> Removal {
+    let lost = Lost {
+        force,
+        files: changed_files(runner, path),
+        overlooked: message
+            .contains("told to overlook")
+            .then(|| message.to_owned()),
+        submodules: message.contains("submodules"),
+    };
+    let text = force_text(path, &holds, &lost, message);
+    let shown = Shown {
+        holds,
+        lost: Some(lost),
+    };
+    Removal::Ask(Box::new(shown), text)
+}
+
+fn inspect(runner: &GitRunner, path: &Path) -> Result<Removal, String> {
+    let holds = holds(runner, path)?;
+    let text = delete_text(path, &holds);
+    let shown = Shown { holds, lost: None };
+    Ok(Removal::Ask(Box::new(shown), text))
+}
+
+/// The answer to the question `shown` was yes: remove the work tree, unless what it said is
+/// no longer so.
+fn remove(runner: &GitRunner, path: &Path, shown: Shown) -> Result<Removal, String> {
+    let holds = holds(runner, path)?;
+    if holds != shown.holds {
+        let text = format!("{CHANGED}{}", delete_text(path, &holds));
+        let shown = Shown { holds, lost: None };
+        return Ok(Removal::Ask(Box::new(shown), text));
+    }
+    if let Some(lost) = &shown.lost {
+        let files = changed_files(runner, path);
+        if files != lost.files && files.as_ref().map_or(true, |f| !f.is_empty()) {
+            let message = lost.overlooked.as_deref().unwrap_or_default();
+            let lost = Lost {
+                files,
+                overlooked: lost.overlooked.clone(),
+                ..*lost
+            };
+            let text = format!("{CHANGED}{}", force_text(path, &holds, &lost, message));
+            let shown = Shown {
+                holds,
+                lost: Some(lost),
+            };
+            return Ok(Removal::Ask(Box::new(shown), text));
+        }
+    }
+    let try_remove = |force| remove_worktree(runner, path, force).map_err(error_text);
+    // Without force first: it says what git refuses now, the overlooked files included.
+    let mut refused = try_remove(RemoveForce::No)?;
+    if let Some(lost) = &shown.lost {
+        let message = match &refused {
+            WorktreeRemoval::Removed => return Ok(Removal::Removed),
+            WorktreeRemoval::Dirty(message) | WorktreeRemoval::Locked(message) => message,
+        };
+        let new_overlooked = message.contains("told to overlook")
+            && lost.overlooked.as_deref() != Some(message.as_str());
+        if !new_overlooked {
+            refused = try_remove(lost.force)?;
+        }
+    }
+    Ok(match refused {
         WorktreeRemoval::Removed => Removal::Removed,
         WorktreeRemoval::Dirty(message) => {
-            let files = changed_files(runner, path);
-            let mut text = if message.contains("told to overlook") {
-                format!("{message}{files}")
-            } else if files.is_empty() {
-                format!("{shown}:\n{}", message.trim())
-            } else {
-                format!("{shown} has changes that are nowhere else:{files}")
-            };
-            if message.contains("submodules") {
-                text += "\n\nIt holds submodules: commits made in them and not pushed are lost \
-                         too.";
-            }
-            text += "\n\nDelete it anyway? They cannot be recovered.";
-            Removal::Ask(RemoveForce::Dirty, text)
+            ask_force(runner, path, holds, RemoveForce::Dirty, &message)
         }
-        WorktreeRemoval::Locked(_) => {
-            let reason = list_worktrees(runner)?
-                .into_iter()
-                .find(|w| w.path == path)
-                .and_then(|w| w.locked)
-                .filter(|reason| !reason.is_empty())
-                .map(|reason| format!(": {reason}"))
-                .unwrap_or_default();
-            let mut text = format!("{shown} is locked{reason}.");
-            let files = if path.is_dir() {
-                changed_files(runner, path)
-            } else {
-                String::new()
-            };
-            if !files.is_empty() {
-                text += &format!("\n\nIt has changes that are nowhere else:{files}");
-            }
-            text += "\n\nDelete it anyway? This cannot be undone.";
-            Removal::Ask(RemoveForce::Locked, text)
+        WorktreeRemoval::Locked(message) => {
+            ask_force(runner, path, holds, RemoveForce::Locked, &message)
         }
     })
+}
+
+/// The work trees pruning would forget.
+fn read_gone(runner: &GitRunner) -> Result<Vec<Gone>, String> {
+    read_list(runner)?
+        .into_iter()
+        .filter(|w| !w.main && w.prunable.is_some())
+        .map(|w| {
+            Ok(Gone {
+                unheld: unheld_head(runner, &w)?,
+                record: worktree_record(runner, &w.path).ok(),
+                path: w.path,
+            })
+        })
+        .collect()
+}
+
+fn prune_text(gone: &[Gone]) -> String {
+    let mut text = "Forget the worktrees whose folder is gone?\n".to_owned();
+    let mut commits = false;
+    for worktree in gone {
+        text += &format!("\n    {}", worktree.path.display());
+        if let Some(head) = worktree.unheld {
+            commits = true;
+            text += &format!(
+                "\n        Its HEAD is at commit {}, which no branch or tag holds.",
+                head.short(10)
+            );
+        }
+        let Some(record) = &worktree.record else {
+            text += "\n        What else its record holds could not be read.";
+            continue;
+        };
+        for operation in &record.operations {
+            text += &format!("\n        A {operation} is in progress there.");
+        }
+        for stash in &record.autostashes {
+            commits = true;
+            text += &format!(
+                "\n        Changes an autostash set aside are in commit {}.",
+                stash.short(10)
+            );
+        }
+    }
+    if commits {
+        text += "\n\nTo keep such a commit, cancel and create a branch at it first.";
+    }
+    text
 }
 
 fn add(runner: &GitRunner, directory: &Path, target: &WorktreeTarget) -> Result<(), GitError> {
@@ -376,15 +560,11 @@ impl WorktreeOps {
     }
 
     fn prune(&mut self, out: &mut Outcome) {
-        let job = |runner: &GitRunner| {
-            Event::ToPrune(read_list(runner).map(|all| {
-                all.into_iter()
-                    .filter(|w| !w.main && w.prunable.is_some())
-                    .map(|w| w.path)
-                    .collect()
-            }))
-        };
-        self.start("Reading…", job, out);
+        self.start(
+            "Reading…",
+            |runner| Event::ToPrune(read_gone(runner), false),
+            out,
+        );
     }
 
     /// Start an action on the repository `repo`; ignored while another one is in progress.
@@ -476,31 +656,25 @@ impl WorktreeOps {
                 }
                 Err(e) => out.message = warning(e),
             },
-            Event::ToPrune(read) => match read {
-                Ok(paths) if paths.is_empty() => {
+            Event::ToPrune(read, changed) => match read {
+                Ok(gone) if gone.is_empty() => {
                     let text = "There are no deleted worktrees to prune.".to_owned();
                     out.message = Some((TITLE, text, Icon::Information));
+                    self.list_again(out);
                 }
-                Ok(paths) => {
-                    let mut text = "Forget the worktrees whose folder is gone?\n".to_owned();
-                    for path in paths {
-                        text += &format!("\n    {}", path.display());
+                Ok(gone) => {
+                    let mut text = prune_text(&gone);
+                    if changed {
+                        text.insert_str(0, CHANGED);
                     }
-                    session.question = Some(Question::Prune(text));
+                    session.question = Some(Question::Prune(gone, text));
                 }
                 Err(e) => out.message = warning(e),
             },
-            Event::Inspected(path, read) => match read {
-                Ok(text) => session.question = Some(Question::Delete(path, text)),
-                Err(e) => {
-                    out.message = warning(e);
-                    self.list_again(out);
-                }
-            },
             Event::Removed(path, result) => match result {
                 Ok(Removal::Removed) => self.list_again(out),
-                Ok(Removal::Ask(force, text)) => {
-                    session.question = Some(Question::Force(path, force, text));
+                Ok(Removal::Ask(shown, text)) => {
+                    session.question = Some(Question::Remove(path, shown, text));
                 }
                 Err(e) => {
                     out.message = warning(e);
@@ -579,7 +753,7 @@ impl WorktreeOps {
                 "Checking…",
                 move |runner| {
                     let read = inspect(runner, &path);
-                    Event::Inspected(path, read)
+                    Event::Removed(path, read)
                 },
                 &mut out,
             ),
@@ -611,13 +785,14 @@ impl WorktreeOps {
         };
         let (title, text, icon, yes, default) = match &session.question {
             None => return,
-            Some(Question::Delete(_, text)) => {
-                ("Delete worktree", text, Icon::Warning, "Delete", 1)
+            Some(Question::Remove(_, shown, text)) => {
+                let yes = match shown.lost {
+                    Some(_) => "Delete anyway",
+                    None => "Delete",
+                };
+                ("Delete worktree", text, Icon::Warning, yes, 1)
             }
-            Some(Question::Force(_, _, text)) => {
-                ("Delete worktree", text, Icon::Warning, "Delete anyway", 1)
-            }
-            Some(Question::Prune(text)) => ("Prune worktrees", text, Icon::Warning, "Prune", 1),
+            Some(Question::Prune(_, text)) => ("Prune worktrees", text, Icon::Warning, "Prune", 1),
             Some(Question::Switch(_, text)) => {
                 ("Switch worktree", text, Icon::Information, "Yes", 0)
             }
@@ -634,11 +809,21 @@ impl WorktreeOps {
             return;
         }
         match question {
-            Some(Question::Delete(path, _)) => self.delete(path, RemoveForce::No, out),
-            Some(Question::Force(path, force, _)) => self.delete(path, force, out),
-            Some(Question::Prune(_)) => self.start(
+            Some(Question::Remove(path, shown, _)) => self.start(
+                "Deleting the worktree…",
+                move |runner| {
+                    let result = remove(runner, &path, *shown);
+                    Event::Removed(path, result)
+                },
+                out,
+            ),
+            Some(Question::Prune(gone, _)) => self.start(
                 "Pruning…",
-                |runner| Event::Pruned(prune_worktrees(runner).map(drop).map_err(error_text)),
+                move |runner| match read_gone(runner) {
+                    Ok(now) if now != gone => Event::ToPrune(Ok(now), true),
+                    Ok(_) => Event::Pruned(prune_worktrees(runner).map(drop).map_err(error_text)),
+                    Err(e) => Event::Pruned(Err(e)),
+                },
                 out,
             ),
             Some(Question::Switch(path, _)) => {
@@ -648,16 +833,5 @@ impl WorktreeOps {
             }
             None => {}
         }
-    }
-
-    fn delete(&mut self, path: PathBuf, force: RemoveForce, out: &mut Outcome) {
-        self.start(
-            "Deleting the worktree…",
-            move |runner| {
-                let result = remove(runner, &path, force).map_err(error_text);
-                Event::Removed(path, result)
-            },
-            out,
-        );
     }
 }

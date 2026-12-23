@@ -53,6 +53,8 @@ pub(crate) enum RemoteCommand {
     PullDefault,
     /// "Push..."; `now` pushes with the dialog's defaults (GE's quick push).
     Push { now: bool },
+    /// The pull or push dialog as it was left for "Manage remotes".
+    Reopen { push: bool },
     /// "Delete remote branch..." with `name` (`origin/topic`) preselected.
     DeleteBranch { name: String },
     /// "Set default Pull button action".
@@ -62,7 +64,7 @@ pub(crate) enum RemoteCommand {
 impl RemoteCommand {
     fn title(&self) -> &'static str {
         match self {
-            Self::Push { .. } => "Push",
+            Self::Push { .. } | Self::Reopen { push: true } => "Push",
             Self::DeleteBranch { .. } => "Delete branch",
             _ => "Pull",
         }
@@ -786,6 +788,8 @@ pub(crate) struct Outcome {
 /// The state of the fetch, pull and push actions.
 pub(crate) struct RemoteOps {
     session: Option<Session>,
+    /// The pull or push dialog behind "Manage remotes", and its work tree.
+    parked: Option<(PathBuf, RemoteDialog)>,
     tx: Sender<(u64, Event)>,
     rx: Receiver<(u64, Event)>,
     opened: u64,
@@ -808,6 +812,7 @@ impl RemoteOps {
             .map_or_else(RemotePrefs::default, RemotePrefs::load);
         Self {
             session: None,
+            parked: None,
             tx,
             rx,
             opened: 0,
@@ -896,6 +901,9 @@ impl RemoteOps {
         }
         if self.session.is_some() {
             return out;
+        }
+        if !matches!(command, RemoteCommand::Reopen { .. }) {
+            self.parked = None;
         }
         self.opened += 1;
         let id = self.opened;
@@ -1028,6 +1036,19 @@ impl RemoteOps {
             RemoteCommand::DeleteBranch { name } => {
                 session.dialog = Some(RemoteDialog::delete(&data, name));
             }
+            RemoteCommand::Reopen { push } => {
+                let parked = self.parked.take().filter(|(work_tree, dialog)| {
+                    *work_tree == session.work_tree && dialog.is_kind(push)
+                });
+                match parked {
+                    Some((_, mut dialog)) => {
+                        dialog.reload(&data);
+                        session.dialog = Some(dialog);
+                    }
+                    None if push => self.open(RemoteCommand::Push { now: false }, out),
+                    None => self.open(RemoteCommand::PullDialog, out),
+                }
+            }
         }
     }
 
@@ -1063,13 +1084,14 @@ impl RemoteOps {
             }
             DialogOutcome::Refuse(title, text) => out.message = warning(title, text),
             DialogOutcome::ManageRemotes { remote, push } => {
-                // The dialog comes back, read anew, when the remotes are done with.
-                self.session = None;
-                let then = if push {
-                    RemoteCommand::Push { now: false }
-                } else {
-                    RemoteCommand::PullDialog
-                };
+                // The dialog is put aside until the remotes are done with.
+                if let Some(mut session) = self.session.take() {
+                    self.parked = session
+                        .dialog
+                        .take()
+                        .map(|dialog| (session.work_tree, dialog));
+                }
+                let then = RemoteCommand::Reopen { push };
                 out.manage = Some(RemotesCommand::Manage {
                     remote: Some(remote),
                     then: Some(then),

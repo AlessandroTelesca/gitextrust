@@ -167,8 +167,10 @@ pub(crate) fn node_menu(ui: &mut Ui, stash: &Stash, actions: &mut Vec<Action>) {
 
 impl GitExtApp {
     /// Whether a stash command is running.
+    /// Whether a stash command runs, in this window or in the Stash window, or that window is
+    /// still reading what one changed.
     pub fn is_stash_busy(&self) -> bool {
-        self.stash.is_busy()
+        self.stash.is_busy() || self.windows.is_stash_pending()
     }
 
     pub(crate) fn stash_command(&mut self, ctx: &Context, command: StashCommand) {
