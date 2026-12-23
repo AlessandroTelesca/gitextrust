@@ -91,6 +91,7 @@ icons! {
     Remotes => "remotes", "Manage remotes";
     FolderOpen => "folder_open", "Open folder";
     FolderClosed => "folder_closed", "Closed folder";
+    EyeClosed => "eye_closed", "A closed eye (the inactive remotes)";
     File => "file", "File";
     FileTree => "file_tree", "File tree tab";
     Diff => "diff", "Diff tab";

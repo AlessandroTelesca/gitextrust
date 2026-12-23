@@ -70,6 +70,10 @@ bundled files are modified versions.
 | `removed.png` | `Icon::Removed` | `minus.png` |
 | `star.png` | `Icon::Star` | `star.png` |
 
+One more Fugue icon, `eye_closed.png` (`Icon::EyeClosed`), is the port's `EyeClosed.png`, which its
+`NOTICE.md` records as replaced by Fugue's shadowless `eye-close.png`; it has not been compared with
+the download as the 28 above were.
+
 **Modified or composite icons.** These 39 files have no pixel-identical Fugue icon: they are
 recoloured, redrawn or combined versions made by the Avalonia/Git Extensions authors, and the original
 authors' `NOTICE.md` states that all shipped icons come from the sets in the table above (Fugue,

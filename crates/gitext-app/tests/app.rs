@@ -9895,3 +9895,32 @@ fn the_commit_dialog_reads_again_when_it_gets_the_focus_back() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn remotes_without_fetched_branches_are_in_the_side_panel() {
+    let (mut h, dir) = open_branch_fixture("rm-empty");
+    let url = config_of(&dir, "remote.origin.url");
+    for name in ["zz", "backup"] {
+        run(&dir, &["remote", "add", name, &url]);
+    }
+    h.key_press(Key::F5);
+    wait_for_label(&mut h, Role::TreeItem, "zz");
+    let top = |h: &Harness<'_, GitExtApp>, name: &str| {
+        h.get_by_role_and_label(Role::TreeItem, name).rect().top()
+    };
+    assert!(top(&h, "backup") < top(&h, "origin"));
+    assert!(top(&h, "origin") < top(&h, "zz"));
+
+    // With its menu: fetching brings its branches, under the one row.
+    pick_from_menu(&mut h, Role::TreeItem, "backup", "Fetch");
+    wait_for(&mut h, "the fetch", |_| {
+        run(&dir, &["for-each-ref", "refs/remotes"]).contains("backup/main")
+    });
+    manage_settle(&mut h);
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::TreeItem, "backup")
+            .count(),
+        1
+    );
+    clean_up("rm-empty", dir);
+}

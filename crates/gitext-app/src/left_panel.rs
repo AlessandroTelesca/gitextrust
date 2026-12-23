@@ -261,6 +261,10 @@ fn flatten<'a>(st: &TreeState, view: &'a RepoView) -> Vec<Row<'a>> {
             .iter()
             .map(|name| format!("{key}/{name}"))
             .collect();
+        let empty = match section {
+            Section::Remotes => empty_remotes(view),
+            _ => Vec::new(),
+        };
         out.push(Row {
             key: key.to_owned(),
             depth: 0,
@@ -268,12 +272,14 @@ fn flatten<'a>(st: &TreeState, view: &'a RepoView) -> Vec<Row<'a>> {
             name: section.title(),
             icon: section.icon(),
             expanded,
-            has_children: !node.children.is_empty() || !inactive.is_empty(),
+            has_children: !node.children.is_empty() || !inactive.is_empty() || !empty.is_empty(),
             leaf: None,
             stash: None,
         });
         if expanded {
+            let from = out.len();
             push_children(st, node, key, 1, section, &skip, &mut out);
+            push_empty_remotes(key, &empty, from, &mut out);
             push_inactive(st, node, &inactive, &mut out);
         }
     }
@@ -291,6 +297,54 @@ fn inactive_remotes(view: &RepoView) -> Vec<&str> {
         .filter(|r| r.disabled)
         .map(|r| r.name.as_str())
         .collect()
+}
+
+/// The active remotes of which no branch was fetched: there is no ref to make their folder from.
+fn empty_remotes(view: &RepoView) -> Vec<&str> {
+    let remotes = view.upstreams.as_ref().map(|u| &u.remote_nodes);
+    let remotes = remotes.map(Vec::as_slice).unwrap_or_default();
+    remotes
+        .iter()
+        .filter(|r| !r.disabled)
+        .map(|r| r.name.as_str())
+        // A remote's name may have slashes, which the tree shows as folders.
+        .filter(|name| {
+            let mut node = Some(&view.ref_tree.remotes);
+            for part in name.split('/') {
+                node = node.and_then(|n| {
+                    n.children
+                        .iter()
+                        .find(|c| c.leaf.is_none() && c.name == part)
+                });
+            }
+            node.is_none()
+        })
+        .collect()
+}
+
+/// Put the folders of the remotes without branches among those from `from` on, by name, as GE
+/// does.
+fn push_empty_remotes<'a>(section: &str, names: &[&'a str], from: usize, out: &mut Vec<Row<'a>>) {
+    for &name in names {
+        let at = out[from..]
+            .iter()
+            .position(|row| row.depth == 1 && (row.kind != Kind::Folder || row.name > name))
+            .map_or(out.len(), |i| from + i);
+        out.insert(
+            at,
+            Row {
+                key: format!("{section}/{name}"),
+                depth: 1,
+                kind: Kind::Folder,
+                name,
+                icon: Icon::Remote,
+                expanded: false,
+                has_children: false,
+                leaf: None,
+                stash: None,
+            },
+        );
+    }
 }
 
 /// GE's "Inactive" folder. Unlike GE, a disabled remote keeps its tracking branches, which stay
@@ -319,7 +373,7 @@ fn push_inactive<'a>(
         INACTIVE_KEY.to_owned(),
         1,
         "Inactive",
-        Icon::FolderClosed,
+        Icon::EyeClosed,
         true,
     );
     let expanded = row.expanded;
