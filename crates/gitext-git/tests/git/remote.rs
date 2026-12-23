@@ -1242,3 +1242,97 @@ fn the_heads_are_read_where_the_push_goes() {
     assert!(!error.contains("s3cret-word"), "{error}");
     assert!(error.contains("127.0.0.1"), "{error}");
 }
+
+#[test]
+fn chosen_branches_are_pushed_whatever_push_is_configured_to_do() {
+    for config in [
+        &[("push.default", "matching")][..],
+        &[("push.default", "nothing")],
+        &[("push.followTags", "true")],
+        &[("push.recurseSubmodules", "only")],
+        &[("push.recurseSubmodules", "check")],
+        &[("push.recurseSubmodules", "on-demand")],
+        &[("push.useForceIfIncludes", "true")],
+        &[("push.autoSetupRemote", "true"), ("push.atomic", "true")],
+        &[("remote.origin.mirror", "true")],
+        &[("remote.origin.push", "refs/heads/*:refs/heads/*")],
+    ] {
+        let mut s = Setup::new();
+        let base = rev(&s.local, "main");
+        let force = branch_with_commit(&mut s.local, "force", &base);
+        seed(&s, "force", &force);
+        let force_to = branch_with_commit(&mut s.local, "force", &base);
+        seed(&s, "gone", &base);
+        let new = branch_with_commit(&mut s.local, "new", &base);
+        branch_with_commit(&mut s.local, "idle", &base);
+        s.local.git(&["tag", "-a", "-m", "tag", "v1", &new]);
+        for (key, value) in config {
+            s.local.git(&["config", key, value]);
+        }
+
+        let result = do_push_branches(
+            &s,
+            &[
+                update("new", "new"),
+                overwrite("force", Some(&force)),
+                delete("gone", &base),
+            ],
+        );
+        assert!(result.success(), "{config:?}: {}", result.result.output_log);
+        assert_eq!(result.refs.len(), 3, "{config:?}");
+        assert_eq!(
+            refs(&origin_refs(&s)),
+            [
+                ("refs/heads/force", force_to.as_str()),
+                ("refs/heads/main", base.as_str()),
+                ("refs/heads/new", new.as_str()),
+            ],
+            "{config:?}"
+        );
+    }
+}
+
+#[test]
+fn a_push_of_one_branch_is_not_left_out_for_the_submodules() {
+    let mut s = Setup::new();
+    s.local.git(&["config", "push.recurseSubmodules", "only"]);
+    add_commit(&mut s.local, "one", "one\n");
+    let result = do_push(&s, &pushing(&[("main", "main")]));
+    assert!(result.success(), "{}", result.result.output_log);
+    assert_eq!(
+        statuses(&result),
+        [("refs/heads/main", PushStatus::FastForward)]
+    );
+    assert_eq!(s.origin_git(&["rev-parse", "main"]), rev(&s.local, "main"));
+
+    // A submodule commit that is on no remote: refused, not left out.
+    let sub = tempfile::tempdir().unwrap();
+    git_in(sub.path(), &["init", "-q", "--bare", "-b", "main"]);
+    let mut seed = clone(sub.path(), 1_600_300_000);
+    add_commit(&mut seed, "s", "s\n");
+    seed.git(&["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    s.local.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        &file_url(sub.path()),
+        "dep",
+    ]);
+    s.local.commit("add dep");
+    assert!(do_push(&s, &pushing(&[("main", "main")])).success());
+    let dep = s.local.path().join("dep");
+    git_in(&dep, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+    s.local.git(&["add", "dep"]);
+    s.local.commit("move dep");
+    let pushed = s.origin_git(&["rev-parse", "main"]);
+    let result = do_push(&s, &pushing(&[("main", "main")]));
+    assert!(!result.success(), "{}", result.result.output_log);
+    assert!(
+        result.result.output_log.contains("dep"),
+        "{}",
+        result.result.output_log
+    );
+    assert_eq!(s.origin_git(&["rev-parse", "main"]), pushed);
+}

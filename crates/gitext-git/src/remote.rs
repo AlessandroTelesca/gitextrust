@@ -601,8 +601,17 @@ fn run_push(
     context: &RemoteContext,
     on_event: impl FnMut(ProgressEvent),
 ) -> Result<PushResult> {
+    let mut args = args.to_vec();
+    // With `only` git pushes the submodules, leaves out every ref asked for and still exits 0.
+    // `check` pushes them, and refuses while a submodule commit they need is on no remote.
+    // (git cannot push those on demand here: it hands the refspecs to the submodule.)
+    let configured = runner.run(["config", "--get", "push.recurseSubmodules"])?;
+    if configured.stdout_lossy().trim() == "only" {
+        let at = args.iter().position(|a| a == "push").map_or(0, |at| at + 1);
+        args.insert(at, "--recurse-submodules=check".into());
+    }
     let secrets = Secrets::of_repository(runner, Some(destination));
-    let (result, stdout) = run(runner, args, context, &secrets, on_event)?;
+    let (result, stdout) = run(runner, &args, context, &secrets, on_event)?;
     let mut refs = parse_push_porcelain(&String::from_utf8_lossy(&stdout));
     for pushed in &mut refs {
         // What the server says.
