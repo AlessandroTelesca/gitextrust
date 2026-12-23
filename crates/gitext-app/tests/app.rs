@@ -7577,15 +7577,15 @@ fn a_rebase_stopped_to_edit_a_commit_is_amended_and_continued() {
     let dir = make_commit_repo("op-edit");
     commit_file(&dir, "one.txt", "1\n", "First");
     commit_file(&dir, "two.txt", "2\n", "Second");
-    let status = Command::new("git")
+    let rebase = Command::new("git")
         .args(["rebase", "-q", "-i", "HEAD~2"])
         .current_dir(&dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_SEQUENCE_EDITOR", "sed -i 1s/^pick/edit/")
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success());
+    assert!(rebase.status.success());
     let mut h = open_ops(&dir);
     label_with(&mut h, "Stopped to edit the commit.");
     open_commit_dialog_without_files(&mut h);
