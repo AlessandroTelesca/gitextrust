@@ -102,6 +102,7 @@ mod conflicts;
 mod diff;
 mod discover;
 mod error;
+mod git_config;
 mod head_log;
 mod history;
 mod interrupted;
@@ -160,6 +161,7 @@ pub use diff::{
 };
 pub use discover::{RepoInfo, discover};
 pub use error::{GitError, Result};
+pub use git_config::{ConfigLevel, GitConfig, read_git_config, set_git_config};
 pub use history::{FileHistory, FileRevision, HistoryOptions, file_history};
 pub use log::{
     LOG_FORMAT, LogEvent, LogOptions, LogReader, LogTask, Parser, Revision, SortOrder,
