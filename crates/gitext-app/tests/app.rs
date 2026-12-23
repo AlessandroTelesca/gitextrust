@@ -6590,3 +6590,33 @@ fn another_branch_is_only_moved_back_after_a_question() {
     assert_eq!(rev(&dir, "behind"), main);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_file_deleted_on_one_side_is_deleted_or_kept_without_a_needless_question() {
+    let dir = make_commit_repo("op-modify-delete");
+    run(&dir, &["checkout", "-q", "-b", "other"]);
+    commit_file(&dir, "gone.txt", "changed\n", "Theirs keeps");
+    commit_file(&dir, "a.txt", "theirs\ntwo\nthree\n", "Theirs edits");
+    run(&dir, &["checkout", "-q", "main"]);
+    run(&dir, &["rm", "-q", "gone.txt"]);
+    run(&dir, &["rm", "-q", "a.txt"]);
+    run(&dir, &["commit", "-q", "-m", "Ours deletes"]);
+    run_conflicting(&dir, &["merge", "other"]);
+    let mut h = open_ops(&dir);
+    click(&mut h, Role::Button, "Resolve...");
+    wait_for_label(&mut h, Role::ListItem, "a.txt");
+    h.run();
+    h.get_by_label("ours (main): deleted");
+    // The file is the one git left there: it is deleted, or kept, without a question.
+    click(&mut h, Role::Button, "Delete file");
+    wait_for(&mut h, "one file left", |h| {
+        !has(h, Role::ListItem, "a.txt")
+    });
+    h.run();
+    assert!(!dir.join("a.txt").exists());
+    click(&mut h, Role::Button, "Keep modified, theirs (other)");
+    label_with(&mut h, "All merge conflicts are resolved, you can commit.");
+    assert_eq!(read_file_of(&dir, "gone.txt"), "changed\n");
+    assert_eq!(run(&dir, &["ls-files", "-u"]), "");
+    let _ = std::fs::remove_dir_all(dir);
+}

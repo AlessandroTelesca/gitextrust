@@ -122,7 +122,7 @@ pub(crate) struct Snapshot {
 
 /// Read once, when the dialog opens.
 struct Opening {
-    /// What `MERGE_MSG` or else `COMMITMESSAGE` holds.
+    /// The message git prepared (merge, squash, `-n` pick), or else the draft.
     message: Option<String>,
     template: Result<Option<String>, String>,
     message_file: PathBuf,

@@ -199,27 +199,28 @@ pub(crate) fn is_untouched(runner: &GitRunner, file: &ConflictedFile) -> bool {
         return false;
     }
     let untouched = (|| {
-        let mut paths = Vec::new();
-        for (side, name) in [
+        let [ours, base, theirs] = [
             (Side::Ours, "ours"),
             (Side::Base, "base"),
             (Side::Theirs, "theirs"),
-        ] {
-            let path = dir.join(name);
+        ]
+        .map(|(side, name)| (side, dir.join(name)));
+        for (side, path) in [&ours, &base, &theirs] {
             if side.stage(file).id.is_some() {
-                write_conflict_stage(runner, &file.path, side, &path).ok()?;
-                if std::fs::read(&path).ok()? == work {
+                write_conflict_stage(runner, &file.path, *side, path).ok()?;
+                if std::fs::read(path).ok()? == work {
                     return Some(true);
                 }
-            } else if side == Side::Base {
-                std::fs::write(&path, []).ok()?;
-            } else {
-                return Some(false);
+            } else if *side == Side::Base {
+                std::fs::write(path, []).ok()?;
             }
-            paths.push(path.into_os_string());
+        }
+        // A merge with markers needs both sides.
+        if ours.0.stage(file).id.is_none() || theirs.0.stage(file).id.is_none() {
+            return Some(false);
         }
         let mut args: Vec<std::ffi::OsString> = vec!["merge-file".into(), "-p".into()];
-        args.extend(paths);
+        args.extend([ours.1, base.1, theirs.1].map(Into::into));
         let merged = runner.run(args).ok()?;
         Some(without_labels(&merged.stdout) == without_labels(&work))
     })();
@@ -401,26 +402,34 @@ impl ConflictsDialog {
             let next = at.unwrap_or(0).min(data.files.len().saturating_sub(1));
             data.files.get(next).map(|f| f.path.clone())
         });
-        if !data.files.is_empty() {
-            self.had_files = true;
-        } else if self.had_files {
-            self.had_files = false;
-            match data.operation {
-                // The commit dialog is what this one lies over.
-                _ if self.in_commit_window => self.close = true,
-                Some(Operation::Am) => {
-                    let text = "All merge conflicts are resolved. Go on with \"git am \
-                                --continue\" in a terminal.";
-                    self.prompt = Some(Prompt::Info(
-                        "Merge conflicts",
-                        text.to_owned(),
-                        Icon::Information,
-                    ));
-                }
-                operation => self.prompt = Some(Prompt::AllSolved(operation)),
-            }
-        }
+        self.had_files |= !data.files.is_empty();
         self.data = Some(data);
+        self.settle();
+    }
+
+    /// The last conflict was solved: say what comes next, once nothing else is being said.
+    fn settle(&mut self) {
+        let Some(data) = &self.data else {
+            return;
+        };
+        if !data.files.is_empty() || !self.had_files || self.prompt.is_some() {
+            return;
+        }
+        self.had_files = false;
+        match data.operation {
+            // The commit dialog is what this one lies over.
+            _ if self.in_commit_window => self.close = true,
+            Some(Operation::Am) => {
+                let text = "All merge conflicts are resolved. Go on with \"git am --continue\" \
+                            in a terminal.";
+                self.prompt = Some(Prompt::Info(
+                    "Merge conflicts",
+                    text.to_owned(),
+                    Icon::Information,
+                ));
+            }
+            operation => self.prompt = Some(Prompt::AllSolved(operation)),
+        }
     }
 
     fn selected_file(&self) -> Option<&ConflictedFile> {
@@ -816,6 +825,8 @@ impl ConflictsDialog {
                     }
                 }
             }
+            // What had to wait for the box.
+            Some(Prompt::Info(..)) => self.settle(),
             _ => {}
         }
     }
