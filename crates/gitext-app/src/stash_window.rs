@@ -335,7 +335,11 @@ impl StashWindow {
         let stashes: &[Stash] = data.stashes.as_deref().unwrap_or(&[]);
         let present = |id: ObjectId| stashes.iter().any(|s| s.id == id).then_some(id);
         let at = |i: usize| stashes.get(i).or(stashes.last()).map(|s| s.id);
+        // A message typed before the first read, or kept from an earlier window, stays in sight:
+        // the box would show a stash's own message instead.
+        let pending = self.data.is_none() && !self.message.is_empty();
         let shown = match want {
+            Want::Start(StashStart::Newest) if pending => None,
             Want::Start(StashStart::Newest) => at(0),
             Want::Start(StashStart::WorkTree) | Want::WorkTree => None,
             Want::Start(StashStart::Stash(id)) => present(id),

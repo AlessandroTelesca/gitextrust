@@ -6972,6 +6972,8 @@ fn the_typed_stash_message_is_there_again_after_closing_the_window() {
     click(&mut h, Role::Button, "Manage stashes");
     replace_text_in_window_message(&mut h, "half typed");
     close_stash_window(&mut h);
+    // With a stash the window would open on it, and show its message instead.
+    run(&dir, &["stash", "push", "-q"]);
     click(&mut h, Role::Button, "Manage stashes");
     wait_for(&mut h, "the message", |h| {
         h.query_by_role_and_label(Role::MultilineTextInput, "Message:")
