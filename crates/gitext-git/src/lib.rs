@@ -33,6 +33,7 @@
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
 //! | Stashes: list, save, apply, pop, drop, content | [`list_stashes`], [`save_stash`], [`apply_stash`], [`pop_stash`], [`drop_stash`], [`clear_stashes`], [`stash_files`] | `FormStash`, `Commands.StashSave` |
+//! | Tags: create, delete, push, read | [`create_tag`], [`delete_tags`], [`push_tag`], [`push_all_tags`], [`delete_remote_tag`], [`tag_details`] | `FormCreateTag`, `FormDeleteTag` |
 //!
 //! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
 //! history and tree functions block: call them off the UI thread. Their results are
@@ -99,6 +100,7 @@ mod runner;
 mod settled;
 mod stash;
 mod status;
+mod tag;
 mod tree;
 mod worktree;
 
@@ -154,6 +156,10 @@ pub use stash::{
 pub use status::{
     BranchStatus, Conflict, ConflictKind, Stage, StatusEntry, StatusOptions, SubmoduleState,
     WorkTreeStatus, parse_status, status,
+};
+pub use tag::{
+    CreateTag, TagAnnotation, TagDetails, TagKind, create_tag, delete_remote_tag, delete_tags,
+    push_all_tags, push_tag, tag_details, validate_tag_name,
 };
 pub use tree::{
     BINARY_PROBE_LEN, EntryKind, TreeEntry, is_binary, list_index, list_tree, parse_tree,
