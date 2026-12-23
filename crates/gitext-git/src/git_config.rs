@@ -81,8 +81,8 @@ pub fn read_git_config(runner: &GitRunner) -> Result<GitConfig> {
     Ok(GitConfig::parse(&out.stdout))
 }
 
-/// Set `key` at `level`, or unset it with `None`. A key that has several values is refused, and
-/// so is a change that does not take because another file sets the key too.
+/// Set `key` at `level`, or unset it with `None`. git refuses a key that has several values; one
+/// that an included file sets is refused too, before anything is written.
 pub fn set_git_config(
     runner: &GitRunner,
     level: ConfigLevel,
@@ -93,6 +93,19 @@ pub fn set_git_config(
         ConfigLevel::Local => "--local",
         ConfigLevel::Global => "--global",
     };
+    let what = format!("Cannot change {key} in the {} configuration", level.scope());
+    // Without its includes, to see what the file itself says: git would add a line to it, and
+    // the included one might still count.
+    let own = runner
+        .run(["config", file, "--no-includes", "-z", "--get-all", key])
+        .map_err(|e| format!("{what}:\n{e}"))?;
+    let own = own.stdout.iter().filter(|&&b| b == 0).count();
+    let before = read_git_config(runner).map_err(|e| format!("{what}:\n{e}"))?;
+    if before.values(level, key).len() > own {
+        return Err(format!(
+            "{what}: it is set in an included file. Change it there."
+        ));
+    }
     let mut args: Vec<&OsStr> = vec!["config".as_ref(), file.as_ref()];
     match value {
         Some(value) => args.extend([OsStr::new(key), OsStr::new(value)]),
@@ -103,25 +116,16 @@ pub fn set_git_config(
         .with_read_only(false)
         .run(&args)
         .map_err(|e| e.to_string())?;
-    // What counts is what git reads now: another program may have unset the key already, and
-    // a file that is included may go on setting it.
-    let now = read_git_config(runner).map(|config| {
-        let values = config.values(level, key);
-        values.iter().copied().eq(value)
-    });
-    if let Ok(true) = now {
+    if written.success() {
         return Ok(());
     }
-    let what = format!("Cannot change {key} in the {} configuration", level.scope());
-    // Unsetting a key that only an included file sets fails without a word.
-    let said = written.stderr_lossy();
-    if !written.success() && !said.is_empty() {
-        return Err(format!("{what}:\n{said}"));
+    // Another program may have unset the key already.
+    let gone = value.is_none()
+        && read_git_config(runner).is_ok_and(|config| config.values(level, key).is_empty());
+    if gone {
+        return Ok(());
     }
-    now.map_err(|e| format!("{what}:\n{e}"))?;
-    Err(format!(
-        "{what}: it is set in an included file as well. Change it there."
-    ))
+    Err(format!("{what}:\n{}", written.stderr_lossy()))
 }
 
 #[cfg(test)]
@@ -197,8 +201,11 @@ mod tests {
                 .values(global, "merge.tool"),
             ["a", "b"]
         );
-        let error = set_git_config(&runner, global, "user.email", None).unwrap_err();
-        assert!(error.contains("included file"), "{error}");
+        for value in [Some("new@example.com"), None] {
+            let error = set_git_config(&runner, global, "user.email", value).unwrap_err();
+            assert!(error.contains("included file"), "{error}");
+        }
+        assert_eq!(std::fs::read(dir.join("global")).unwrap(), before);
         let _ = std::fs::remove_dir_all(dir);
     }
 
