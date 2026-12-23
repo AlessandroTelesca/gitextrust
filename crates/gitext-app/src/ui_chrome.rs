@@ -330,6 +330,10 @@ fn menu_row(
     let response = ui.allocate_response(vec2(width.max(MENU_MIN_WIDTH), MENU_ROW_HEIGHT), sense);
     let rect = response.rect;
     response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, enabled, text));
+    // A menu higher than the window scrolls to what the arrow keys highlight.
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         if enabled && (hot || response.hovered() || response.has_focus()) {

@@ -7229,6 +7229,39 @@ fn a_menu_higher_than_the_window_leaves_the_menu_bar_free() {
     assert!(top >= bar.y1, "{top} {bar:?}");
 }
 
+#[test]
+fn a_menu_scrolls_to_the_entry_the_keys_highlight() {
+    let dir = make_commit_repo("menu-keys");
+    let mut h = open_ops(&dir);
+    h.set_size(Vec2::new(923.0, 420.0));
+    h.run();
+    click(&mut h, Role::Button, "Commands");
+    h.run();
+    let focused = |h: &Harness<'_, GitExtApp>| {
+        h.query_all_by_role(Role::MenuItem)
+            .map(|n| n.accesskit_node())
+            .find(|n| n.is_focused())
+            .map(|n| (n.label().unwrap_or_default(), n.bounding_box().unwrap()))
+    };
+    let mut seen = Vec::new();
+    for way in [Key::ArrowDown, Key::ArrowUp] {
+        for _ in 0..30 {
+            key(&mut h, way);
+            if let Some((label, rect)) = focused(&h) {
+                assert!(rect.y0 >= 23.0 && rect.y1 <= 420.0, "{label}: {rect:?}");
+                seen.push(label);
+            }
+        }
+    }
+    seen.sort();
+    seen.dedup();
+    let enabled = h
+        .query_all_by_role(Role::MenuItem)
+        .filter(|n| !n.accesskit_node().is_disabled())
+        .count();
+    assert_eq!(seen.len(), enabled, "{seen:?}");
+}
+
 /// The top edge of the dialog with the close button in its caption.
 fn caption_top(h: &Harness<'_, GitExtApp>) -> f64 {
     h.query_all_by_role_and_label(Role::Button, "Close")
