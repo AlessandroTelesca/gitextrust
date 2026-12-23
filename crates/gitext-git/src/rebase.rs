@@ -605,7 +605,9 @@ fn rebase_args(
     preview: bool,
 ) -> Result<Vec<String>> {
     commit_id(runner, &options.onto)?;
-    let mut args: Vec<String> = Vec::new();
+    // With `rebase.backend=apply` a rebase that is cancelled cannot be told from one that never
+    // started, and aborting it would leave HEAD detached halfway.
+    let mut args: Vec<String> = vec!["-c".into(), "rebase.backend=merge".into()];
     if interactive {
         args.extend(INTERACTIVE_CONFIG.map(str::to_owned));
     }

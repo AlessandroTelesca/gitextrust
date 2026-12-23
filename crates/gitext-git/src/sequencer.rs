@@ -70,6 +70,20 @@ pub struct RebaseProgress {
 }
 
 /// The operation in progress.
+///
+/// # What a UI offers
+///
+/// | State | Continue | Skip | Abort | Quit |
+/// | --- | --- | --- | --- | --- |
+/// | [`conflicts`](Self::conflicts) | after they are resolved | not for a merge | yes | not for a rebase |
+/// | [`empty`](Self::empty) | with [`ContinueOptions::allow_empty`], to record it | yes | yes | not for a rebase |
+/// | [`not_applied`](Self::not_applied) | runs the step, once the files are out of the way | gives the step up | yes | yes |
+/// | [`editing`](Self::editing), or stopped without any of these | yes | rebase, pick, revert | yes | not for a rebase |
+/// | [`unstarted`](Self::unstarted) | no | no | yes: only forgets it | no |
+///
+/// [`staged_before`](Self::staged_before): skip and abort ask first ([`StagedWork`]).
+/// [`partly_changed`](Self::partly_changed): warn that the work tree may hold half of a checkout.
+/// [`Operation::Am`] is only shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationState {
     /// Which one. A rebase wins over the merge or cherry-pick it may be in the middle of.
@@ -110,6 +124,11 @@ pub struct OperationState {
     /// reading a todo list left behind. Only [`abort_operation`] is of use: it ends it without
     /// touching index or work tree, an autostash goes into the stash list.
     pub unstarted: bool,
+    /// An [unstarted](Self::unstarted) rebase whose work tree differs from HEAD, and which is not
+    /// what reading a todo list left: git may have been stopped while it checked out the new
+    /// base. **The work tree may be partly changed.** Which files are git's and which are the
+    /// user's own edits cannot be told apart, so nothing is discarded.
+    pub partly_changed: bool,
 }
 
 /// What [`abort_operation`] and [`skip_operation`] may do with changes that were staged before
@@ -204,6 +223,9 @@ pub struct ContinueOptions {
 
 const NOTHING_TO_COMMIT: &str =
     "there is nothing to commit, the message would go to a later commit";
+
+const PARTLY_CHANGED: &str = "The work tree may be partly changed: git was stopped while it \
+    checked out the new base. Nothing was discarded, look at the changes before you go on.\n";
 
 /// How `git merge --squash` begins `SQUASH_MSG`; it is not translated. A rebase writes one too,
 /// which is only its own working file.
@@ -548,6 +570,12 @@ fn squashing(dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The work tree or the index differ from HEAD, untracked files included.
+fn work_tree_changed(runner: &GitRunner) -> Result<bool> {
+    let args = ["status", "--porcelain", "-z", "--untracked-files=normal"];
+    Ok(!runner.run_ok(args)?.stdout.is_empty())
+}
+
 fn remove_file(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
@@ -597,6 +625,7 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         staged_before: false,
         not_applied: false,
         unstarted: false,
+        partly_changed: false,
     };
     // Whether the current step commits something that could turn out to be empty.
     let mut applying = false;
@@ -621,6 +650,8 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         state.unstarted = never_started(runner, dir)?;
         if state.unstarted {
             state.current = None;
+            state.partly_changed =
+                !dir.join(rebase::PREVIEW_MARK).exists() && work_tree_changed(runner)?;
         }
     } else if files.rebase_apply.is_dir() {
         let dir = &files.rebase_apply;
@@ -639,6 +670,7 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         state.current = state_line(dir.join("original-commit")).and_then(|s| s.trim().parse().ok());
         state.autostash = dir.join("autostash").exists();
         state.unstarted = state.operation == Operation::Rebase && !dir.join("head-name").exists();
+        state.partly_changed = state.unstarted && work_tree_changed(runner)?;
     } else if files.merge_head.exists() {
         let text = std::fs::read_to_string(&files.merge_head)?;
         state.merge_heads = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
@@ -1378,6 +1410,9 @@ pub fn skip_operation(
 /// all tracked files). Changes [staged before](OperationState::staged_before) the operation need
 /// [`StagedWork::Discard`]. A rebase that [never started](OperationState::unstarted) is only
 /// forgotten (`rebase --quit`): index and work tree stay, an autostash goes into the stash list.
+/// The log says if the work tree [may be partly changed](OperationState::partly_changed). If
+/// HEAD is left detached at a partly rebased commit (git's `apply` backend, started elsewhere),
+/// the outcome is [`Outcome::Failed`] and the log says where the branch was.
 pub fn abort_operation(
     runner: &GitRunner,
     operation: Operation,
@@ -1390,8 +1425,10 @@ pub fn abort_operation(
         protect(&state, staged)?;
     }
     let before = Before::resume(runner)?;
+    let mut applied = false;
     if state.unstarted {
         let files = markers(runner)?;
+        applied = files.rebase_apply.is_dir();
         for dir in [&files.rebase_merge, &files.rebase_apply] {
             save_rebase_autostash(runner, dir)?;
         }
@@ -1399,7 +1436,30 @@ pub fn abort_operation(
     let how = if state.unstarted { "--quit" } else { "--abort" };
     let args = [operation.name(), how];
     let result = run_shown(&no_editor(runner), &args, context, &mut on_event);
-    before.finish(runner, result)
+    let mut done = before.finish(runner, result)?;
+    if state.partly_changed {
+        done.result.output_log.push_str(PARTLY_CHANGED);
+    }
+    if applied && let Some(note) = left_detached(runner)? {
+        done.result.output_log.push_str(&note);
+        done.outcome = Outcome::Failed;
+    }
+    Ok(done)
+}
+
+/// HEAD is detached somewhere else than where the rebase that is gone started (`ORIG_HEAD`).
+fn left_detached(runner: &GitRunner) -> Result<Option<String>> {
+    if runner.run(["symbolic-ref", "--quiet", "HEAD"])?.success() {
+        return Ok(None);
+    }
+    let (head, original) = (head_id(runner)?, rev_id(runner, "ORIG_HEAD")?);
+    Ok(match (head, original) {
+        (Some(head), Some(original)) if head != original => Some(format!(
+            "The rebase was forgotten, but HEAD is detached at {head}, a partly rebased commit. \
+             The branch was not moved: check it out again (HEAD was {original} before).\n"
+        )),
+        _ => None,
+    })
 }
 
 /// Ends a merge, cherry-pick or revert and leaves index, work tree and HEAD as they are

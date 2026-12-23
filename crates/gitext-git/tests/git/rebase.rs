@@ -1,7 +1,10 @@
 //! Rebasing: plain, onto, interactive; stops, continue, skip, abort.
 
+use std::os::unix::process::CommandExt;
+use std::time::{Duration, Instant};
+
 use gitext_git::{
-    ContinueOptions, GitRunner, MergeOptions, Operation, OperationResult, Outcome,
+    ContinueOptions, GitError, GitRunner, MergeOptions, Operation, OperationResult, Outcome,
     RebaseOptions, Side, StagedWork, TodoCommand, TodoItem, TodoList, abort_operation,
     continue_operation, edit_todo, merge, prepared_message, rebase, rebase_todo, remaining_todo,
     side_labels, skip_operation, supports_update_refs,
@@ -891,6 +894,8 @@ fn a_killed_todo_preview_costs_nothing() {
                 }
                 std::fs::remove_file(fx.path(".git/rebase-merge/gitextrust-preview")).unwrap();
             }
+            // Without the mark the user's edit looks like half of a checkout.
+            assert_eq!(fx.state().unwrap().partly_changed, !marked);
             forget_unstarted(&fx);
             assert_eq!(fx.read("f"), "not committed\n");
         }
@@ -1033,4 +1038,99 @@ fn editing_is_an_edit_stop_only() {
     let result = run(&fx, &interactive("main"), Some(&list));
     expect(&result, Outcome::Stopped);
     assert!(state_of(&result).editing);
+}
+
+/// Counts its runs in the git directory and kills git and all it started at the second.
+const KILL_AT_THE_SECOND: &str =
+    "n=.git/hook-runs; echo x >>$n; [ $(wc -l <$n) -lt 2 ] || kill -9 0";
+
+/// `main` with a new commit; `topic`, checked out, three commits on the old one.
+fn behind() -> Fx {
+    let mut fx = series();
+    fx.git(&["checkout", "-q", "main"]);
+    fx.change("m", "m\n", "main work");
+    fx.git(&["checkout", "-q", "topic"]);
+    fx
+}
+
+#[test]
+fn a_rebase_with_the_apply_backend_configured_can_be_aborted() {
+    let fx = behind();
+    let original = fx.head();
+    fx.git(&["config", "rebase.backend", "apply"]);
+    hook(&fx, "post-commit", KILL_AT_THE_SECOND);
+    hook(&fx, "post-applypatch", KILL_AT_THE_SECOND);
+    let result = run(&fx, &onto("main"), None);
+    expect(&result, Outcome::Failed);
+    assert!(!state_of(&result).unstarted);
+    let result = fx.abort(Operation::Rebase);
+    expect(&result, Outcome::Finished);
+    assert_eq!((fx.branch(), fx.head()), ("topic".into(), original));
+}
+
+#[test]
+fn forgetting_a_partly_applied_rebase_says_where_head_is() {
+    let fx = behind();
+    let original = fx.head();
+    hook(&fx, "post-applypatch", KILL_AT_THE_SECOND);
+    // As from a terminal: in a process group of its own, which the hook kills.
+    let status = super::git_cmd(&fx.root)
+        .args(["-c", "rebase.backend=apply", "rebase", "-q", "main"])
+        .process_group(0)
+        .output()
+        .unwrap()
+        .status;
+    assert!(!status.success());
+    assert!(fx.state().unwrap().unstarted);
+    let result = fx.abort(Operation::Rebase);
+    expect(&result, Outcome::Failed);
+    let log = &result.result.output_log;
+    assert!(log.contains("detached") && log.contains(&original), "{log}");
+    assert_eq!(fx.branch(), "HEAD");
+    assert_eq!(fx.rev("topic"), original);
+}
+
+#[test]
+fn a_rebase_cancelled_during_the_checkout_says_the_tree_may_be_partly_changed() {
+    let mut fx = Fx::new();
+    fx.change("f", "base\n", "base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.change("t", "t\n", "topic work");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write(".gitattributes", "slow filter=slow\n");
+    fx.write("a", "a\n");
+    fx.write("f", "main\n");
+    fx.write("slow", "slow\n");
+    fx.git(&["add", "."]);
+    fx.commit("main work");
+    fx.git(&["checkout", "-q", "topic"]);
+    let flag = fx.path(".git/smudging");
+    fx.git(&["config", "filter.slow.clean", "cat"]);
+    fx.git(&[
+        "config",
+        "filter.slow.smudge",
+        &format!(": >'{}'; sleep 20; cat", flag.display()),
+    ]);
+    let context = context();
+    let cancel = context.cancel.clone();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| rebase(&fx.runner, &onto("main"), None, &context, |_| {}));
+        let start = Instant::now();
+        while !flag.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no smudge");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cancel.cancel();
+        assert!(matches!(running.join().unwrap(), Err(GitError::Cancelled)));
+    });
+    let state = fx.state().expect("a rebase-merge directory");
+    assert!(state.unstarted && state.partly_changed, "{state:?}");
+    let changes = fx.git(&["status", "--porcelain"]);
+    assert!(!changes.is_empty());
+    let result = fx.abort(Operation::Rebase);
+    expect(&result, Outcome::Finished);
+    let log = &result.result.output_log;
+    assert!(log.contains("partly changed"), "{log}");
+    // Nothing is thrown away.
+    assert_eq!(fx.git(&["status", "--porcelain"]), changes);
 }

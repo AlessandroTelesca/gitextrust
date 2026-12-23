@@ -559,6 +559,10 @@ pub fn pull(
         return fetch(runner, &fetch_options, context, on_event);
     }
     let mut args = parallel_args(runner)?;
+    if options.mode == PullMode::Rebase {
+        // As for `rebase`: the `apply` backend cannot be aborted after a cancel.
+        args.extend(["-c".to_owned(), "rebase.backend=merge".to_owned()]);
+    }
     args.extend(pull_args(options, remote, branch.as_deref()));
     let secrets = Secrets::of_repository(runner, Some(remote));
     Ok(run(runner, &args, context, &secrets, on_event)?.0)

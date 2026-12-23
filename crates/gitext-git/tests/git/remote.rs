@@ -898,3 +898,17 @@ fn a_lingering_child_does_not_hang_the_operation() {
             .success()
     );
 }
+
+#[test]
+fn a_rebasing_pull_does_not_use_the_apply_backend() {
+    let mut s = Setup::new();
+    s.local.git(&["config", "rebase.backend", "apply"]);
+    s.other_pushes("theirs");
+    add_commit(&mut s.local, "theirs", "mine\n");
+    let result = do_pull(&s, &pulling(PullMode::Rebase));
+    assert!(!result.success(), "{}", result.output_log);
+    // Stopped at the conflict, in the state that can be aborted after a cancel too.
+    let there = |dir: &str| s.local.path().join(".git").join(dir).is_dir();
+    assert!(there("rebase-merge"), "{}", result.output_log);
+    assert!(!there("rebase-apply"));
+}
