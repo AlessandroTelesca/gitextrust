@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 
 use egui::{
     Align, Align2, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Modal, Modifiers,
-    Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, Ui, UiBuilder,
-    pos2, vec2,
+    Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, StrokeKind, Ui,
+    UiBuilder, pos2, vec2,
 };
 use gitext_git::{RepoInfo, discover};
 use gitext_ui::theme::{metrics, palette};
@@ -184,6 +184,93 @@ fn show_dialog<T>(
     let close = close_button || escape || modal.response.should_close();
     let height = modal.response.rect.height();
     (modal.inner, close, height)
+}
+
+/// The headers of the tab pages of a dialog, each with its value (`None`: not implemented), text
+/// and tooltip. The one shown is joined to what is below: `line` draws the edge of the page beside
+/// it, which a framed page has itself. `spinning`: something is being read or written. Returns
+/// where the header of the shown page is.
+pub(crate) fn tab_bar<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    tabs: &[(Option<T>, &str, &str)],
+    current: &mut T,
+    spinning: bool,
+    line: bool,
+) -> Rect {
+    let p = palette();
+    let stroke = Stroke::new(1.0, p.tab_border);
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let mut selected_slot = Rect::NOTHING;
+        for &(tab, text, tooltip) in tabs {
+            let font = FontId::proportional(metrics::UI_FONT_SIZE);
+            let color = if tab.is_some() && ui.is_enabled() {
+                p.text
+            } else {
+                p.button_disabled_text
+            };
+            let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+            let size = vec2(galley.size().x + 16.0, metrics::DIALOG_BUTTON_HEIGHT);
+            let sense = if tab.is_some() {
+                Sense::click()
+            } else {
+                Sense::hover()
+            };
+            let (rect, response) = ui.allocate_exact_size(size, sense);
+            if response.clicked()
+                && let Some(tab) = tab
+            {
+                *current = tab;
+            }
+            let selected = tab == Some(*current);
+            let enabled = tab.is_some() && ui.is_enabled();
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, text)
+            });
+            // The other tabs sit a little lower.
+            let body = if selected {
+                selected_slot = rect;
+                rect
+            } else {
+                Rect::from_min_max(rect.min + vec2(0.0, 2.0), rect.max)
+            };
+            let fill = if selected {
+                p.tab_selected_bg
+            } else if enabled && response.hovered() {
+                p.button_hover_bg
+            } else {
+                p.tab_unselected_bg
+            };
+            let painter = ui.painter();
+            painter.rect_filled(body, 0.0, fill);
+            painter.vline(body.left() + 0.5, body.y_range(), stroke);
+            painter.vline(body.right() - 0.5, body.y_range(), stroke);
+            painter.hline(body.x_range(), body.top() + 0.5, stroke);
+            if response.has_focus() {
+                let inner = body.shrink(2.0);
+                let stroke = Stroke::new(1.0, p.focus_border);
+                painter.rect_stroke(inner, 0.0, stroke, StrokeKind::Inside);
+            }
+            let pos = pos2(rect.left() + 8.0, body.center().y - galley.size().y / 2.0);
+            painter.galley(pos, galley, color);
+            if !tooltip.is_empty() {
+                response.on_hover_text(tooltip);
+            }
+        }
+        if spinning {
+            ui.add_space(6.0);
+            ui.spinner();
+        }
+        selected_slot
+    });
+    let (slot, rect) = (row.inner, row.response.rect);
+    if line {
+        let y = rect.bottom() - 0.5;
+        ui.painter().hline(rect.left()..=slot.left(), y, stroke);
+        ui.painter()
+            .hline(slot.right()..=ui.max_rect().right(), y, stroke);
+    }
+    slot
 }
 
 /// The caption strip. Returns `true` when the close button was clicked.

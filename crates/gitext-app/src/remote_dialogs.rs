@@ -16,6 +16,7 @@ use crate::branch_dialogs::{
     COMBO_ARROW_WIDTH, combo_arrow, combo_box, default_button, error_line, group, labeled,
 };
 use crate::config::{PullAction, RemotePrefs};
+use crate::dialogs;
 use crate::remote_ops::{
     ALL_REFS, ALL_REMOTES, DeletePlan, HEAD, PullPlan, PushPlan, PushWhat, RemoteData,
 };
@@ -621,21 +622,27 @@ impl PushDialog {
             return DialogOutcome::ManageRemotes { remote, push: true };
         }
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.tab, PushTab::Branch, "Push branches")
-                .on_hover_text("Push branches and commits to remote repository.");
-            ui.selectable_value(&mut self.tab, PushTab::Tag, "Push tags")
-                .on_hover_text("Push tags to remote repository");
-            ui.add_enabled(
-                false,
-                egui::Button::selectable(false, "Push multiple branches"),
-            )
-            .on_disabled_hover_text("Not implemented yet");
-        });
-        Frame::NONE
+        let tabs = [
+            (
+                Some(PushTab::Branch),
+                "Push branches",
+                "Push branches and commits to remote repository.",
+            ),
+            (
+                Some(PushTab::Tag),
+                "Push tags",
+                "Push tags to remote repository",
+            ),
+            (None, "Push multiple branches", "Not implemented yet"),
+        ];
+        // The page starts where the headers end.
+        let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+        let slot = dialogs::tab_bar(ui, &tabs, &mut self.tab, false, false);
+        let page = Frame::NONE
             .stroke(Stroke::new(1.0, palette().control_border))
             .inner_margin(Margin::same(8))
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = spacing;
                 ui.set_width(ui.available_width());
                 ui.set_min_height(120.0);
                 match self.tab {
@@ -643,6 +650,13 @@ impl PushDialog {
                     PushTab::Tag => submit |= self.tag_tab(ui),
                 }
             });
+        ui.spacing_mut().item_spacing.y = spacing;
+        // The shown header is joined to its page.
+        ui.painter().hline(
+            slot.shrink2(vec2(1.0, 0.0)).x_range(),
+            page.response.rect.top() + 0.5,
+            Stroke::new(1.0, palette().tab_selected_bg),
+        );
         self.propose();
         ui.add_space(8.0);
         let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
