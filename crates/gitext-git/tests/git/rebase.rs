@@ -1,9 +1,10 @@
 //! Rebasing: plain, onto, interactive; stops, continue, skip, abort.
 
 use gitext_git::{
-    ContinueOptions, GitRunner, Operation, OperationResult, Outcome, RebaseOptions, Side,
-    StagedWork, TodoCommand, TodoItem, TodoList, abort_operation, continue_operation, edit_todo,
-    rebase, rebase_todo, remaining_todo, side_labels, skip_operation, supports_update_refs,
+    ContinueOptions, GitRunner, MergeOptions, Operation, OperationResult, Outcome,
+    RebaseOptions, Side, StagedWork, TodoCommand, TodoItem, TodoList, abort_operation,
+    continue_operation, edit_todo, merge, prepared_message, rebase, rebase_todo, remaining_todo,
+    side_labels, skip_operation, supports_update_refs,
 };
 
 use super::ops::{Fx, context, diverged, expect, refused, runner, state_of};
@@ -944,4 +945,92 @@ fn a_rebase_conflict_rerere_solves_stops_ready_to_continue() {
     let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
     expect(&result, Outcome::Finished);
     assert_eq!(fx.read("f"), "solved\n");
+}
+
+/// `main` changes `f`; `topic`, checked out, adds `a`, then changes `f` and says so.
+fn melding() -> Fx {
+    let mut fx = Fx::new();
+    fx.change("f", "base\n", "base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.change("a", "a\n", "add a");
+    fx.change("f", "topic\n", "#123 is fixed here\n\n#124 too\n\nbody");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.change("f", "main\n", "main f");
+    fx.git(&["checkout", "-q", "topic"]);
+    fx
+}
+
+/// Stops in the conflict of the second commit, which is `command` of the first.
+fn meld(fx: &Fx, command: TodoCommand, message: Option<&str>) -> OperationResult {
+    let mut list = todo(fx, &interactive("main"));
+    list.items[1].command = command;
+    list.items[1].message = message.map(str::to_owned);
+    let result = run(fx, &interactive("main"), Some(&list));
+    expect(&result, Outcome::Conflicts);
+    result
+}
+
+#[test]
+fn a_squash_conflict_prepares_the_message_without_gits_comments() {
+    for comment in [None, Some("//"), Some("auto")] {
+        for (command, expected) in [
+            (
+                TodoCommand::Squash,
+                "add a\n\n#123 is fixed here\n\n#124 too\n\nbody",
+            ),
+            (TodoCommand::Fixup, "add a"),
+        ] {
+            let fx = melding();
+            if let Some(comment) = comment {
+                fx.git(&["config", "core.commentChar", comment]);
+            }
+            let result = meld(&fx, command, None);
+            let message = prepared_message(&fx.runner).unwrap().unwrap();
+            // Blank lines are what is left of git's headings.
+            let lines: Vec<&str> = message.lines().filter(|l| !l.is_empty()).collect();
+            let expected: Vec<&str> = expected.lines().filter(|l| !l.is_empty()).collect();
+            assert_eq!(lines, expected, "{comment:?} {command:?}");
+            assert!(
+                !message.starts_with('\n') && !message.contains("\n\n\n"),
+                "{message:?}"
+            );
+            assert!(!result.squash, "{command:?}");
+            assert!(!state_of(&result).editing, "{command:?}");
+        }
+    }
+}
+
+#[test]
+fn a_rebase_leaves_no_squash_message() {
+    // Resolved to nothing: no commit takes `SQUASH_MSG` away.
+    let fx = melding();
+    meld(&fx, TodoCommand::Squash, None);
+    fx.git(&["checkout", "-q", "HEAD", "--", "f"]);
+    let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    assert!(!result.squash);
+    assert!(!fx.exists(".git/SQUASH_MSG"));
+    assert_eq!(prepared_message(&fx.runner).unwrap(), None);
+    // What a rebase in a terminal left behind is not the next commit's message.
+    fx.write(
+        ".git/SQUASH_MSG",
+        "# This is a combination of 2 commits.\n# This is the 1st commit message:\n\nadd a\n",
+    );
+    assert_eq!(prepared_message(&fx.runner).unwrap(), None);
+    let options = MergeOptions {
+        branch: "HEAD".into(),
+        ..MergeOptions::default()
+    };
+    let result = merge(&fx.runner, &options, &context(), |_| {}).unwrap();
+    assert!(!result.squash);
+}
+
+#[test]
+fn editing_is_an_edit_stop_only() {
+    let fx = melding();
+    let mut list = todo(&fx, &interactive("main"));
+    list.items[0].command = TodoCommand::Edit;
+    let result = run(&fx, &interactive("main"), Some(&list));
+    expect(&result, Outcome::Stopped);
+    assert!(state_of(&result).editing);
 }

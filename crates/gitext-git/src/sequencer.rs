@@ -92,7 +92,8 @@ pub struct OperationState {
     /// The current commit would be empty: nothing is staged against HEAD and nothing is in
     /// conflict. Skip it, or continue with [`ContinueOptions::allow_empty`] to record it.
     pub empty: bool,
-    /// A rebase stopped at an `edit` step: the commit is made and may be amended.
+    /// A rebase stopped at an `edit` step: the commit is made and may be amended. Not at a
+    /// conflict of a `squash` or `fixup`, where git writes the same file.
     pub editing: bool,
     /// Uncommitted changes are set aside; finishing or aborting brings them back.
     pub autostash: bool,
@@ -174,8 +175,8 @@ pub struct OperationResult {
     pub state: Option<OperationState>,
     /// HEAD is at another commit than before (`false` for "Already up to date").
     pub head_changed: bool,
-    /// A `merge --squash` waits to be committed (`SQUASH_MSG` exists). git keeps no operation
-    /// for it: [`state`](Self::state) is `None`, even with conflicts.
+    /// A `merge --squash` waits to be committed (`SQUASH_MSG` of a merge exists). git keeps no
+    /// operation for it: [`state`](Self::state) is `None`, even with conflicts.
     pub squash: bool,
     /// As [`pending_autostash`]: uncommitted changes that are neither in the work tree nor in
     /// the stash list.
@@ -203,6 +204,10 @@ pub struct ContinueOptions {
 
 const NOTHING_TO_COMMIT: &str =
     "there is nothing to commit, the message would go to a later commit";
+
+/// How `git merge --squash` begins `SQUASH_MSG`; it is not translated. A rebase writes one too,
+/// which is only its own working file.
+const MERGE_SQUASH: &[u8] = b"Squashed commit of the following:\n";
 
 pub(crate) fn invalid(message: impl Into<String>) -> GitError {
     GitError::Io(io::Error::new(io::ErrorKind::InvalidInput, message.into()))
@@ -526,6 +531,23 @@ fn forget_committed_pick(runner: &GitRunner, files: &Markers) -> Result<bool> {
     Ok(committed)
 }
 
+/// `SQUASH_MSG` of a `merge --squash` that waits to be committed.
+fn merge_squash(files: &Markers) -> bool {
+    std::fs::read(&files.squash_msg).is_ok_and(|text| text.starts_with(MERGE_SQUASH))
+}
+
+/// A rebase is in the middle of a `squash` or `fixup`.
+fn squashing(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("done"))
+        .ok()
+        .and_then(|done| {
+            let last = done.lines().rfind(|l| !l.trim().is_empty())?;
+            let command = last.split_ascii_whitespace().next()?;
+            Some(matches!(command, "squash" | "s" | "fixup" | "f"))
+        })
+        .unwrap_or(false)
+}
+
 fn remove_file(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
@@ -588,14 +610,9 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
                 None => None,
             },
         };
-        state.editing = dir.join("amend").exists();
-        let squashing = std::fs::read_to_string(dir.join("done"))
-            .ok()
-            .and_then(|done| {
-                let last = done.lines().rfind(|l| !l.trim().is_empty())?;
-                Some(last.starts_with("squash ") || last.starts_with("fixup "))
-            })
-            .unwrap_or(false);
+        let squashing = squashing(dir);
+        // git writes `amend` at a conflict of a `squash` or `fixup` too.
+        state.editing = dir.join("amend").exists() && !squashing;
         // The prepared message goes with the commit: once the user made it, nothing is applied.
         let waiting = files.merge_msg.exists() || files.cherry_pick_head.exists();
         applying = waiting && dir.join("stopped-sha").exists() && !state.editing && !squashing;
@@ -715,20 +732,89 @@ fn without_notes(message: &str, comment: &str) -> String {
     lines.join("\n").trim_end().to_owned()
 }
 
-/// The message git prepared for the next commit (`MERGE_MSG`, or `SQUASH_MSG` after a squash
-/// merge) without git's notes: what the commit dialog starts with. `None` if there is none.
-pub fn prepared_message(runner: &GitRunner) -> Result<Option<String>> {
-    for path in git_paths(runner, &["MERGE_MSG", "SQUASH_MSG"])? {
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                return Ok(Some(without_notes(&text, &comment_string(runner)?)));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+/// A line git added as a comment: the comment string, alone or before a blank.
+fn is_note(line: &str, comment: &str) -> bool {
+    line.strip_prefix(comment)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// `lines` without the blank lines git's notes leave behind.
+fn join_tidy<'a>(lines: impl Iterator<Item = &'a str>) -> String {
+    let mut text = String::new();
+    let mut blank = false;
+    for line in lines {
+        if line.is_empty() {
+            blank = true;
+            continue;
         }
+        if !text.is_empty() {
+            text.push_str(if blank { "\n\n" } else { "\n" });
+        }
+        blank = false;
+        text.push_str(line);
     }
-    Ok(None)
+    text
+}
+
+/// git's combination of the messages at a stop of a `squash` or `fixup`: it begins with a
+/// heading, and the headings and the messages that are left out are comments. Lines like
+/// `#123` stay.
+fn without_combination(message: String, comment: &str) -> String {
+    if !message.lines().next().is_some_and(|l| is_note(l, comment)) {
+        return message;
+    }
+    join_tidy(message.lines().filter(|line| !is_note(line, comment)))
+}
+
+/// A merge of a signed tag has the signature, and what checking it said, as comments.
+fn without_signature(message: String, comment: &str) -> String {
+    let first = message.lines().next().unwrap_or_default();
+    if !(first.starts_with("Merge ") && first.contains("tag")) {
+        return message;
+    }
+    let lines: Vec<&str> = message.lines().collect();
+    let kept = lines
+        .chunk_by(|a, b| is_note(a, comment) == is_note(b, comment))
+        .filter(|block| {
+            !block.iter().any(|line| {
+                is_note(line, comment) && {
+                    let note = line[comment.len()..].trim_start();
+                    note.starts_with("-----BEGIN ") || note == "gpg verification failed."
+                }
+            })
+        })
+        .flatten()
+        .copied();
+    join_tidy(kept)
+}
+
+/// The message git prepared for the next commit (`MERGE_MSG`; after a squash merge `SQUASH_MSG`
+/// where that says nothing) without git's notes: what the commit dialog starts with. `None` if
+/// there is none.
+pub fn prepared_message(runner: &GitRunner) -> Result<Option<String>> {
+    let files = markers(runner)?;
+    let read = |path: &Path| match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(GitError::from(e)),
+    };
+    let rebasing = files.rebase_merge.is_dir() || files.rebase_apply.is_dir();
+    let mut message = None;
+    if let Some(text) = read(&files.merge_msg)? {
+        let comment = comment_string(runner)?;
+        let mut text = without_notes(&text, &comment);
+        if squashing(&files.rebase_merge) {
+            text = without_combination(text, &comment);
+        } else if files.merge_head.exists() {
+            text = without_signature(text, &comment);
+        }
+        message = Some(text);
+    }
+    if message.as_ref().is_none_or(String::is_empty) && !rebasing && merge_squash(&files) {
+        let text = read(&files.squash_msg)?.unwrap_or_default();
+        message = Some(without_notes(&text, &comment_string(runner)?));
+    }
+    Ok(message)
 }
 
 /// The changes stashed by `merge --autostash` (or `pull`) that are still waiting although no
@@ -970,12 +1056,18 @@ impl Before {
         {
             rebase::remove_messages(runner)?;
         }
+        let files = markers(runner)?;
+        // What a finished rebase left would be taken for the message of the next commit.
+        if state.is_none() && !merge_squash(&files) {
+            remove_file(&files.squash_msg)?;
+        }
+        let rebasing = files.rebase_merge.is_dir() || files.rebase_apply.is_dir();
         Ok(OperationResult {
             result,
             outcome,
             state,
             head_changed: head_id(runner)? != self.head,
-            squash: markers(runner)?.squash_msg.exists(),
+            squash: !rebasing && merge_squash(&files),
             pending_autostash: pending_autostash(runner)?,
         })
     }

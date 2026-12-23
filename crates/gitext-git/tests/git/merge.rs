@@ -372,3 +372,65 @@ fn quitting_a_merge_keeps_what_it_staged_and_its_autostash() {
     assert_eq!(prepared_message(&fx.runner).unwrap(), message);
     assert_eq!(fx.git(&["stash", "list", "--format=%gs"]), "autostash");
 }
+
+#[test]
+fn a_squash_conflict_prepares_the_squash_message() {
+    let fx = diverged();
+    let options = MergeOptions {
+        squash: true,
+        ..options("topic")
+    };
+    let result = run(&fx, &options);
+    expect(&result, Outcome::Conflicts);
+    assert!(result.squash);
+    let message = prepared_message(&fx.runner).unwrap().unwrap();
+    assert!(
+        message.starts_with("Squashed commit of the following:"),
+        "{message:?}"
+    );
+    assert!(message.contains("topic f") && !message.contains("# Conflicts"));
+}
+
+#[test]
+fn a_signed_tag_is_merged_without_its_signature_in_the_message() {
+    let fx = ahead();
+    let gpg = fx.path(".git/fake-gpg");
+    // Signs with a block, verifies with two lines about it.
+    std::fs::write(
+        &gpg,
+        "#!/bin/sh\ncase \"$*\" in\n\
+         *--verify*) echo 'gpg: Signature made today' >&2; echo 'gpg: Good signature' >&2;\n\
+         echo '[GNUPG:] GOODSIG 1234 me';;\n\
+         *) cat >/dev/null; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nabc\\n=xy\\n\
+         -----END PGP SIGNATURE-----\\n'; echo '[GNUPG:] SIG_CREATED ' >&2;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&gpg, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fx.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+    let text = "first tag\n\n#5 is in it";
+    fx.git(&[
+        "tag",
+        "-s",
+        "--cleanup=whitespace",
+        "-m",
+        text,
+        "v1",
+        "topic",
+    ]);
+    let options = MergeOptions {
+        fast_forward: false,
+        no_commit: true,
+        log: Some(5),
+        ..options("v1")
+    };
+    expect(&run(&fx, &options), Outcome::Stopped);
+    assert!(fx.read(".git/MERGE_MSG").contains("BEGIN PGP SIGNATURE"));
+    let message = prepared_message(&fx.runner).unwrap().unwrap();
+    assert!(message.starts_with("Merge tag 'v1'"), "{message:?}");
+    assert!(message.contains("first tag\n\n#5 is in it"), "{message:?}");
+    assert!(message.contains("* tag 'v1':"), "{message:?}");
+    assert!(
+        !message.contains("SIGNATURE") && !message.contains("gpg:"),
+        "{message:?}"
+    );
+}
