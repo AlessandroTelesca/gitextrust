@@ -7,6 +7,7 @@ use gitext_ui::Icon;
 
 use crate::artificial::is_artificial;
 use crate::branch_ops::BranchCommand;
+use crate::ops::{self, OpCommand};
 use crate::tag_ops::{Outcome, TagCommand};
 use crate::ui_chrome::{menu_item, menu_separator, submenu};
 use crate::{Action, Dialog, GitExtApp};
@@ -104,13 +105,11 @@ pub(crate) fn node_menu(ui: &mut Ui, tag: &GitRef, actions: &mut Vec<Action>) {
         checkout,
         actions,
     );
-    menu_item(
-        ui,
-        Some(Icon::Merge),
-        "Merge into current branch...",
-        None,
-        false,
-    );
+    let merge = OpCommand::Merge {
+        branch: Some(name.clone()),
+    };
+    let text = "Merge into current branch...";
+    ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, Some(merge));
     let rebase = "Rebase current branch on this tag revision...";
     menu_item(ui, Some(Icon::Rebase), rebase, None, false);
     let branch = Action::Branch(BranchCommand::Create {
@@ -118,7 +117,9 @@ pub(crate) fn node_menu(ui: &mut Ui, tag: &GitRef, actions: &mut Vec<Action>) {
     });
     let text = "Create branch...";
     entry(ui, Some(Icon::BranchCreate), text, None, branch, actions);
-    menu_item(ui, None, "Reset current branch to here...", None, false);
+    let reset = OpCommand::ResetCurrent { commit: tag.target };
+    let text = "Reset current branch to here...";
+    ops::menu_entry(ui, None, text, None, actions, Some(reset));
     menu_separator(ui);
     let push = Action::Tag(TagCommand::Push { name: name.clone() });
     entry(ui, Some(Icon::Push), "Push tag...", None, push, actions);

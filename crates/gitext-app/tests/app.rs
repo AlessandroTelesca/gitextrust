@@ -7190,6 +7190,17 @@ fn tags_are_shown_pushed_and_deleted_from_the_side_panel_and_menus() {
     h.key_press(Key::Escape);
     settle(&mut h);
 
+    for (item, button) in [
+        ("Merge into current branch...", "Merge"),
+        ("Reset current branch to here...", "OK"),
+    ] {
+        pick_from_menu(&mut h, Role::TreeItem, tag, item);
+        wait_for_label(&mut h, Role::Button, button);
+        h.key_press(Key::Escape);
+        settle(&mut h);
+        assert!(!has(&h, Role::Button, button), "{item}");
+    }
+
     pick_from_menu(&mut h, Role::TreeItem, tag, "Push tag...");
     click(&mut h, Role::Button, "Push");
     wait_for(&mut h, "the pushed tag", |h| {
