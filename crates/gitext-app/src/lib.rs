@@ -19,6 +19,7 @@
 //! | `remote_ops` | fetch, pull and push: their git commands and questions |
 //! | `process_dialog` | the window of a running fetch, pull, push or clone, and the password prompt |
 //! | `process_runner` | one git command on a thread with that window, its questions and Abort |
+//! | `quit` | the question before closing while git writes |
 //! | [`graph_paint`] | stroking `gitext-graph` rows with egui, graph column width |
 //! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
 //! | [`left_panel`] | branches / remotes / tags tree |
@@ -84,6 +85,7 @@ mod operation_notice;
 mod ops;
 mod process_dialog;
 mod process_runner;
+mod quit;
 mod rebase_dialog;
 mod remote_dialogs;
 mod remote_ops;
@@ -234,6 +236,7 @@ pub struct GitExtApp {
     manage: manage::Manage,
     /// Whether the main window had the input focus at the last frame.
     was_focused: bool,
+    quit: quit::Quit,
 }
 
 impl Default for GitExtApp {
@@ -312,6 +315,7 @@ impl GitExtApp {
             ops,
             manage: manage::Manage::default(),
             was_focused: true,
+            quit: quit::Quit::default(),
         }
     }
 
@@ -380,6 +384,13 @@ impl GitExtApp {
     /// running.
     pub fn is_clone_busy(&self) -> bool {
         self.clone.is_busy()
+    }
+
+    /// Ask before quitting only for git commands below `dir`: the headless tests run several
+    /// applications in one process.
+    #[doc(hidden)]
+    pub fn set_quit_scope(&mut self, dir: PathBuf) {
+        self.quit.below = Some(dir);
     }
 
     /// The program git and ssh ask for passwords, instead of this one. For the headless tests,
@@ -703,6 +714,7 @@ impl GitExtApp {
 
     fn shortcuts(&self, ctx: &Context, actions: &mut Vec<Action>) {
         if self.dialog.is_some()
+            || self.quit.is_asking()
             || self.clone.is_active()
             || self.branches.is_active()
             || self.remotes.is_active()
@@ -800,6 +812,8 @@ impl GitExtApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.install_style(&ctx);
+        // First: its question takes the keys before anything else looks at them.
+        self.quit.show(&ctx);
         self.appearance.update(&ctx);
         if let Some((path, report)) = self.pending_open.take() {
             self.open_repo(&ctx, &path, report);
@@ -923,7 +937,7 @@ impl GitExtApp {
             }
         }
         self.apply(&ctx, actions);
-        let blocked = self.ops.is_active() || self.manage.is_active();
+        let blocked = self.quit.is_asking() || self.ops.is_active() || self.manage.is_active();
         self.windows.set_blocked(&ctx, blocked);
 
         if let Some(r) = &mut self.repo

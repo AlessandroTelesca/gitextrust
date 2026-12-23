@@ -120,6 +120,7 @@ mod remote_config;
 mod reset;
 mod revert;
 mod runner;
+mod running;
 mod sequencer;
 mod settled;
 mod stash;
@@ -201,6 +202,7 @@ pub use reset::{
 };
 pub use revert::{RevertOptions, revert};
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
+pub use running::{RunningGit, running_writes};
 pub use sequencer::{
     ContinueOptions, Operation, OperationResult, OperationState, Outcome, RebaseProgress,
     StagedWork, abort_operation, continue_operation, operation_state, pending_autostash,

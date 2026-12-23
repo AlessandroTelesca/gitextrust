@@ -1036,6 +1036,8 @@ pub(crate) fn run(
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     detach(&mut command);
+    // Until git is gone, which `group` sees to.
+    let _listed = runner.listed(&command);
     let child = command.spawn().map_err(|e| runner.spawn_error(e))?;
     let mut group = Group {
         child,

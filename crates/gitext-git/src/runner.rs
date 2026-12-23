@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 
 use crate::cache::{CachedOutput, CommandCache};
 use crate::error::{GitError, Result};
+use crate::running::{self, Listed};
 
 /// Stderr kept from a streaming process; the rest is drained and dropped so git never blocks.
 const MAX_STDERR: usize = 1 << 20;
@@ -173,6 +174,15 @@ impl GitRunner {
         (cmd, shown)
     }
 
+    /// Lists `command` among the [running writes](crate::running_writes) while the result
+    /// lives, unless this runner only reads.
+    pub(crate) fn listed(&self, command: &Command) -> Option<Listed> {
+        if self.read_only {
+            return None;
+        }
+        running::list(command, self.cwd.clone())
+    }
+
     pub(crate) fn spawn_error(&self, source: io::Error) -> GitError {
         GitError::Spawn {
             program: self.program.to_string_lossy().into_owned(),
@@ -188,6 +198,7 @@ impl GitRunner {
         S: AsRef<OsStr>,
     {
         let (mut cmd, _) = self.command(args);
+        let _listed = self.listed(&cmd);
         let out = cmd.output().map_err(|e| self.spawn_error(e))?;
         Ok(Output {
             code: out.status.code(),
@@ -203,6 +214,7 @@ impl GitRunner {
         S: AsRef<OsStr>,
     {
         let (mut cmd, shown) = self.command(args);
+        let _listed = self.listed(&cmd);
         let out = cmd.output().map_err(|e| self.spawn_error(e))?;
         let output = Output {
             code: out.status.code(),
@@ -260,6 +272,7 @@ impl GitRunner {
     {
         let (mut cmd, _) = self.command(args);
         crate::remote::detach(&mut cmd);
+        let _listed = self.listed(&cmd);
         let out = cmd.output().map_err(|e| self.spawn_error(e))?;
         Ok(Output {
             code: out.status.code(),
@@ -293,6 +306,7 @@ impl GitRunner {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let _listed = self.listed(cmd);
         let mut child = cmd.spawn().map_err(|e| self.spawn_error(e))?;
         let stdin = child.stdin.take();
         // Written from a second thread: git may fill its output pipes before it read everything.
@@ -393,6 +407,7 @@ impl GitRunner {
         if token.is_cancelled() {
             return Err(GitError::Cancelled);
         }
+        let listed = self.listed(&cmd);
         let mut child = cmd.spawn().map_err(|e| self.spawn_error(e))?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -417,6 +432,7 @@ impl GitRunner {
         let child = Arc::new(Mutex::new(child));
         token.register(&child);
         Ok(GitStream {
+            _listed: listed,
             child,
             stdout,
             stderr_thread: Some(stderr_thread),
@@ -483,6 +499,7 @@ impl CancelToken {
 /// [`finish`](Self::finish) to reap the process and learn whether it succeeded. Dropping the
 /// stream kills and reaps the process, so abandoning a reader never leaks a git process.
 pub struct GitStream {
+    _listed: Option<Listed>,
     child: Arc<Mutex<Child>>,
     stdout: Option<ChildStdout>,
     stderr_thread: Option<JoinHandle<Vec<u8>>>,
