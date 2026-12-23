@@ -882,8 +882,8 @@ impl PushDialog {
         if !self.to_url && self.data.remotes.is_empty() {
             return DialogOutcome::Refuse(
                 "Push to remote",
-                "Please configure a remote repository first.\n\nAdd one with \"git remote add\"; \
-                 managing remotes is not implemented yet."
+                "Please configure a remote repository first.\n\nAdd one with the \"Manage remotes\" \
+                 button of this dialog."
                     .to_owned(),
             );
         }
@@ -912,6 +912,11 @@ impl PushDialog {
                 } else {
                     ForceMode::None
                 };
+                if local != ALL_REFS
+                    && let Some(why) = remote_branch_refusal(remote_branch)
+                {
+                    return DialogOutcome::Refuse("Push", why);
+                }
                 let what = PushWhat::Branch {
                     local: local.to_owned(),
                     remote_branch: remote_branch.to_owned(),
@@ -953,6 +958,21 @@ impl PushDialog {
             delete_answered: false,
             retried: false,
         })
+    }
+}
+
+/// Why `name` cannot be typed as the branch to push to: git would create a branch called
+/// `HEAD`, and takes a full ref for what it says, a tag too.
+pub(crate) fn remote_branch_refusal(name: &str) -> Option<String> {
+    if name == "HEAD" {
+        Some("\"HEAD\" cannot be the name of the remote branch. Enter a branch name.".to_owned())
+    } else if name.starts_with("refs/") {
+        Some(format!(
+            "\"{name}\" is a full ref name. Enter the name of the remote branch alone, \"main\" \
+             rather than \"refs/heads/main\"."
+        ))
+    } else {
+        None
     }
 }
 

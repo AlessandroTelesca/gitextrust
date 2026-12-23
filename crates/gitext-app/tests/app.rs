@@ -11833,3 +11833,50 @@ fn an_older_instance_saves_only_what_was_chosen_in_it() {
     assert!(stash.contains("keep_index=yes"), "{stash}");
     let _ = std::fs::remove_dir_all(fx.repo);
 }
+
+#[test]
+fn head_and_full_refs_are_refused_as_the_remote_branch() {
+    let (mut h, dir, origin) = open_multiple_fixture("remote-branch-names");
+    let before = heads_of(&origin);
+    press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+    wait_for_label(&mut h, Role::Button, "Push multiple branches");
+    for (typed, why) in [
+        ("HEAD", "cannot be the name of the remote branch"),
+        ("refs/heads/x", "is a full ref name"),
+        ("refs/tags/x", "is a full ref name"),
+    ] {
+        replace_text(&mut h, "to", typed);
+        click(&mut h, Role::Button, "Push");
+        let text = close_message(&mut h);
+        assert!(text.contains(why), "{typed}: {text}");
+    }
+    click(&mut h, Role::Button, "Push multiple branches");
+    wait_for_label(&mut h, Role::CheckBox, "Push one");
+    h.run();
+    for typed in ["HEAD", "refs/heads/x"] {
+        replace_text(&mut h, "Remote branch of one", typed);
+        check(&mut h, "Push one");
+        click(&mut h, Role::Button, "Push");
+        let text = close_message(&mut h);
+        assert!(text.contains(typed), "{typed}: {text}");
+        check(&mut h, "Push one");
+    }
+    assert!(h.state().process_log().is_none());
+    assert_eq!(heads_of(&origin), before);
+    let _ = std::fs::remove_dir_all(origin);
+    clean_up("remote-branch-names", dir);
+}
+
+#[test]
+fn a_push_without_a_remote_says_where_to_add_one() {
+    let dir = make_commit_repo("push-no-remote");
+    let mut h = open_app(&dir);
+    wait_until(&mut h, "the history", loaded);
+    press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+    wait_for_label(&mut h, Role::Button, "Manage remotes");
+    click(&mut h, Role::Button, "Push");
+    let text = close_message(&mut h);
+    assert!(text.contains("\"Manage remotes\""), "{text}");
+    assert!(!text.contains("not implemented"), "{text}");
+    let _ = std::fs::remove_dir_all(dir);
+}

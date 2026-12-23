@@ -16,6 +16,7 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
 use crate::branch_dialogs::error_line;
+use crate::remote_dialogs::remote_branch_refusal;
 use crate::remote_ops::RemoteData;
 use crate::repo::Tracking;
 use crate::ui_chrome::{menu_item, popup_style};
@@ -174,6 +175,11 @@ impl Listing {
             let to = row.destination();
             if !seen.insert(to) {
                 return Err(format!("Two rows push to the remote branch \"{to}\"."));
+            }
+            if !row.delete
+                && let Some(why) = remote_branch_refusal(to)
+            {
+                return Err(why);
             }
             let to = to.to_owned();
             let expected = self.heads.get(&to).copied();
