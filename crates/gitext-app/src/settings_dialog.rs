@@ -115,6 +115,15 @@ impl SettingsDialog {
         let height = (screen.height() - 150.0).clamp(200.0, 500.0);
         let title = format!("Settings - {}", Page::ALL[self.page.at()].2);
         let mut answer = Answer::Open;
+        // Escape takes what lies on top first: an open drop-down, then the folder list.
+        if self.browsing
+            && self.error.is_none()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.browsing = false;
+            ctx.request_repaint();
+        }
         let ((), close) = dialogs::dialog(ctx, "settings_dialog", &title, width, |ui| {
             let mut submit = false;
             ui.horizontal_top(|ui| {

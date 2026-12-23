@@ -11880,3 +11880,21 @@ fn a_push_without_a_remote_says_where_to_add_one() {
     assert!(!text.contains("not implemented"), "{text}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn escape_closes_the_folder_list_of_the_settings_before_the_dialog() {
+    let fx = settings_fixture("settings-browse-escape");
+    let mut h = fx.app();
+    open_settings(&mut h);
+    replace_text(&mut h, "Default clone destination", "/nowhere/typed");
+    click(&mut h, Role::Button, "Browse...");
+    h.run();
+    assert!(has(&h, Role::Button, "folder .."));
+    key(&mut h, Key::Escape);
+    assert!(settings_open(&h));
+    assert!(!has(&h, Role::Button, "folder .."));
+    assert_eq!(value_of(&h, "Default clone destination"), "/nowhere/typed");
+    key(&mut h, Key::Escape);
+    assert!(!settings_open(&h));
+    let _ = std::fs::remove_dir_all(fx.repo);
+}
