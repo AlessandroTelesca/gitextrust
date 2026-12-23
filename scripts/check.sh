@@ -3,6 +3,9 @@
 set -eu
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cargo=$here/cargo.sh
+# Hold the build lock from the first stage to the last: another tree building in between would
+# make the later stages recompile.
+[ -n "${GITEXTRUST_BUILD_LOCK:-}" ] || exec "$cargo" locked "$here/check.sh" "$@"
 
 echo "== colours =="
 # Colours live in theme.rs only, so that everything follows the light and the dark theme. A line

@@ -55,6 +55,9 @@ if [ -z "$binary" ]; then
     target_dir=$("$here/cargo.sh" target-dir) && [ -n "$target_dir" ] ||
         { echo "$0: cannot find the cargo target directory: pass BINARY" >&2; exit 1; }
     binary=$target_dir/x86_64-unknown-linux-gnu/release/gitextrust
+    # In a shared target directory that file may be another tree's; release.sh leaves ours here.
+    root=$(dirname -- "$here")
+    [ "$target_dir" = "$root/target" ] || binary=$root/target/dist/gitextrust
 fi
 [ -f "$binary" ] || { echo "$0: no such binary: $binary (run scripts/release.sh or pass BINARY)" >&2; exit 1; }
 [ -f "$assets/$id.desktop" ] || { echo "$0: missing $assets/$id.desktop" >&2; exit 1; }

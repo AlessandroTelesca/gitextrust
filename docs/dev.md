@@ -24,9 +24,10 @@ Always use these, never call `cargo` directly.
 
 | Script | What it does |
 | --- | --- |
-| `scripts/cargo.sh <args>` | Sets up the zig environment and runs cargo in a memory-capped scope. |
+| `scripts/cargo.sh <args>` | Sets up the zig environment and runs cargo in a memory-capped scope; keeps worktrees that share a target directory apart (see below). `locked CMD...` runs a command holding the build lock. |
 | `scripts/check.sh` | A check for colours outside `theme.rs` (see Colours below), `fmt --check`, `clippy -D warnings`, a check that the clipboard backends are linked, `test`, for the whole workspace. Run before every commit. |
-| `scripts/release.sh` | Portable release build (`cargo zigbuild`, glibc 2.28), then checks the binary with `elf_needed.py`. |
+| `scripts/release.sh` | Portable release build (`cargo zigbuild`, glibc 2.28), then checks the binary with `elf_needed.py`. It prints the binary's path: with a shared target directory that is a copy in this tree, `target/dist/gitextrust`. |
+| `scripts/test-shared-target.sh` | Regression test for `cargo.sh` with a shared target directory, on a tiny scratch workspace. Run it after changing `cargo.sh`. |
 | `scripts/elf_needed.py BIN` | Lists `DT_NEEDED` and the highest `GLIBC_` version; fails if a non-glibc library is needed or the version exceeds 2.28. Run with `python3 -I`. |
 | `scripts/third-party-licenses.py` | Regenerates `THIRD-PARTY-LICENSES.md` and the crate list in `NOTICE.md`. Run with `python3 -I` after every dependency change (`Cargo.toml` or `Cargo.lock`) and commit the result. |
 | `scripts/new-worktree.sh <name>` | New worktree and branch (see below). |
@@ -36,7 +37,7 @@ Always use these, never call `cargo` directly.
 ## Install on a desktop
 
 `scripts/install-user.sh [BINARY]` needs no root and can be run again to update. `BINARY` defaults
-to the output of `scripts/release.sh`. It writes:
+to the output of this tree's last `scripts/release.sh`. It writes:
 
 - `~/.local/bin/gitextrust`
 - `~/.local/share/applications/io.github.alessandrotelesca.gitextrust.desktop`, with `Exec`
@@ -66,10 +67,26 @@ exists next to the main checkout, `scripts/cargo.sh` uses that; otherwise cargo'
 applies (normally `target/` in the repository). `scripts/cargo.sh target-dir` prints the result.
 
 In the development container `/home/claude/work/gitextrust-target` exists, so all worktrees share
-it. Cargo's build lock serialises concurrent builds from parallel workers, which is intended: run
-only one heavy build at a time. Disk is tight, so do not create extra target directories. If that
-directory is ever removed (`cargo clean` does this), create it again with `mkdir`, or every worktree
-starts its own `target/`.
+it and dependencies are compiled once. Disk is tight, so do not create extra target directories. If
+that directory is ever removed (`cargo clean` does this), create it again with `mkdir`, or every
+worktree starts its own `target/`.
+
+Sharing needs care. Cargo names the artifacts of the workspace crates the same in every worktree (the
+hash covers the package's path relative to the workspace root only) and calls them fresh when no
+source is newer than them. A check could so pass or fail on another tree's code, and a `cargo test`
+could run a test binary that another tree wrote meanwhile. `scripts/cargo.sh` prevents both:
+
+- It holds `.cargo-sh.lock` in the target directory while cargo runs, tests and `run` included, so
+  builds from parallel workers take turns. `fmt`, `tree`, `metadata` and `target-dir` do not wait.
+  `check.sh` and `release.sh` hold it from start to end. Holding an outer `flock` on another file
+  (`.heavy.lock`) around these scripts is fine; do not take such a lock inside `cargo.sh locked`.
+- `.cargo-sh.owner` in the target directory names the tree that built last. When that was another
+  one, or something built without recording itself, it touches `crates/` first, and the workspace
+  crates (not the dependencies) are compiled again. Nothing has to be touched by hand.
+
+This holds for builds made through `cargo.sh`. What lies in the shared directory after a script has
+returned can be another tree's: run programs with `cargo.sh run`, and take the release binary from
+the path `release.sh` prints.
 
 ## Worktree flow
 
