@@ -22,6 +22,8 @@ mod commit;
 mod remote;
 #[path = "git/staging.rs"]
 mod staging;
+#[path = "git/stash.rs"]
+mod stash;
 
 /// A temporary repository. Commits get strictly increasing, fixed dates.
 struct Repo {

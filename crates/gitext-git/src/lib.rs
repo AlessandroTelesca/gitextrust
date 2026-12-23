@@ -32,6 +32,7 @@
 //! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
+//! | Stashes: list, save, apply, pop, drop, content | [`list_stashes`], [`save_stash`], [`apply_stash`], [`pop_stash`], [`drop_stash`], [`clear_stashes`], [`stash_files`] | `FormStash`, `Commands.StashSave` |
 //!
 //! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
 //! history and tree functions block: call them off the UI thread. Their results are
@@ -96,6 +97,7 @@ mod refs;
 mod remote;
 mod runner;
 mod settled;
+mod stash;
 mod status;
 mod tree;
 mod worktree;
@@ -145,6 +147,10 @@ pub use remote::{
 };
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
+pub use stash::{
+    AppliedStash, SaveStash, SavedStash, Stash, StashFile, apply_stash, clear_stashes, drop_stash,
+    list_stashes, pop_stash, save_stash, stash_files,
+};
 pub use status::{
     BranchStatus, Conflict, ConflictKind, Stage, StatusEntry, StatusOptions, SubmoduleState,
     WorkTreeStatus, parse_status, status,
