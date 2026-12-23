@@ -15,7 +15,7 @@ use crate::error::{GitError, Result};
 use crate::object_id::ObjectId;
 use crate::progress::ProgressEvent;
 use crate::rebase::{self, MESSAGE_DIR};
-use crate::remote::{self, RemoteContext, RemoteResult, git_paths};
+use crate::remote::{self, RemoteContext, RemoteResult, Secrets, git_paths};
 use crate::runner::GitRunner;
 
 /// An operation git can be in the middle of.
@@ -541,7 +541,8 @@ pub(crate) fn run_shown<S: AsRef<OsStr>>(
     context: &RemoteContext,
     on_event: &mut dyn FnMut(ProgressEvent),
 ) -> Result<RemoteResult> {
-    Ok(remote::run(runner, args, context, on_event)?.0)
+    // None of these contacts a remote: there are no passwords to hide.
+    Ok(remote::run(runner, args, context, &Secrets::default(), on_event)?.0)
 }
 
 /// The state, which must be of `operation`.

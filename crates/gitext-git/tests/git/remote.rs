@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use gitext_git::{
     CancelToken, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner, ProgressEvent,
     PullMode, PullOptions, PushOptions, PushResult, PushStatus, RejectReason, RemoteContext,
-    RemoteResult, TagMode, ahead_behind, delete_remote_branch, fetch, list_branches, list_remotes,
-    pull, push,
+    RemoteResult, TagMode, ahead_behind, delete_remote_branch, delete_remote_tag, fetch,
+    list_branches, list_remotes, prune_remote, pull, push, push_tag,
 };
 
 use super::{Repo, git_in};
@@ -594,6 +594,198 @@ fn delete_of_a_remote_branch() {
         "{}",
         result.result.output_log
     );
+}
+
+/// A repository whose remotes go over an ssh that fails, after it has repeated on stderr what
+/// git gave it, as ssh does: `user:password@host`, without the scheme.
+struct SshRemotes {
+    s: Setup,
+    runner: GitRunner,
+    askpass: PathBuf,
+}
+
+/// The passwords of [`SshRemotes`], as written and as ssh gets them.
+const PASSWORDS: [&str; 7] = [
+    "p%40ss%21word",
+    "p@ss!word",
+    "push%2Bsecret",
+    "push+secret",
+    "alias-secret",
+    "instead-secret",
+    "direct-secret",
+];
+
+impl SshRemotes {
+    fn new() -> SshRemotes {
+        let s = Setup::new();
+        let git = |args: &[&str]| {
+            s.local.git(args);
+        };
+        git(&["tag", "v1"]);
+        git(&[
+            "config",
+            "remote.origin.url",
+            "ssh://me:p%40ss%21word@host/r",
+        ]);
+        git(&[
+            "config",
+            "remote.origin.pushurl",
+            "ssh://me:push%2Bsecret@host/w",
+        ]);
+        // Passwords that only `insteadOf` and `pushInsteadOf` bring in.
+        git(&[
+            "config",
+            "url.ssh://ci:alias-secret@host/.insteadOf",
+            "work:",
+        ]);
+        git(&["remote", "add", "aliased", "work:repo"]);
+        git(&["config", "url.ssh://anon@host/.insteadOf", "pub:"]);
+        git(&[
+            "config",
+            "url.ssh://ci:instead-secret@host/.pushInsteadOf",
+            "pub:",
+        ]);
+        git(&["remote", "add", "published", "pub:repo"]);
+
+        let dir = s.local.path().join(".git");
+        // The message arrives in two pieces, after a transient line.
+        let ssh = script(
+            &dir,
+            "fake-ssh",
+            r#"for host; do case $host in *@host) break;; esac; done
+printf 'connecting %s\r' "$host" >&2
+printf '%s' "${host%??????}" >&2
+sleep 0.05
+printf '%s: Permission denied.\n' "${host#"${host%??????}"}" >&2
+[ -z "$SSH_ASKPASS" ] || "$SSH_ASKPASS" "$host's password: " >/dev/null
+echo "args: $*" >&2
+exit 1"#,
+        );
+        // Asks over the socket, as `askpass::run_helper` does.
+        let askpass = dir.join("askpass");
+        std::fs::write(
+            &askpass,
+            "#!/usr/bin/env python3\n\
+             import os, socket, sys\n\
+             s = socket.socket(socket.AF_UNIX)\n\
+             s.connect(os.environ['GITEXTRUST_ASKPASS_SOCKET'])\n\
+             s.sendall(sys.argv[1].encode())\n\
+             s.shutdown(socket.SHUT_WR)\n\
+             s.recv(100)\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runner = s
+            .runner()
+            .with_env("GIT_SSH_COMMAND", ssh.as_os_str())
+            .with_env("GIT_ASKPASS", "")
+            .with_env("SSH_ASKPASS", "");
+        SshRemotes { s, runner, askpass }
+    }
+
+    /// Runs `operation` and checks everything it reports.
+    fn check(
+        &self,
+        what: &str,
+        operation: impl FnOnce(&GitRunner, &RemoteContext, &mut dyn FnMut(ProgressEvent)) -> String,
+    ) {
+        let context = RemoteContext {
+            askpass: Some(self.askpass.clone()),
+            ..RemoteContext::default()
+        };
+        let (mut lines, mut phases, mut prompts) = (String::new(), String::new(), String::new());
+        let log = operation(&self.runner, &context, &mut |event| {
+            let (to, text) = match &event {
+                ProgressEvent::Line(line) => (&mut lines, line),
+                ProgressEvent::Phase { name, .. } => (&mut phases, name),
+                ProgressEvent::Prompt(prompt) => (&mut prompts, &prompt.text),
+            };
+            to.push_str(text);
+            to.push('\n');
+        });
+        for (kind, text) in [
+            ("log", &log),
+            ("lines", &lines),
+            ("phases", &phases),
+            ("prompts", &prompts),
+        ] {
+            assert!(text.contains(":***@host"), "{what}, {kind}: {text}");
+            for password in PASSWORDS {
+                assert!(!text.contains(password), "{what}, {kind}: {text}");
+            }
+        }
+    }
+}
+
+fn failed(result: gitext_git::Result<RemoteResult>) -> String {
+    let result = result.unwrap();
+    assert!(!result.success(), "{}", result.output_log);
+    result.output_log
+}
+
+fn failed_push(result: gitext_git::Result<PushResult>) -> String {
+    failed(result.map(|push| push.result))
+}
+
+#[test]
+fn passwords_of_ssh_remotes_are_not_shown() {
+    let remotes = SshRemotes::new();
+    let named = |name: &str| FetchOptions {
+        remote: FetchRemote::Named(name.into()),
+        ..FetchOptions::default()
+    };
+    for source in [
+        "origin",
+        "aliased",
+        "work:direct",
+        "ssh://me:direct-secret@host/r",
+    ] {
+        remotes.check(&format!("fetch {source}"), |runner, context, on_event| {
+            failed(fetch(runner, &named(source), context, on_event))
+        });
+    }
+    remotes.check("fetch all", |runner, context, on_event| {
+        failed(fetch(runner, &FetchOptions::default(), context, on_event))
+    });
+    for mode in [PullMode::Merge, PullMode::FetchOnly] {
+        remotes.check("pull", |runner, context, on_event| {
+            failed(pull(runner, &pulling(mode), context, on_event))
+        });
+    }
+    for destination in [
+        "origin",
+        "aliased",
+        "published",
+        "pub:direct",
+        "ssh://me:direct-secret@host/r",
+    ] {
+        remotes.check(
+            &format!("push {destination}"),
+            |runner, context, on_event| {
+                let options = PushOptions {
+                    remote: destination.into(),
+                    ..pushing(&[("main", "main")])
+                };
+                failed_push(push(runner, &options, context, on_event))
+            },
+        );
+    }
+    remotes.check("tag push", |runner, context, on_event| {
+        let force = ForceMode::None;
+        failed_push(push_tag(runner, "origin", "v1", force, context, on_event))
+    });
+    remotes.check("tag deletion", |runner, context, on_event| {
+        failed_push(delete_remote_tag(runner, "origin", "v1", context, on_event))
+    });
+    remotes.check("branch deletion", |runner, context, on_event| {
+        failed_push(delete_remote_branch(
+            runner, "origin", "x", context, on_event,
+        ))
+    });
+    remotes.check("prune", |runner, context, on_event| {
+        failed(prune_remote(runner, "origin", context, on_event))
+    });
+    drop(remotes.s);
 }
 
 #[test]

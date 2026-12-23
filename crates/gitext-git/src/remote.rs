@@ -11,6 +11,10 @@
 //! git runs in a session of its own, so that cancelling also ends the ssh and helper processes
 //! it started, and so that nothing can prompt on a terminal behind the application's back.
 //!
+//! Passwords in URLs are replaced by `***` in everything that is reported: events, questions,
+//! the log and the pushed refs. That also goes for the form ssh shows, `user:password@host`,
+//! which is why the URLs of the remotes are read before git runs.
+//!
 //! What differs from GE:
 //!
 //! * A merging pull passes `--no-rebase --ff`, and a fast-forward-only pull `--ff-only
@@ -30,6 +34,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::askpass::{Listener, Prompt, UserAskpass};
+use crate::clone::url_decode;
 use crate::error::{GitError, Result};
 use crate::progress::{ProgressEvent, ProgressParser};
 use crate::runner::{CancelToken, GitRunner};
@@ -44,6 +49,13 @@ const LINGER_QUIET: Duration = Duration::from_millis(500);
 const LINGER_MAX: Duration = Duration::from_secs(2);
 /// Output kept in [`RemoteResult::output_log`].
 const MAX_LOG: usize = 4 << 20;
+/// The name under which [`Secrets`] lets git rewrite a URL that is not a remote's.
+const PROBE_REMOTE: &str = "gitextrust-url";
+/// The bytes of a user name that OpenSSH shows in some of its password prompts (`%.30s`).
+const SSH_PROMPT_USER: usize = 30;
+/// A shorter password is only hidden where an `@` follows it: `user:pw` alone may well be
+/// ordinary text.
+const MIN_BARE_PASSWORD: usize = 3;
 
 const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
@@ -514,7 +526,9 @@ pub fn fetch(
     };
     let mut args = parallel_args(runner)?;
     args.extend(fetch_args(source, refspec, options.tags, options.prune));
-    Ok(run(runner, &args, context, on_event)?.0)
+    let target = (options.remote != FetchRemote::All).then_some(source);
+    let secrets = Secrets::of_repository(runner, target);
+    Ok(run(runner, &args, context, &secrets, on_event)?.0)
 }
 
 /// Fetches and then merges, rebases or fast-forwards the current branch. A pull that stops in
@@ -546,7 +560,8 @@ pub fn pull(
     }
     let mut args = parallel_args(runner)?;
     args.extend(pull_args(options, remote, branch.as_deref()));
-    Ok(run(runner, &args, context, on_event)?.0)
+    let secrets = Secrets::of_repository(runner, Some(remote));
+    Ok(run(runner, &args, context, &secrets, on_event)?.0)
 }
 
 /// Pushes. Rejected refs are in [`PushResult::refs`].
@@ -569,8 +584,16 @@ pub fn push(
     }
     let mut args = push_args(&options, remote)?;
     args.insert(1, "--porcelain".into());
-    let (result, stdout) = run(runner, &args, context, on_event)?;
-    let refs = parse_push_porcelain(&String::from_utf8_lossy(&stdout));
+    let secrets = Secrets::of_repository(runner, Some(remote));
+    let (result, stdout) = run(runner, &args, context, &secrets, on_event)?;
+    let mut refs = parse_push_porcelain(&String::from_utf8_lossy(&stdout));
+    for pushed in &mut refs {
+        // What the server says.
+        secrets.hide(&mut pushed.summary);
+        if let Some(reason) = &mut pushed.reason {
+            secrets.hide(reason);
+        }
+    }
     Ok(PushResult { result, refs })
 }
 
@@ -583,7 +606,8 @@ pub fn prune_remote(
 ) -> Result<RemoteResult> {
     let remote = argument(remote, "remote")?;
     let args = ["remote", "prune", remote].map(str::to_owned);
-    Ok(run(runner, &args, context, on_event)?.0)
+    let secrets = Secrets::of_repository(runner, Some(remote));
+    Ok(run(runner, &args, context, &secrets, on_event)?.0)
 }
 
 /// Deletes `branch` (its name on the remote) from `remote`.
@@ -633,6 +657,125 @@ pub fn redact_passwords(text: &str) -> Cow<'_, str> {
     }
     out.push_str(&text[copied..]);
     Cow::Owned(out)
+}
+
+/// The passwords of the URLs an operation uses, to find them where [`redact_passwords`] cannot:
+/// git hands `user:password@host` to ssh without the `scheme://`, and percent-decoded, so that
+/// is how ssh's messages and questions show it.
+#[derive(Default)]
+pub(crate) struct Secrets(
+    /// Texts to look for, each with what to show instead; the longest first.
+    Vec<(String, String)>,
+);
+
+impl Secrets {
+    /// Those of every remote of the repository, with the URLs as git uses them (`insteadOf`,
+    /// `pushInsteadOf`, every push URL), and of `target`, a remote or a URL. Never fails: if git
+    /// cannot list the remotes, only `target` as written is looked at.
+    pub(crate) fn of_repository(runner: &GitRunner, target: Option<&str>) -> Self {
+        let mut secrets = Self::default();
+        let mut args = Vec::new();
+        if let Some(target) = target {
+            secrets.add(target);
+            // As a remote of its own, `remote -v` shows what git makes of a URL.
+            args.push("-c".to_owned());
+            args.push(format!("remote.{PROBE_REMOTE}.url={target}"));
+        }
+        args.extend(["remote", "-v"].map(str::to_owned));
+        if let Ok(out) = runner.run(&args)
+            && out.success()
+        {
+            // `name TAB url (fetch)`.
+            for line in out.stdout_lossy().lines() {
+                if let Some((_, rest)) = line.split_once('\t') {
+                    secrets.add(rest.rsplit_once(" (").map_or(rest, |(url, _)| url));
+                }
+            }
+        }
+        secrets.sorted()
+    }
+
+    /// Those of a URL that need not have a repository around it (clone, `ls-remote`).
+    pub(crate) fn of_source(runner: &GitRunner, source: &OsStr) -> Self {
+        let mut secrets = Self::default();
+        secrets.add(&source.to_string_lossy());
+        // The URL after `insteadOf`; nothing is contacted.
+        let args: [&OsStr; 4] = [
+            "ls-remote".as_ref(),
+            "--get-url".as_ref(),
+            "--".as_ref(),
+            source,
+        ];
+        if let Ok(out) = runner.run(args)
+            && out.success()
+        {
+            secrets.add(out.stdout_lossy().trim_end_matches('\n'));
+        }
+        secrets.sorted()
+    }
+
+    fn add(&mut self, url: &str) {
+        let Some((_, rest)) = url.split_once("://") else {
+            return;
+        };
+        let authority = rest.split('/').next().unwrap_or_default();
+        let Some((written, _)) = authority.rsplit_once('@') else {
+            return;
+        };
+        // As git decodes it: `+` stays.
+        let decoded = url_decode(written.replace('+', "%2B").as_bytes());
+        for info in [written, &String::from_utf8_lossy(&decoded)] {
+            let Some((user, password)) = info.split_once(':') else {
+                continue;
+            };
+            if password.is_empty() {
+                continue;
+            }
+            let hidden = format!("{user}:***");
+            let mut add = |text: String, shown: &str| self.0.push((text, shown.to_owned()));
+            let with_at = format!("{hidden}@");
+            add(format!("{info}@"), &with_at);
+            if !user.is_empty() && password.len() >= MIN_BARE_PASSWORD {
+                add(info.to_owned(), &hidden);
+            }
+            let mut cut = info.len().min(SSH_PROMPT_USER);
+            while !info.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            if cut < info.len() && cut > user.len() + 1 {
+                add(format!("{}@", &info[..cut]), &with_at);
+            }
+            // An encoded `/` ends the host name for git: the rest goes into the path.
+            if let Some((head, tail)) = password.split_once('/') {
+                if !user.is_empty() && !head.is_empty() {
+                    add(format!("{user}:{head}"), &hidden);
+                }
+                if !tail.is_empty() {
+                    add(format!("/{tail}@"), "/***@");
+                }
+            }
+        }
+    }
+
+    /// A password that begins with another one must be replaced first.
+    fn sorted(mut self) -> Self {
+        self.0
+            .sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+        self.0.dedup();
+        self
+    }
+
+    /// Replaces every password in `text`, those in whole URLs too ([`redact_passwords`]).
+    pub(crate) fn hide(&self, text: &mut String) {
+        for (secret, shown) in &self.0 {
+            if text.contains(secret.as_str()) {
+                *text = text.replace(secret.as_str(), shown);
+            }
+        }
+        if let Cow::Owned(redacted) = redact_passwords(text) {
+            *text = redacted;
+        }
+    }
 }
 
 /// What a pull that was stopped or failed can leave behind.
@@ -784,12 +927,13 @@ impl Drop for Group {
     }
 }
 
-/// Runs a command whose output is shown while it runs and that can be cancelled together with
-/// everything it started (remote operations, merge, rebase, ...): the result and git's stdout.
-pub(crate) fn run<S: AsRef<OsStr>>(
+/// Runs a command that talks to a remote: the result and git's stdout. `secrets` are kept out
+/// of the events and the log, but not out of stdout.
+pub(crate) fn run(
     runner: &GitRunner,
-    args: &[S],
+    args: &[impl AsRef<OsStr>],
     context: &RemoteContext,
+    secrets: &Secrets,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<(RemoteResult, Vec<u8>)> {
     if context.cancel.is_cancelled() {
@@ -836,11 +980,12 @@ pub(crate) fn run<S: AsRef<OsStr>>(
 
     let mut log = String::new();
     let mut emit = |mut event: ProgressEvent| {
-        // A URL with a password in it may be echoed, by git, a hook or the server.
-        if let ProgressEvent::Line(text) | ProgressEvent::Phase { name: text, .. } = &mut event
-            && let Cow::Owned(redacted) = redact_passwords(text)
-        {
-            *text = redacted;
+        // A password may be echoed, by git, ssh, a hook or the server.
+        match &mut event {
+            ProgressEvent::Line(text) | ProgressEvent::Phase { name: text, .. } => {
+                secrets.hide(text);
+            }
+            ProgressEvent::Prompt(prompt) => secrets.hide(&mut prompt.text),
         }
         if let ProgressEvent::Line(line) = &event
             && log.len() < MAX_LOG
@@ -1004,6 +1149,63 @@ mod tests {
                 matches!(redact_passwords(harmless), Cow::Borrowed(_)),
                 "{harmless}"
             );
+        }
+    }
+
+    fn hidden(urls: &[&str], text: &str) -> String {
+        let mut secrets = Secrets::default();
+        urls.iter().for_each(|url| secrets.add(url));
+        let mut text = text.to_owned();
+        secrets.sorted().hide(&mut text);
+        text
+    }
+
+    #[test]
+    fn passwords_without_their_scheme() {
+        // As written and as git decodes it; `+` stays.
+        assert_eq!(
+            hidden(
+                &["ssh://me:p%40s+@host/r"],
+                "me:p%40s+@host: me:p@s+@host: 'me:p@s+' denied"
+            ),
+            "me:***@host: me:***@host: 'me:***' denied"
+        );
+        // Without a user, and too short to hide on its own.
+        assert_eq!(hidden(&["ssh://:t@h/r"], ":t@h :token"), ":***@h :token");
+        assert_eq!(
+            hidden(&["ssh://me:x@h/r"], "me:x@h: name:xyz me:x"),
+            "me:***@h: name:xyz me:x"
+        );
+        // The longer password first.
+        assert_eq!(
+            hidden(
+                &["ssh://me:abc@a/r", "ssh://me:abcdef@b/r"],
+                "me:abcdef@b me:abc@a me:abcdef"
+            ),
+            "me:***@b me:***@a me:***"
+        );
+        // OpenSSH cuts long user names in some prompts.
+        assert_eq!(
+            hidden(
+                &["ssh://me:0123456789012345678901234567890123@h/r"],
+                "me:012345678901234567890123456@h's old password:"
+            ),
+            "me:***@h's old password:"
+        );
+        // An encoded slash splits host and path.
+        assert_eq!(
+            hidden(&["ssh://me:pa%2Fss@h/r"], "me:pa git-upload-pack '/ss@h/r'"),
+            "me:*** git-upload-pack '/***@h/r'"
+        );
+        for harmless in [
+            "ssh://git@host/r",
+            "ssh://me:@host/r",
+            "host:path",
+            "/a:b@c",
+        ] {
+            let mut secrets = Secrets::default();
+            secrets.add(harmless);
+            assert!(secrets.0.is_empty(), "{harmless}");
         }
     }
 

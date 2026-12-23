@@ -4,7 +4,7 @@ gitextrust is a Rust port of [Git Extensions](https://github.com/gitextensions/g
 (GPL-3.0, copyright the Git Extensions contributors), made via the Avalonia port
 [AlessandroTelesca/gitext-linux](https://github.com/AlessandroTelesca/gitext-linux).
 It is derived from and translates that code, so it is licensed under the GNU General Public
-License, version 3 (see `LICENSE`).
+License, version 3 only (`GPL-3.0-only`, see `LICENSE`).
 
 The C# source being ported lives in `reference/` and keeps its original notices.
 

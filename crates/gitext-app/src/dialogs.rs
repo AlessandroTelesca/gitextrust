@@ -549,7 +549,7 @@ pub fn about(ctx: &Context) -> bool {
             ui.add_space(8.0);
             ui.label("A Rust rewrite of the Git Extensions revision browser.");
             ui.add_space(8.0);
-            ui.label("License: GPL-3.0-or-later");
+            ui.label("License: GPL-3.0-only");
             ui.label(format!("Source: {REPOSITORY_URL}"));
             ui.add_space(8.0);
         });

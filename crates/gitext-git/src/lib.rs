@@ -39,6 +39,11 @@
 //! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
+//! | Stashes: list, save, apply, pop, drop, content | [`list_stashes`], [`save_stash`], [`apply_stash`], [`pop_stash`], [`drop_stash`], [`clear_stashes`], [`stash_files`] | `FormStash`, `Commands.StashSave` |
+//! | Tags: create, delete, push, read | [`create_tag`], [`delete_tags`], [`push_tag`], [`push_all_tags`], [`delete_remote_tag`], [`tag_details`] | `FormCreateTag`, `FormDeleteTag` |
+//! | Manage remotes and branch upstreams | [`configured_remotes`], [`add_remote`], [`set_remote_urls`], [`set_remote_enabled`], [`rename_remote`], [`remove_remote`], [`branch_upstreams`] | `FormRemotes`, `ConfigFileRemoteSettingsManager` |
+//! | Linked work trees | [`list_worktrees`], [`add_worktree`], [`remove_worktree`], [`prune_worktrees`] | `FormManageWorktree`, `FormCreateWorktree` |
+//! | Clone, list a remote's branches | [`clone_repository`], [`list_remote_branches`], [`clone_directory_name`] | `FormClone`, `Commands.Clone` |
 //!
 //! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
 //! history and tree functions block: call them off the UI thread. Their results are
@@ -91,6 +96,7 @@ mod blame;
 mod branch;
 mod cache;
 mod cherry_pick;
+mod clone;
 mod commit;
 mod conflicts;
 mod diff;
@@ -108,14 +114,18 @@ mod progress;
 mod rebase;
 mod refs;
 mod remote;
+mod remote_config;
 mod reset;
 mod revert;
 mod runner;
 mod sequencer;
 mod settled;
+mod stash;
 mod status;
+mod tag;
 mod tree;
 mod worktree;
+mod worktrees;
 
 pub use askpass::{Prompt, PromptReply};
 pub use blame::{
@@ -130,6 +140,10 @@ pub use branch::{
 };
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
 pub use cherry_pick::{CherryPickOptions, cherry_pick};
+pub use clone::{
+    CloneBranch, CloneOptions, CloneResult, PartialClone, clone_directory_name, clone_repository,
+    list_remote_branches,
+};
 pub use commit::{
     CommitOptions, CommitResult, commit, commit_template, format_commit_message,
     last_commit_message,
@@ -174,6 +188,11 @@ pub use remote::{
     ahead_behind, delete_remote_branch, fetch, list_remotes, prune_remote, pull, push,
     redact_passwords, unfinished,
 };
+pub use remote_config::{
+    BranchUpstream, RemoteConfig, add_remote, branch_upstreams, configured_remotes,
+    remove_disabled_remote, remove_remote, rename_remote, set_branch_merge, set_branch_remote,
+    set_remote_enabled, set_remote_urls, validate_remote_name,
+};
 pub use reset::{
     MovedBranch, ResetMode, ResetPreview, ResetResult, UnreachableCommit, branch_checked_out_in,
     move_branch, reset, reset_preview,
@@ -185,9 +204,17 @@ pub use sequencer::{
     abort_operation, continue_operation, operation_state, prepared_message, skip_operation,
 };
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
+pub use stash::{
+    AppliedStash, SaveStash, SavedStash, Stash, StashFile, apply_stash, clear_stashes, drop_stash,
+    list_stashes, pop_stash, save_stash, stash_files,
+};
 pub use status::{
     BranchStatus, Conflict, ConflictKind, Stage, StatusEntry, StatusOptions, SubmoduleState,
     WorkTreeStatus, parse_status, status,
+};
+pub use tag::{
+    CreateTag, TagAnnotation, TagDetails, TagKind, create_tag, delete_remote_tag, delete_tags,
+    push_all_tags, push_tag, tag_details, validate_tag_name,
 };
 pub use tree::{
     BINARY_PROBE_LEN, EntryKind, TreeEntry, is_binary, list_index, list_tree, parse_tree,
@@ -195,4 +222,8 @@ pub use tree::{
 };
 pub use worktree::{
     ResetReport, reset_paths_worktree, stage_paths, staged_diff, unstage_paths, unstaged_diff,
+};
+pub use worktrees::{
+    RemoveForce, Worktree, WorktreeRemoval, WorktreeTarget, add_worktree, list_worktrees,
+    prune_worktrees, remove_worktree, suggested_worktree_path,
 };

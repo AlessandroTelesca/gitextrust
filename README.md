@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue" alt="License: GPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20x86__64-lightgrey" alt="Platform: Linux x86_64">
   <img src="https://img.shields.io/badge/Rust%202024-egui-orange" alt="Rust 2024 edition, egui">
 </p>
@@ -165,7 +165,8 @@ parity.
 
 ## License and credits
 
-gitextrust is licensed under the GNU General Public License, version 3. See [LICENSE](LICENSE).
+gitextrust is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`). See
+[LICENSE](LICENSE).
 
 It is derived from [Git Extensions](https://github.com/gitextensions/gitextensions), copyright the Git
 Extensions contributors, by way of the Avalonia port
