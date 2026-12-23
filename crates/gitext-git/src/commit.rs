@@ -104,7 +104,8 @@ fn path_of_line(mut line: Vec<u8>) -> PathBuf {
     PathBuf::from(OsString::from_vec(line))
 }
 
-/// Commits the index. Hooks run as usual, in the user's locale.
+/// Commits the index. Hooks run as usual, in the user's locale, but without a controlling
+/// terminal: a `pinentry` or hook that would ask on one fails instead of waiting unseen.
 ///
 /// A failure (a hook, an empty message, nothing staged, conflicts) is [`GitError::Failed`]; its
 /// `stderr` holds everything git and the hooks printed, stdout included. The message then stays
@@ -142,7 +143,7 @@ pub fn commit(runner: &GitRunner, options: &CommitOptions) -> Result<CommitResul
     args.push((&file).into());
 
     let writer = runner.clone().with_read_only(false).with_user_locale();
-    let out = writer.run(&args)?;
+    let out = writer.run_detached(&args)?;
     if !out.success() {
         return Err(GitError::Failed {
             args: args

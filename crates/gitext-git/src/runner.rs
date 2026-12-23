@@ -245,6 +245,23 @@ impl GitRunner {
         }
     }
 
+    /// [`run`](Self::run) without a controlling terminal, see
+    /// [`run_ok_with_input_detached`](Self::run_ok_with_input_detached).
+    pub(crate) fn run_detached<I, S>(&self, args: I) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let (mut cmd, _) = self.command(args);
+        crate::remote::detach(&mut cmd);
+        let out = cmd.output().map_err(|e| self.spawn_error(e))?;
+        Ok(Output {
+            code: out.status.code(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
+    }
+
     /// [`run_ok_with_input`](Self::run_ok_with_input) without a controlling terminal, as the
     /// operations run: a signing program that would ask on it fails instead of waiting unseen.
     pub(crate) fn run_ok_with_input_detached<I, S>(&self, args: I, input: &[u8]) -> Result<Output>

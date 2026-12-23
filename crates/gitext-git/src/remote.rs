@@ -984,8 +984,11 @@ impl Drop for Group {
     }
 }
 
-/// Starts the command in a session of its own, without a controlling terminal.
+/// Starts the command in a session of its own, without a controlling terminal. `GPG_TTY` goes
+/// too: gpg hands it to its agent, whose terminal `pinentry` would open that device however the
+/// command was started. A graphical `pinentry` goes by `DISPLAY` or `WAYLAND_DISPLAY`.
 pub(crate) fn detach(command: &mut Command) {
+    command.env_remove("GPG_TTY");
     // SAFETY: the closure only calls setsid, which is async-signal-safe.
     unsafe {
         command.pre_exec(|| {

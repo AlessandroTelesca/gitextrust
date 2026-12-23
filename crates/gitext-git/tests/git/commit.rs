@@ -222,3 +222,39 @@ fn commit_template_is_read_from_the_config() {
     let error = commit_template(&w.runner).unwrap_err().to_string();
     assert!(error.contains("nowhere"), "{error}");
 }
+
+#[test]
+fn signing_a_commit_has_no_terminal_to_block_on() {
+    let w = Work::new();
+    w.write("a", "a\n");
+    stage_paths(&w.runner, &["a"]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (gpg, seen) = (dir.path().join("gpg"), dir.path().join("seen"));
+    // The session of the signing program and its GPG_TTY; it fails like a pinentry that cannot ask.
+    std::fs::write(
+        &gpg,
+        format!(
+            "#!/bin/sh\necho \"$(cut -d' ' -f6 /proc/$$/stat) ${{GPG_TTY:-unset}}\" >'{}'\nexit 1\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    w.repo
+        .git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+    w.repo.git(&["config", "commit.gpgsign", "true"]);
+    let runner = w.runner.clone().with_env("GPG_TTY", "/dev/pts/9");
+    failure(commit(&runner, &message("signed")));
+    let own = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let own = own
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(3)
+        .unwrap();
+    let seen = std::fs::read_to_string(seen).unwrap();
+    let (session, tty) = seen.trim().split_once(' ').unwrap();
+    assert_ne!(session, own);
+    assert_eq!(tty, "unset");
+}
