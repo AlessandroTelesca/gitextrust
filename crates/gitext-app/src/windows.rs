@@ -28,7 +28,7 @@ use crate::config::ConfigDir;
 use crate::history_window::HistoryWindow;
 use crate::stash_ops::StashStart;
 use crate::stash_view;
-use crate::stash_window::StashWindow;
+use crate::stash_window::{Links, Offer, StashWindow};
 use crate::{APP_ID, WINDOW_ICON};
 
 /// `FormBlame.axaml`: `Width="784" Height="762"`.
@@ -182,13 +182,15 @@ impl FileWindow {
         let keys = native || ctx.top_layer_id() == Some(ui.layer_id());
         // Escape closes an open menu first, not the window behind it.
         let menu_open = Popup::is_any_open(&ctx);
+        // A dialog over the window takes Escape itself.
+        let resolving = matches!(&self.page, Page::Commit(c) if c.is_resolving());
         // A commit in progress keeps its window, and so does a stash command.
         let busy = match &self.page {
-            Page::Commit(c) => c.busy.is_some_and(|b| b == Busy::Committing),
+            Page::Commit(c) => c.busy.is_some_and(|b| b == Busy::Committing) || c.has_merge_tool(),
             Page::Stash(s) => s.is_busy(),
             _ => false,
         };
-        // Its boxes take the keyboard.
+        // The boxes of the Stash window take the keyboard.
         let modal = matches!(&self.page, Page::Stash(s) if s.is_modal());
         if native && !busy && ui.input(|i| i.viewport().close_requested()) {
             self.closed = true;
@@ -228,6 +230,7 @@ impl FileWindow {
             && !menu_open
             && !modal
             && !busy
+            && !resolving
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.closed = true;
@@ -271,7 +274,14 @@ pub(crate) struct Windows {
     icon: Option<Arc<IconData>>,
     /// Work trees a commit dialog wrote to, for the main window to read again.
     written: Arc<Mutex<Vec<(PathBuf, bool)>>>,
+    /// Conflicts the Stash window ran into, for the main window to offer to solve.
+    offers: Arc<Mutex<Vec<StashOffer>>>,
+    /// Whether the main window has an operation dialog up.
+    blocked: Arc<AtomicBool>,
 }
+
+/// The work tree, title and text of conflicts to be offered for solving.
+pub(crate) type StashOffer = (PathBuf, &'static str, String);
 
 impl Windows {
     /// Open a window on the repository `info`.
@@ -372,6 +382,7 @@ impl Windows {
         }
         let viewport = self.new_viewport(ctx);
         let wake = Arc::clone(&viewport.wake);
+        let loader = Loader::new(info.runner(), Arc::clone(&wake));
         // Staged, stashed and applied changes move no ref: the status says it all.
         let changed: Wake = {
             let (ctx, written) = (ctx.clone(), Arc::clone(&self.written));
@@ -383,8 +394,22 @@ impl Windows {
             })
         };
         let runner = info.runner();
-        let loader = Loader::new(runner.clone(), Arc::clone(&wake));
-        let stash = StashWindow::new(runner, &info.work_tree, config_dir, start, wake, changed);
+        let offer: Offer = {
+            let (ctx, offers) = (ctx.clone(), Arc::clone(&self.offers));
+            let work_tree = info.work_tree.clone();
+            Arc::new(move |title, text| {
+                let mut list = offers.lock().unwrap_or_else(PoisonError::into_inner);
+                list.push((work_tree.clone(), title, text));
+                ctx.request_repaint_of(ViewportId::ROOT);
+            })
+        };
+        let links = Links {
+            wake,
+            changed,
+            offer,
+            blocked: Arc::clone(&self.blocked),
+        };
+        let stash = StashWindow::new(runner, &info.work_tree, config_dir, start, links);
         let page = Page::Stash(Box::new(stash));
         self.push(
             ctx,
@@ -395,6 +420,29 @@ impl Windows {
             loader,
             page,
         );
+    }
+
+    /// The conflicts the Stash window ran into since the last call.
+    pub(crate) fn take_offers(&mut self) -> Vec<StashOffer> {
+        std::mem::take(&mut self.offers.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Say whether the main window has an operation dialog up.
+    pub(crate) fn set_blocked(&mut self, ctx: &Context, blocked: bool) {
+        if self.blocked.swap(blocked, Ordering::Relaxed) != blocked {
+            for (id, window) in &self.open {
+                if matches!(lock(window).page, Page::Stash(_)) {
+                    ctx.request_repaint_of(*id);
+                }
+            }
+        }
+    }
+
+    /// Whether a command of a Stash window is running.
+    pub(crate) fn is_stash_busy(&self) -> bool {
+        self.open
+            .iter()
+            .any(|(_, w)| matches!(&lock(w).page, Page::Stash(s) if s.is_busy()))
     }
 
     /// The work trees a commit dialog or the Stash window changed since the last call; `true` for

@@ -96,15 +96,18 @@ pub(crate) struct Outcome {
     pub(crate) finished: Option<Finished>,
     /// A message box: title, text and icon.
     pub(crate) message: Option<(&'static str, String, Icon)>,
+    /// Conflicts were left behind: the title of the question whether to solve them and what
+    /// happened. The main window asks it ([`crate::GitExtApp::offer_stash_resolve`]).
+    pub(crate) resolve: Option<(&'static str, String)>,
 }
 
 /// Said when the list is not the one the user saw.
 const LIST_CHANGED: &str = "The stash list changed meanwhile, so nothing was done. The list has \
                             been read again: check it and try again.";
 
-/// Where an apply or a pop that ends in conflicts goes, from the main window and from the Stash
-/// window. The conflicts dialog is to be offered from here.
-pub(crate) fn stash_conflicts(conflicts: &[PathBuf]) -> (&'static str, String, Icon) {
+/// What is said when an apply or a pop ends in conflicts, from the main window and from the Stash
+/// window.
+fn stash_conflicts(conflicts: &[PathBuf]) -> (&'static str, String) {
     let files: Vec<String> = conflicts
         .iter()
         .map(|path| format!("\t{}", path.display()))
@@ -112,11 +115,10 @@ pub(crate) fn stash_conflicts(conflicts: &[PathBuf]) -> (&'static str, String, I
     (
         "Merge conflicts",
         format!(
-            "Applying the stash ended in conflicts in:\n{}\n\nSolve them and commit. The stash is \
-             kept: drop it when you no longer need it.",
+            "Applying the stash ended in conflicts in:\n{}\n\nThe stash is kept: drop it when \
+             you no longer need it.",
             files.join("\n")
         ),
-        Icon::Warning,
     )
 }
 
@@ -138,16 +140,16 @@ fn pick(runner: &GitRunner, stash: Option<Stash>) -> Result<Option<Stash>, GitEr
 }
 
 fn after_apply(applied: AppliedStash, popped: bool) -> Outcome {
-    let message = if applied.has_conflicts() {
-        Some(stash_conflicts(&applied.conflicts))
-    } else if popped && !applied.dropped {
-        Some(("Stash pop", applied.output, Icon::Warning))
-    } else {
-        None
-    };
+    let resolve = applied
+        .has_conflicts()
+        .then(|| stash_conflicts(&applied.conflicts));
+    // The conflicts say already that the entry stays.
+    let failed_drop = popped && !applied.dropped && resolve.is_none();
+    let message = failed_drop.then_some(("Stash pop", applied.output, Icon::Warning));
     Outcome {
         finished: Some(Finished::Applied),
         message,
+        resolve,
     }
 }
 
@@ -159,13 +161,14 @@ fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
         Ok(Outcome {
             finished: Some(Finished::Failed),
             message: Some((title, "There are no stashes.".to_owned(), Icon::Information)),
+            ..Outcome::default()
         })
     };
     let result: Result<Outcome, GitError> = match request {
         StashRequest::Save(options) => save_stash(runner, &options).map(|saved| match saved.id {
             Some(_) => Outcome {
                 finished: Some(Finished::Saved),
-                message: None,
+                ..Outcome::default()
             },
             None => {
                 let text = match saved.output.trim() {
@@ -175,6 +178,7 @@ fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
                 Outcome {
                     finished: Some(Finished::Failed),
                     message: Some((title, text.to_owned(), Icon::Information)),
+                    ..Outcome::default()
                 }
             }
         }),
@@ -188,7 +192,7 @@ fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
         }),
         StashRequest::Drop(stash) => drop_stash(runner, &stash).map(|()| Outcome {
             finished: Some(Finished::Dropped(stash.index)),
-            message: None,
+            ..Outcome::default()
         }),
     };
     result.unwrap_or_else(|error| {
@@ -201,6 +205,7 @@ fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
         Outcome {
             finished: Some(Finished::Failed),
             message: Some((title, text, Icon::Warning)),
+            ..Outcome::default()
         }
     })
 }
@@ -348,8 +353,8 @@ impl StashOps {
             Err(e) => {
                 self.session = None;
                 Outcome {
-                    finished: None,
                     message: Some((title, format!("Cannot start a thread: {e}"), Icon::Warning)),
+                    ..Outcome::default()
                 }
             }
         }

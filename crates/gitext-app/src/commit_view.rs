@@ -49,7 +49,7 @@ enum ListCommand {
 
 /// Draw the dialog. `keys` is set while its window has the keyboard.
 pub(crate) fn show(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
-    let keys = keys && w.prompt.is_none();
+    let keys = keys && w.prompt.is_none() && !w.is_resolving();
     if keys {
         // Before the message box sees them: Ctrl+Enter would be a new line there.
         let (commit, stage_all) = ui.input_mut(|i| {
@@ -111,6 +111,7 @@ pub(crate) fn show(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
         });
 
     prompts(ui.ctx(), w);
+    w.show_conflicts(ui.ctx());
 }
 
 fn status_bar(ui: &mut Ui, w: &CommitWindow) {
@@ -486,7 +487,7 @@ fn conflicts_banner(ui: &mut Ui, w: &mut CommitWindow, area: Rect) {
         .corner_radius(0.0)
         .wrap();
     if ui.put(rect, button).clicked() {
-        w.explain_conflicts();
+        w.resolve_conflicts();
     }
 }
 

@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use gitext_git::{
@@ -87,12 +88,28 @@ enum Want {
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 
+/// Takes the title and text of the question whether to solve conflicts.
+pub(crate) type Offer = Arc<dyn Fn(&'static str, String) + Send + Sync>;
+
+/// How the window reaches the main one.
+pub(crate) struct Links {
+    /// Repaints this window.
+    pub(crate) wake: Wake,
+    pub(crate) changed: Wake,
+    pub(crate) offer: Offer,
+    pub(crate) blocked: Arc<AtomicBool>,
+}
+
 pub(crate) struct StashWindow {
     runner: GitRunner,
     work_tree: PathBuf,
     wake: Wake,
     /// Tells the main window that an action of this one changed the repository.
     changed: Wake,
+    /// Hands the main window the question about conflicts.
+    offer: Offer,
+    /// Set by the main window while a dialog of a merge, reset or the like is up.
+    blocked: Arc<AtomicBool>,
     pub(crate) ops: StashOps,
     cache: Arc<CommandCache>,
     tx: Sender<Msg>,
@@ -129,15 +146,22 @@ impl StashWindow {
         work_tree: &Path,
         config_dir: Option<ConfigDir>,
         start: StashStart,
-        wake: Wake,
-        changed: Wake,
+        links: Links,
     ) -> Self {
+        let Links {
+            wake,
+            changed,
+            offer,
+            blocked,
+        } = links;
         let (tx, rx) = mpsc::channel();
         let mut window = Self {
             runner,
             work_tree: work_tree.to_owned(),
             wake,
             changed,
+            offer,
+            blocked,
             ops: StashOps::new(config_dir),
             cache: Arc::default(),
             tx,
@@ -175,6 +199,11 @@ impl StashWindow {
     /// Whether a box is in front of the window.
     pub(crate) fn is_modal(&self) -> bool {
         self.ops.is_active() || self.message_box.is_some()
+    }
+
+    /// Whether the main window has an operation dialog up: nothing may change the repository.
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.blocked.load(Ordering::Relaxed)
     }
 
     /// Whether the repository is being read.
@@ -493,6 +522,9 @@ impl StashWindow {
     }
 
     fn run(&mut self, request: StashRequest) {
+        if self.is_blocked() {
+            return;
+        }
         let outcome = self.ops.run(
             self.runner.clone(),
             self.work_tree.clone(),
@@ -505,6 +537,9 @@ impl StashWindow {
     pub(crate) fn apply(&mut self, outcome: Outcome) {
         if let Some(message) = outcome.message {
             self.message_box = Some(message);
+        }
+        if let Some((title, text)) = outcome.resolve {
+            (self.offer)(title, text);
         }
         let Some(finished) = outcome.finished else {
             return;

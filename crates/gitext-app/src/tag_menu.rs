@@ -149,6 +149,7 @@ impl GitExtApp {
             || self.remotes.is_active()
             || self.reset.is_active()
             || self.stash.is_active()
+            || self.ops.is_active()
         {
             return;
         }

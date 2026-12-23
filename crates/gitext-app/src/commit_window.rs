@@ -15,15 +15,17 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use gitext_git::{
     ChangeStatus, CommitOptions, FileDiff, FilePatch, GitError, GitRunner, LineKind, PatchOptions,
-    StatusEntry, StatusOptions, commit, commit_template, last_commit_message, reset_lines_worktree,
-    reset_paths_worktree, stage_lines, stage_paths, staged_diff, status, unstage_lines,
-    unstage_paths, unstaged_diff,
+    StatusEntry, StatusOptions, commit, commit_template, last_commit_message, operation_state,
+    prepared_message, reset_lines_worktree, reset_paths_worktree, stage_lines, stage_paths,
+    staged_diff, status, unstage_lines, unstage_paths, unstaged_diff,
 };
 use gitext_ui::Icon;
 use gitext_ui::diff_view::{DiffDocument, DiffViewState, ViewMessage};
 
 use crate::browse::{ListScroll, SIZE_LIMIT, display};
+use crate::conflicts_dialog::ConflictsDialog;
 use crate::diff_tab::{LineMap, build_document, compare_paths, filter_regex};
+use crate::ops::Target;
 
 /// Changed lines of a patch, as `(hunk, line)`.
 pub(crate) type Lines = Vec<(usize, usize)>;
@@ -114,11 +116,13 @@ pub(crate) struct Snapshot {
     committer: String,
     merging: bool,
     rebasing: bool,
+    /// A merge, rebase, cherry-pick or revert: nothing to amend.
+    in_progress: bool,
 }
 
 /// Read once, when the dialog opens.
 struct Opening {
-    /// What `MERGE_MSG` or else `COMMITMESSAGE` holds.
+    /// The message git prepared (merge, squash, `-n` pick), or else the draft.
     message: Option<String>,
     template: Result<Option<String>, String>,
     message_file: PathBuf,
@@ -276,6 +280,7 @@ pub(crate) struct CommitWindow {
     pub(crate) cursor: (usize, usize),
 
     pub(crate) prompt: Option<Prompt>,
+    conflicts: Option<Box<ConflictsDialog>>,
     pub(crate) focus: Option<Focus>,
     /// "Stage and commit": commit once the files are staged.
     then_commit: bool,
@@ -324,15 +329,22 @@ fn read_repository(runner: &GitRunner) -> Box<Snapshot> {
         committer: committer(runner),
         merging,
         rebasing,
+        in_progress: operation_state(runner).ok().flatten().is_some(),
     })
 }
 
 fn read_opening(runner: &GitRunner) -> Box<Opening> {
     let [message_file, merge_file] = git_paths(runner, ["COMMITMESSAGE", "MERGE_MSG"]);
-    let message = std::fs::read(&merge_file)
-        .or_else(|_| std::fs::read(&message_file))
+    // What a merge, squash or `-n` operation left to be committed, without git's own notes;
+    // else the draft.
+    let message = prepared_message(runner)
         .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).trim_end().to_owned());
+        .flatten()
+        .or_else(|| {
+            let bytes = std::fs::read(&message_file).ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        })
+        .map(|text| text.trim_end().to_owned());
     Box::new(Opening {
         message,
         template: commit_template(runner).map_err(|e| e.to_string()),
@@ -392,7 +404,7 @@ fn perform_on_lines(
 }
 
 /// A file with a line that looks like a conflict marker.
-fn has_conflict_markers(file: &Path) -> bool {
+pub(crate) fn has_conflict_markers(file: &Path) -> bool {
     // A link and a directory (a submodule) have no content of their own to look at.
     if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
         return false;
@@ -586,6 +598,7 @@ impl CommitWindow {
             message_files: None,
             cursor: (1, 1),
             prompt: None,
+            conflicts: None,
             focus: None,
             then_commit: false,
             done: false,
@@ -650,6 +663,9 @@ impl CommitWindow {
 
     /// Take over finished reads and writes, then ask for the diff of the selected file.
     pub(crate) fn poll(&mut self) {
+        if let Some(conflicts) = &mut self.conflicts {
+            conflicts.poll();
+        }
         while let Ok(event) = self.events.1.try_recv() {
             match event {
                 Event::Read(opening, snapshot) => {
@@ -797,7 +813,12 @@ impl CommitWindow {
                 .iter()
                 .position(|e| &e.path == f)
         });
+        let in_progress = snapshot.in_progress;
         self.snapshot = Some(snapshot);
+        // Ticked before a merge or the like started elsewhere.
+        if in_progress && self.amend {
+            self.set_amend(false);
+        }
     }
 
     pub(crate) fn entries(&self, side: Side) -> &[StatusEntry] {
@@ -1093,11 +1114,12 @@ impl CommitWindow {
     // Committing
     // -----------------------------------------------------------------------------------------
 
-    /// Whether there is a commit to amend.
+    /// Whether there is a commit to amend, and nothing is in progress that the commit belongs
+    /// to.
     pub(crate) fn can_amend(&self) -> bool {
         self.snapshot
             .as_ref()
-            .is_some_and(|s| s.head_message.is_some())
+            .is_some_and(|s| s.head_message.is_some() && !s.in_progress)
     }
 
     /// The Amend box was clicked: an empty editor gets the last message, and is empty again when
@@ -1222,24 +1244,41 @@ impl CommitWindow {
             .is_some_and(|s| s.has_conflicts())
     }
 
-    /// The banner was clicked. GE opens its resolve-conflicts dialog, which is not ported yet.
-    pub(crate) fn explain_conflicts(&mut self) {
-        let mut paths: Vec<&Path> = self
-            .entries
-            .iter()
-            .flatten()
-            .filter(|e| e.conflict.is_some())
-            .map(|e| e.path.as_path())
-            .collect();
-        paths.sort_by(|a, b| compare_paths(a, b));
-        paths.dedup();
-        let names: Vec<String> = paths.iter().map(display).collect();
-        let text = format!(
-            "These files have unresolved merge conflicts:\n\n{}\n\nThere is no dialog to resolve \
-             them yet. Resolve them in an editor or with \"git mergetool\", then stage them.",
-            names.join("\n")
-        );
-        self.inform("Merge conflicts", text, Icon::Warning);
+    /// The banner was clicked: GE's resolve-conflicts dialog, over this window.
+    pub(crate) fn resolve_conflicts(&mut self) {
+        let target = Target {
+            runner: self.runner.clone(),
+            work_tree: self.work_tree.clone(),
+            wake: Arc::clone(&self.wake),
+        };
+        self.conflicts = Some(Box::new(ConflictsDialog::new(target, true)));
+    }
+
+    /// Draw the conflicts dialog, if it is open.
+    pub(crate) fn show_conflicts(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.conflicts else {
+            return;
+        };
+        let result = dialog.show(ctx);
+        let close = result.close;
+        if close {
+            self.conflicts = None;
+        }
+        if result.changed || close {
+            self.refresh();
+            // The browse window reads again too.
+            (self.committed)(false);
+        }
+    }
+
+    /// Whether the conflicts dialog is in the way of the keys.
+    pub(crate) fn is_resolving(&self) -> bool {
+        self.conflicts.is_some()
+    }
+
+    /// Whether a merge tool is open, which closing this window would kill.
+    pub(crate) fn has_merge_tool(&self) -> bool {
+        self.conflicts.as_ref().is_some_and(|c| c.has_tool())
     }
 
     /// Why the status could not be read.

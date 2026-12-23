@@ -1,0 +1,961 @@
+//! Merge, cherry-pick and revert, and the continue, skip, abort and "end and keep everything" of
+//! the operation in progress (GE's `FormMergeBranch`, `FormCherryPick`, `FormRevertCommit`,
+//! `InteractiveGitActionControl` and `MergeConflictHandler`). The layouts are in
+//! [`crate::sequencer_dialogs`], how the rebase dialog joins in [`crate::ops`].
+//!
+//! What can cost the user work is asked about first, from a state read just before:
+//!
+//! * abort and skip always ask, with Cancel as the default;
+//! * changes staged before a cherry-pick or revert are never thrown away by them unless the user
+//!   picked that over "end the operation and keep everything" and confirmed a question that
+//!   names the files ([`StagedWork`]);
+//! * changes set aside by an autostash that nothing will apply are offered to the stash list.
+
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use egui::Context;
+use gitext_git::{
+    CherryPickOptions, ContinueOptions, GitError, MergeOptions, Operation, OperationResult,
+    OperationState, Outcome as GitOutcome, ProgressEvent, RemoteContext, RevertOptions, StagedWork,
+    StatusOptions, abort_operation, cherry_pick, continue_operation, merge, operation_state,
+    pending_autostash, quit_operation, revert, save_pending_autostash, skip_operation, status,
+};
+use gitext_ui::Icon;
+
+use crate::ConfigDir;
+use crate::dialogs;
+use crate::op_prefs::OperationPrefs;
+use crate::ops::{OpCommand, Outcome, Target, operation_title};
+use crate::process_dialog::End;
+use crate::process_runner::{CommandResult, CommandRunner, Window};
+use crate::sequencer_dialogs::{DialogData, DialogResult, OpDialog};
+
+/// What a command of this controller runs.
+#[derive(Clone, Debug)]
+pub(crate) enum Job {
+    Merge(MergeOptions),
+    CherryPick(CherryPickOptions),
+    Revert(RevertOptions),
+    Continue {
+        operation: Operation,
+        options: ContinueOptions,
+        no_commit: bool,
+    },
+    Skip(Operation, StagedWork),
+    Abort(Operation, StagedWork),
+    Quit(Operation),
+}
+
+impl Job {
+    fn title(&self) -> &'static str {
+        match self {
+            Job::Merge(_) => "Merge",
+            Job::CherryPick(_) => "Cherry pick",
+            Job::Revert(_) => "Revert",
+            Job::Continue { operation, .. }
+            | Job::Skip(operation, _)
+            | Job::Abort(operation, _)
+            | Job::Quit(operation) => operation_title(*operation),
+        }
+    }
+
+    /// What the process window says is run.
+    fn command_line(&self) -> String {
+        let mut words = vec!["git".to_owned()];
+        let mut add = |word: &str| words.push(word.to_owned());
+        match self {
+            Job::Merge(o) => {
+                add("merge");
+                add(if o.fast_forward { "--ff" } else { "--no-ff" });
+                if o.squash {
+                    add("--squash");
+                }
+                if o.no_commit {
+                    add("--no-commit");
+                }
+                add(&o.branch);
+            }
+            Job::CherryPick(o) => {
+                add("cherry-pick");
+                if !o.commit {
+                    add("--no-commit");
+                }
+                if o.add_reference {
+                    add("-x");
+                }
+                if let Some(n) = o.mainline {
+                    add(&format!("--mainline={n}"));
+                }
+                o.commits.iter().for_each(|c| add(c));
+            }
+            Job::Revert(o) => {
+                add("revert");
+                if !o.commit {
+                    add("--no-commit");
+                }
+                if let Some(n) = o.mainline {
+                    add(&format!("--mainline={n}"));
+                }
+                o.commits.iter().for_each(|c| add(c));
+            }
+            Job::Continue { operation, .. } => {
+                add(operation.name());
+                add("--continue");
+            }
+            Job::Skip(operation, _) => {
+                add(operation.name());
+                add("--skip");
+            }
+            Job::Abort(operation, _) => {
+                add(operation.name());
+                add("--abort");
+            }
+            Job::Quit(operation) => {
+                add(operation.name());
+                add("--quit");
+            }
+        }
+        words.join(" ")
+    }
+
+    /// Whether what this job leaves staged is to be committed in the commit dialog.
+    fn wants_commit(&self) -> bool {
+        match self {
+            Job::Merge(o) => o.squash || o.no_commit,
+            Job::CherryPick(o) => !o.commit,
+            Job::Revert(o) => !o.commit,
+            Job::Continue { no_commit, .. } => *no_commit,
+            Job::Skip(..) | Job::Abort(..) | Job::Quit(_) => false,
+        }
+    }
+
+    fn run(
+        &self,
+        target: &Target,
+        context: &RemoteContext,
+        emit: &mut dyn FnMut(ProgressEvent),
+    ) -> gitext_git::Result<OperationResult> {
+        let runner = &target.runner;
+        match self {
+            Job::Merge(options) => merge(runner, options, context, emit),
+            Job::CherryPick(options) => cherry_pick(runner, options, context, emit),
+            Job::Revert(options) => revert(runner, options, context, emit),
+            Job::Continue {
+                operation, options, ..
+            } => continue_operation(runner, *operation, options, context, emit),
+            Job::Skip(operation, staged) => {
+                skip_operation(runner, *operation, *staged, context, emit)
+            }
+            Job::Abort(operation, staged) => {
+                abort_operation(runner, *operation, *staged, context, emit)
+            }
+            Job::Quit(operation) => quit_operation(runner, *operation, context, emit),
+        }
+    }
+}
+
+/// What a command made.
+pub(crate) struct Done {
+    result: gitext_git::Result<OperationResult>,
+    /// There is something for the commit dialog to commit.
+    commit: bool,
+    /// The command did not return: an autostash is waiting.
+    pending: bool,
+    error: Option<String>,
+}
+
+impl CommandResult for Done {
+    fn end(&self) -> End {
+        match &self.result {
+            Ok(r) if r.result.success() && r.outcome != GitOutcome::Failed => End::Succeeded,
+            Err(GitError::Cancelled) => End::Aborted,
+            _ => End::Failed,
+        }
+    }
+
+    fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
+fn run_job(
+    target: &Target,
+    job: &Job,
+    context: &RemoteContext,
+    emit: &mut dyn FnMut(ProgressEvent),
+) -> Done {
+    let result = job.run(target, context, emit);
+    let runner = &target.runner;
+    let mut commit = false;
+    let mut pending = false;
+    match &result {
+        Ok(r) => {
+            // git takes no message for a squash: hand it to the commit dialog the way git does.
+            if let Job::Merge(o) = job
+                && o.squash
+                && matches!(r.outcome, GitOutcome::Finished | GitOutcome::Conflicts)
+                && let Some(message) = o.message.as_ref().filter(|m| !m.trim().is_empty())
+            {
+                write_merge_message(target, message);
+            }
+            if job.wants_commit() && matches!(r.outcome, GitOutcome::Finished | GitOutcome::Stopped)
+            {
+                let merging = r
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.operation == Operation::Merge);
+                commit = merging
+                    || status(runner, &StatusOptions::default())
+                        .is_ok_and(|s| s.staged_files().next().is_some());
+            }
+        }
+        Err(_) => pending = pending_autostash(runner).ok().flatten().is_some(),
+    }
+    let error = match &result {
+        Err(GitError::Cancelled) | Ok(_) => None,
+        Err(e) => Some(error_text(e)),
+    };
+    Done {
+        result,
+        commit,
+        pending,
+        error,
+    }
+}
+
+fn write_merge_message(target: &Target, message: &str) {
+    let Ok(out) = target
+        .runner
+        .run_ok(["rev-parse", "--git-path", "MERGE_MSG"])
+    else {
+        return;
+    };
+    let path = target.work_tree.join(out.stdout_lossy().trim_end());
+    let _ = std::fs::write(path, format!("{}\n", message.trim_end()));
+}
+
+pub(crate) fn error_text(error: &GitError) -> String {
+    match error {
+        GitError::Failed { stderr, .. } if !stderr.is_empty() => stderr.clone(),
+        GitError::Io(e) if e.kind() == std::io::ErrorKind::InvalidInput => e.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// What the user asked of the operation in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verb {
+    Continue,
+    Skip,
+    Abort,
+    Quit,
+}
+
+enum Event {
+    Loaded(Result<DialogData, String>),
+    /// The state now, and the files staged.
+    State(
+        Verb,
+        Operation,
+        Result<(Option<OperationState>, Vec<String>), String>,
+    ),
+    Saved(Result<String, String>),
+}
+
+enum Question {
+    Abort(Box<OperationState>),
+    Skip(Box<OperationState>),
+    Quit(Box<OperationState>),
+    /// Abort or skip would drop changes staged before the operation.
+    Protect {
+        verb: Verb,
+        operation: Operation,
+        staged: Vec<String>,
+    },
+    Discard {
+        verb: Verb,
+        operation: Operation,
+        staged: Vec<String>,
+    },
+    Resolve {
+        title: &'static str,
+        text: String,
+    },
+    /// An autostash is waiting; with `commit` the commit dialog would apply it.
+    Autostash {
+        commit: bool,
+    },
+}
+
+struct Session {
+    target: Target,
+    /// What the progress box says while a dialog's data is read.
+    loading: Option<&'static str>,
+    /// A thread is reading the state or saving the autostash.
+    reading: bool,
+    dialog: Option<OpDialog>,
+    question: Option<Question>,
+    job: Option<Job>,
+    /// Whether the dialog was drawn in the last frame.
+    drawn: bool,
+    events: (Sender<Event>, Receiver<Event>),
+}
+
+/// The merge, cherry-pick, revert, continue, skip or abort in progress.
+pub(crate) struct SequencerOps {
+    session: Option<Session>,
+    config_dir: Option<ConfigDir>,
+    prefs: OperationPrefs,
+    /// "Keep dialog open", as of the last frame.
+    keep_open: bool,
+    runner: CommandRunner<Done>,
+}
+
+impl SequencerOps {
+    pub(crate) fn new(config_dir: Option<ConfigDir>, prefs: OperationPrefs) -> Self {
+        Self {
+            session: None,
+            config_dir,
+            prefs,
+            keep_open: true,
+            runner: CommandRunner::new(),
+        }
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.runner.is_running()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.loading.is_some() || s.reading)
+    }
+
+    pub(crate) fn log(&self) -> Option<&str> {
+        self.runner.log()
+    }
+
+    pub(crate) fn hidden(&mut self) {
+        self.runner.hidden();
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        self.runner.shutdown();
+    }
+
+    pub(crate) fn retain(&mut self, work_tree: Option<&Path>) {
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| Some(s.target.work_tree.as_path()) != work_tree)
+        {
+            self.runner.cancel();
+            self.session = None;
+        }
+    }
+
+    pub(crate) fn run(&mut self, target: Target, command: OpCommand) -> Outcome {
+        let mut out = Outcome::default();
+        if self.session.is_some() {
+            return out;
+        }
+        let mut session = Session {
+            target,
+            loading: None,
+            reading: false,
+            dialog: None,
+            question: None,
+            job: None,
+            drawn: false,
+            events: mpsc::channel(),
+        };
+        let spawned = match command {
+            OpCommand::Merge { branch } => {
+                let prefs = self.prefs;
+                load(&mut session, "Reading the branches…", move |runner| {
+                    DialogData::merge(runner, branch, prefs)
+                })
+            }
+            OpCommand::CherryPick { commit } => {
+                let prefs = self.prefs;
+                load(&mut session, "Reading the commit…", move |runner| {
+                    DialogData::pick(runner, commit, false, prefs)
+                })
+            }
+            OpCommand::Revert { commit } => {
+                let prefs = self.prefs;
+                load(&mut session, "Reading the commit…", move |runner| {
+                    DialogData::pick(runner, commit, true, prefs)
+                })
+            }
+            OpCommand::OfferResolve { title, text } => {
+                session.question = Some(Question::Resolve { title, text });
+                Ok(())
+            }
+            OpCommand::Continue(operation) => read_state(&mut session, Verb::Continue, operation),
+            OpCommand::Skip(operation) => read_state(&mut session, Verb::Skip, operation),
+            OpCommand::Abort(operation) => read_state(&mut session, Verb::Abort, operation),
+            OpCommand::EndAndKeep(operation) => read_state(&mut session, Verb::Quit, operation),
+            // The other controllers' commands.
+            OpCommand::ResetCurrent { .. }
+            | OpCommand::ResetAnother { .. }
+            | OpCommand::ResolveConflicts => return out,
+        };
+        match spawned {
+            Ok(()) => self.session = Some(session),
+            Err(e) => out.message = Some(("Git Extensions", e, Icon::Warning)),
+        }
+        out
+    }
+
+    pub(crate) fn poll(&mut self) -> Outcome {
+        let mut out = Outcome::default();
+        while let Some(session) = &mut self.session
+            && let Ok(event) = session.events.1.try_recv()
+        {
+            match event {
+                Event::Loaded(data) => {
+                    session.loading = None;
+                    match data {
+                        Ok(data) => session.dialog = Some(OpDialog::new(data)),
+                        Err(e) => out.message = Some(("Git Extensions", e, Icon::Warning)),
+                    }
+                }
+                Event::State(verb, operation, read) => {
+                    session.reading = false;
+                    self.asked(verb, operation, read, &mut out);
+                }
+                Event::Saved(saved) => {
+                    session.reading = false;
+                    out.reload = true;
+                    out.message = Some(match saved {
+                        Ok(id) => (
+                            "Autostash",
+                            format!("The changes are in the stash list now ({id})."),
+                            Icon::Information,
+                        ),
+                        Err(e) => ("Autostash", e, Icon::Warning),
+                    });
+                }
+            }
+        }
+        if let Some(done) = self.runner.poll() {
+            self.finished(done, &mut out);
+        }
+        self.drop_finished();
+        out
+    }
+
+    /// The state is known: ask, or go on.
+    fn asked(
+        &mut self,
+        verb: Verb,
+        operation: Operation,
+        read: Result<(Option<OperationState>, Vec<String>), String>,
+        out: &mut Outcome,
+    ) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let (state, staged) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                out.message = Some((operation_title(operation), e, Icon::Warning));
+                return;
+            }
+        };
+        let Some(state) = state.filter(|s| s.operation == operation) else {
+            out.reload = true;
+            let text = format!("There is no {} in progress any more.", operation.name());
+            out.message = Some((operation_title(operation), text, Icon::Information));
+            return;
+        };
+        let protect = state.staged_before && !state.unstarted;
+        match verb {
+            Verb::Continue if state.conflicts => {
+                session.question = Some(Question::Resolve {
+                    title: "Merge conflicts",
+                    text: "There are unresolved merge conflicts, solve them first.\n\nSolve them \
+                           now?"
+                        .to_owned(),
+                });
+            }
+            // The message of a merge is the user's to check.
+            Verb::Continue if operation == Operation::Merge => out.open_commit = true,
+            Verb::Continue => {
+                let job = Job::Continue {
+                    operation,
+                    options: ContinueOptions {
+                        message: None,
+                        allow_empty: state.empty,
+                    },
+                    no_commit: state.no_commit,
+                };
+                self.start(job, out);
+            }
+            Verb::Skip | Verb::Abort if protect => {
+                session.question = Some(Question::Protect {
+                    verb,
+                    operation,
+                    staged,
+                });
+            }
+            Verb::Skip => session.question = Some(Question::Skip(Box::new(state))),
+            Verb::Abort => session.question = Some(Question::Abort(Box::new(state))),
+            Verb::Quit => session.question = Some(Question::Quit(Box::new(state))),
+        }
+    }
+
+    /// Run `job` in the process window.
+    fn start(&mut self, job: Job, out: &mut Outcome) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let window = Window {
+            title: job.command_line(),
+            command: job.command_line(),
+            aborted_text: "Aborted",
+        };
+        let target = session.target.clone();
+        let wake = std::sync::Arc::clone(&target.wake);
+        session.job = Some(job.clone());
+        let spawned =
+            self.runner
+                .start("git-operation", Some(window), wake, move |context, emit| {
+                    run_job(&target, &job, &context, emit)
+                });
+        if let Err(e) = spawned {
+            session.job = None;
+            out.message = Some(("Git Extensions", e, Icon::Warning));
+        }
+    }
+
+    /// The command in the process window ended.
+    fn finished(&mut self, done: Done, out: &mut Outcome) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let Some(job) = session.job.take() else {
+            return;
+        };
+        out.reload = true;
+        let title = job.title();
+        let result = match done.result {
+            Ok(result) => result,
+            Err(GitError::Cancelled) => {
+                // The window says "Aborted"; the notice shows what git left behind.
+                session.dialog = None;
+                if done.pending {
+                    session.question = Some(Question::Autostash { commit: false });
+                }
+                return;
+            }
+            Err(e) => {
+                self.runner.close_window();
+                out.message = Some((title, error_text(&e), Icon::Warning));
+                if done.pending {
+                    session.question = Some(Question::Autostash { commit: false });
+                }
+                return;
+            }
+        };
+        let in_progress = result.state.is_some();
+        // A failed command leaves its dialog, to choose something else.
+        if result.outcome != GitOutcome::Failed || in_progress {
+            session.dialog = None;
+        }
+        if !self.keep_open && self.runner.window_succeeded() {
+            self.runner.close_window();
+        }
+        match result.outcome {
+            GitOutcome::Conflicts => {
+                let text = if in_progress {
+                    "There are unresolved merge conflicts.\n\nSolve them now?".to_owned()
+                } else if result.squash {
+                    let mut text = "The squash merge has conflicts. git keeps no merge in \
+                                    progress for it: solve them, then commit."
+                        .to_owned();
+                    if result.pending_autostash.is_some() {
+                        text += " The commit also applies your changes that were set aside \
+                                 (autostash).";
+                    }
+                    text + "\n\nSolve the conflicts now?"
+                } else {
+                    "Your uncommitted changes conflicted when they were applied again. They are \
+                     also kept as an entry of the stash list.\n\nSolve the conflicts now?"
+                        .to_owned()
+                };
+                session.question = Some(Question::Resolve {
+                    title: "Merge conflicts",
+                    text,
+                });
+            }
+            GitOutcome::Finished if result.pending_autostash.is_some() => {
+                session.question = Some(Question::Autostash {
+                    commit: done.commit,
+                });
+            }
+            GitOutcome::Finished | GitOutcome::Stopped => out.open_commit |= done.commit,
+            GitOutcome::Empty => {
+                let text = "The commit would be empty: its changes are there already.\n\n\
+                            Above the history, \"Skip\" leaves it out and \"Continue\" records an \
+                            empty commit."
+                    .to_owned();
+                out.message = Some((title, text, Icon::Information));
+            }
+            GitOutcome::Failed => {}
+        }
+    }
+
+    pub(crate) fn show(&mut self, ctx: &Context, keep_open: bool) -> Outcome {
+        self.keep_open = keep_open;
+        let mut out = Outcome::default();
+        let Some(session) = &mut self.session else {
+            return out;
+        };
+        if let Some(text) = session.loading {
+            dialogs::progress(ctx, text);
+            return out;
+        }
+        // What lies under another window takes no keys.
+        let covered = self.runner.has_window() || session.question.is_some();
+        // One new window per frame, the lowest first (see `CommandRunner::show_window`).
+        let mut result = DialogResult::Open;
+        let mut hold = false;
+        if let Some(dialog) = &mut session.dialog {
+            result = dialog.show(ctx, covered);
+            hold = !session.drawn;
+        }
+        session.drawn = session.dialog.is_some();
+        let keep = self
+            .runner
+            .show_window(ctx, keep_open, session.question.is_some(), &mut hold);
+        out.keep_dialog_open = keep;
+        let mut answer = None;
+        if hold {
+            ctx.request_repaint();
+        } else if let Some(question) = &session.question {
+            answer = ask(ctx, question);
+        } else {
+            self.runner.show_prompt(ctx);
+        }
+        if let Some(keep) = keep {
+            self.keep_open = keep;
+            if !keep && self.runner.window_succeeded() {
+                self.runner.close_window();
+            }
+        }
+        if !covered {
+            match result {
+                DialogResult::Open => {}
+                DialogResult::Close => {
+                    session.dialog = None;
+                    ctx.request_repaint();
+                }
+                DialogResult::Submit(job) => {
+                    self.remember(&job);
+                    self.start(job, &mut out);
+                    ctx.request_repaint();
+                }
+            }
+        }
+        if let Some(answer) = answer {
+            self.answered(answer, &mut out);
+            ctx.request_repaint();
+        }
+        self.drop_finished();
+        out
+    }
+
+    /// Keep the choices of a submitted dialog for the next time.
+    fn remember(&mut self, job: &Job) {
+        let mut prefs = self.prefs;
+        match job {
+            Job::Merge(o) => {
+                prefs.merge_no_commit = o.no_commit;
+                prefs.merge_no_ff = !o.fast_forward;
+            }
+            Job::CherryPick(o) => {
+                prefs.pick_commit = o.commit;
+                prefs.pick_reference = o.add_reference;
+            }
+            Job::Revert(o) => prefs.revert_commit = o.commit,
+            Job::Continue { .. } | Job::Skip(..) | Job::Abort(..) | Job::Quit(_) => return,
+        }
+        self.prefs = prefs;
+        if let Some(dir) = &self.config_dir {
+            // The reset dialogs keep theirs in the same file.
+            let mut saved = OperationPrefs::load(dir);
+            saved.merge_no_commit = prefs.merge_no_commit;
+            saved.merge_no_ff = prefs.merge_no_ff;
+            saved.pick_commit = prefs.pick_commit;
+            saved.pick_reference = prefs.pick_reference;
+            saved.revert_commit = prefs.revert_commit;
+            saved.save(dir);
+        }
+    }
+
+    fn answered(&mut self, answer: Option<usize>, out: &mut Outcome) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let first = answer == Some(0);
+        match session.question.take() {
+            None => {}
+            Some(Question::Abort(state)) if first => {
+                let job = Job::Abort(state.operation, StagedWork::Protect);
+                self.start(job, out);
+            }
+            Some(Question::Skip(state)) if first => {
+                let job = Job::Skip(state.operation, StagedWork::Protect);
+                self.start(job, out);
+            }
+            Some(Question::Quit(state)) if first => self.start(Job::Quit(state.operation), out),
+            Some(Question::Protect {
+                verb,
+                operation,
+                staged,
+            }) => match answer {
+                Some(0) => self.start(Job::Quit(operation), out),
+                Some(1) => {
+                    session.question = Some(Question::Discard {
+                        verb,
+                        operation,
+                        staged,
+                    });
+                }
+                _ => {}
+            },
+            Some(Question::Discard {
+                verb, operation, ..
+            }) if first => {
+                let job = if verb == Verb::Skip {
+                    Job::Skip(operation, StagedWork::Discard)
+                } else {
+                    Job::Abort(operation, StagedWork::Discard)
+                };
+                self.start(job, out);
+            }
+            Some(Question::Resolve { .. }) if first => {
+                self.runner.close_window();
+                session.dialog = None;
+                out.resolve = true;
+            }
+            Some(Question::Autostash { commit }) => {
+                // With a commit to make, "Commit" comes first.
+                let save = if commit { Some(1) } else { Some(0) };
+                if commit && first {
+                    self.runner.close_window();
+                    out.open_commit = true;
+                } else if answer == save {
+                    let tx = session.events.0.clone();
+                    let spawned = session.target.spawn(tx, |runner| {
+                        Event::Saved(
+                            save_pending_autostash(runner)
+                                .map(|id| id.short(10))
+                                .map_err(|e| error_text(&e)),
+                        )
+                    });
+                    match spawned {
+                        Ok(()) => session.reading = true,
+                        Err(e) => out.message = Some(("Autostash", e, Icon::Warning)),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn drop_finished(&mut self) {
+        if !self.runner.is_running()
+            && !self.runner.has_window()
+            && self.session.as_ref().is_some_and(|s| {
+                s.loading.is_none() && !s.reading && s.dialog.is_none() && s.question.is_none()
+            })
+        {
+            self.session = None;
+        }
+    }
+}
+
+/// Read what a dialog shows, off the UI thread.
+fn load(
+    session: &mut Session,
+    text: &'static str,
+    read: impl FnOnce(&gitext_git::GitRunner) -> Result<DialogData, String> + Send + 'static,
+) -> Result<(), String> {
+    session.loading = Some(text);
+    let tx = session.events.0.clone();
+    session
+        .target
+        .spawn(tx, move |runner| Event::Loaded(read(runner)))
+}
+
+/// Read what a continue, skip, abort or quit asks about.
+fn read_state(session: &mut Session, verb: Verb, operation: Operation) -> Result<(), String> {
+    session.reading = true;
+    let tx = session.events.0.clone();
+    session.target.spawn(tx, move |runner| {
+        let read = operation_state(runner)
+            .and_then(|state| {
+                let staged = match &state {
+                    Some(s) if s.staged_before => status(runner, &StatusOptions::default())?
+                        .staged_files()
+                        .map(|e| e.path.display().to_string())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                Ok((state, staged))
+            })
+            .map_err(|e| error_text(&e));
+        Event::State(verb, operation, read)
+    })
+}
+
+fn file_list(files: &[String]) -> String {
+    const SHOWN: usize = 20;
+    let mut text: String = files
+        .iter()
+        .take(SHOWN)
+        .map(|f| format!("\n  {f}"))
+        .collect();
+    if files.len() > SHOWN {
+        text += &format!("\n  … and {} more", files.len() - SHOWN);
+    }
+    text
+}
+
+/// What aborting `state` throws away.
+fn abort_text(state: &OperationState) -> String {
+    let name = state.operation.name();
+    if state.unstarted {
+        let mut text = "The rebase never started. Aborting only forgets it: your files stay as \
+                        they are."
+            .to_owned();
+        if state.partly_changed {
+            text += "\n\nWarning: the work tree may be partly changed, because git was stopped \
+                     while it checked out the new base. Look at the changes before you go on.";
+        }
+        return text;
+    }
+    let mut text = match state.operation {
+        Operation::Merge => "Abort the merge?\n\nConflict resolutions and other changes made \
+                             since it started are discarded."
+            .to_owned(),
+        Operation::Rebase => "Abort the rebase?\n\nThe branch goes back to where it was. All \
+                              uncommitted changes of tracked files, conflict resolutions \
+                              included, are discarded."
+            .to_owned(),
+        _ => format!(
+            "Abort the {name}?\n\nHEAD goes back to where it was before the {name} started. \
+             Conflict resolutions and changes made since it stopped are discarded."
+        ),
+    };
+    if state.autostash {
+        text += "\n\nThe changes set aside by the autostash are applied again.";
+    }
+    text
+}
+
+/// Draw `question`; `Some` once a button was clicked or it was closed.
+fn ask(ctx: &Context, question: &Question) -> Option<Option<usize>> {
+    let choose = |title: &str, text: &str, icon, buttons: &[(&str, bool)], default| {
+        dialogs::choose(ctx, title, text, icon, None, buttons, default)
+    };
+    match question {
+        Question::Abort(state) => {
+            let title = format!("Abort {}", state.operation.name());
+            let button = format!("Abort the {}", state.operation.name());
+            let buttons = [(button.as_str(), true), ("Cancel", true)];
+            choose(&title, &abort_text(state), Icon::Warning, &buttons, 1)
+        }
+        Question::Skip(state) => {
+            let what = match (&state.current, &state.subject) {
+                (Some(id), Some(subject)) => format!("{} \"{subject}\"", id.short(10)),
+                _ => "the current step".to_owned(),
+            };
+            let text = format!(
+                "Skip {what}?\n\nThe commit is left out. Conflict resolutions and uncommitted \
+                 changes of this step are discarded."
+            );
+            let buttons = [("Skip commit", true), ("Cancel", true)];
+            choose("Skip commit", &text, Icon::Warning, &buttons, 1)
+        }
+        Question::Quit(state) => {
+            let name = state.operation.name();
+            let mut text = format!(
+                "End the {name} and keep everything as it is now? Files and staged changes \
+                 stay, conflicts included."
+            );
+            if state.operation == Operation::Merge {
+                text += " A commit made afterwards is not a merge commit.";
+            }
+            if state.remaining > 0 {
+                text += &format!(
+                    "\n\n{} commit(s) still to come are not applied.",
+                    state.remaining
+                );
+            }
+            let buttons = [("End and keep", true), ("Cancel", true)];
+            choose("End and keep", &text, Icon::Warning, &buttons, 1)
+        }
+        Question::Protect {
+            verb,
+            operation,
+            staged,
+        } => {
+            let name = operation.name();
+            let verb = if *verb == Verb::Skip { "Skip" } else { "Abort" };
+            let text = format!(
+                "You had staged changes before this {name} started. git's {} would throw them \
+                 away:{}\n\nEnding the {name} instead keeps everything as it is now.",
+                verb.to_lowercase(),
+                file_list(staged),
+            );
+            let discard = format!("{verb} and discard…");
+            let buttons = [
+                ("End and keep everything", true),
+                (discard.as_str(), true),
+                ("Cancel", true),
+            ];
+            choose("Staged changes", &text, Icon::Warning, &buttons, 2)
+        }
+        Question::Discard { staged, .. } => {
+            let text = format!(
+                "These staged changes, among them what you had staged before the operation \
+                 started, are lost for good:{}\n\nDiscard them?",
+                file_list(staged),
+            );
+            let buttons = [("Discard", true), ("Cancel", true)];
+            choose("Discard staged changes", &text, Icon::Warning, &buttons, 1)
+        }
+        Question::Resolve { title, text } => {
+            let buttons = [("Yes", true), ("No", true)];
+            choose(title, text, Icon::Warning, &buttons, 0)
+        }
+        Question::Autostash { commit } => {
+            let buttons: &[(&str, bool)] = if *commit {
+                &[
+                    ("Commit", true),
+                    ("Save to stash list", true),
+                    ("Later", true),
+                ]
+            } else {
+                &[("Save to stash list", true), ("Later", true)]
+            };
+            let mut text = "Your uncommitted changes were set aside (autostash). They are \
+                            neither in the work tree nor in the stash list."
+                .to_owned();
+            if *commit {
+                text += " Committing applies them again.";
+            } else {
+                text += " Save them to the stash list?";
+            }
+            choose("Autostash", &text, Icon::Warning, buttons, 0)
+        }
+    }
+}

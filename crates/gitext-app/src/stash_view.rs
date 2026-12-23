@@ -29,7 +29,7 @@ pub(crate) fn show(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader, keys: 
         w.stale = false;
     }
     // What the buttons show has to be what the repository has, and only one action runs.
-    let idle = !w.is_modal() && !w.is_reading();
+    let idle = !w.is_modal() && !w.is_reading() && !w.is_blocked();
     if keys && !w.is_modal() {
         newer_or_older(ui, w);
     }

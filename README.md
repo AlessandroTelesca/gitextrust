@@ -44,10 +44,9 @@ All five phases are built. This is still not the whole of Git Extensions. The me
 follow it, so you will also see entries for things that do nothing yet: menu entries are greyed out,
 and toolbar buttons say "not implemented yet" in their tooltips. Still missing, among others:
 
-- merge, rebase (other than pull with rebase), cherry-pick, revert and reset of a branch
+- rebase (other than pull with rebase)
 - creating a repository, and managing remotes
 - pushing multiple branches at once
-- a mergetool: solve conflicts in an editor or with `git mergetool`, then stage the files
 - submodule and worktree management
 - a settings dialog
 
@@ -107,7 +106,8 @@ answer it is light.
 - Unstaged and staged file lists with the diff of the selected file.
 - Stage and unstage whole files or selected lines (`S` and `U`), and reset them (`R`).
 - Commit and amend, with support for `commit.template`.
-- A banner for merge conflicts. Symbolic links and submodules are staged as whole files only.
+- A banner for merge conflicts that opens the conflicts dialog. Symbolic links and submodules are
+  staged as whole files only.
 
 ### Branches
 
@@ -116,6 +116,18 @@ answer it is light.
 - Checkout of a local branch, of a remote branch with tracking, or of a commit as a detached head.
   Local changes can be kept, merged, stashed (with an offer to apply them again) or reset.
 - A warning before deleting a branch that is not merged.
+
+### Merge, cherry-pick, revert and reset
+
+- **Merge** (Ctrl+M, the Commands menu and the context menus): fast forward or merge commit, squash,
+  without commit, strategy, unrelated histories, message, log and autostash.
+- **Cherry pick** and **revert** of one commit, with the choice of the parent for a merge commit.
+- **Reset** the current branch (soft, mixed, keep, merge or hard) or another one. A hard reset first
+  lists what is lost; afterwards you are told where the branch was.
+- A bar above the history while a merge, rebase, cherry-pick or revert is in progress, started here
+  or in a terminal, to continue, skip, abort or end it keeping everything.
+- **Resolve merge conflicts:** open your graphical merge tool (`merge.tool`), take one side or the
+  base, delete or keep, mark as solved, or save a version to a file.
 
 ### Stashes
 

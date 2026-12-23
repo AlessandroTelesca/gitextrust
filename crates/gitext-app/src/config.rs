@@ -37,11 +37,11 @@ impl ConfigDir {
         &self.0
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub(crate) fn file(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 
-    fn write(&self, name: &str, text: &str) -> std::io::Result<()> {
+    pub(crate) fn write(&self, name: &str, text: &str) -> std::io::Result<()> {
         fs::create_dir_all(&self.0)?;
         fs::write(self.file(name), text)
     }

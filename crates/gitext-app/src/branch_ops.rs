@@ -128,6 +128,8 @@ enum Event {
     NameRefused(String, String),
     ConfirmReset(CheckoutRequest, String),
     ConfirmDelete(Vec<String>),
+    /// The stash was applied with conflicts and is kept.
+    PopConflicts(String),
     CheckedOut {
         stashed: bool,
         conflicts: bool,
@@ -163,6 +165,8 @@ pub(crate) struct Outcome {
     pub(crate) reload: bool,
     /// A message box: title, text and icon.
     pub(crate) message: Option<(&'static str, String, Icon)>,
+    /// Conflicts were left behind: the title and text of the question whether to solve them.
+    pub(crate) resolve: Option<(&'static str, String)>,
 }
 
 /// The state of the branch actions.
@@ -301,7 +305,15 @@ fn perform(runner: &GitRunner, request: Request) -> Event {
             Ok(_) => rename_branch(runner, &old, &new, false).map(|()| Event::Changed),
         },
         Request::Delete { names, confirmed } => delete(runner, names, confirmed),
-        Request::PopStash => stash_pop(runner).map(|_| Event::Changed),
+        Request::PopStash => match stash_pop(runner) {
+            Ok(_) => Ok(Event::Changed),
+            Err(e)
+                if status(runner, &StatusOptions::default()).is_ok_and(|s| s.has_conflicts()) =>
+            {
+                Ok(Event::PopConflicts(error_text(e)))
+            }
+            Err(e) => Err(e),
+        },
     };
     let mut event = result.unwrap_or_else(|e| Event::Failed(title, error_text(e), None));
     if let Event::Failed(_, _, refs) = &mut event {
@@ -533,12 +545,11 @@ impl BranchOps {
                     out.reload = true;
                     session.dialog = None;
                     if conflicts {
-                        out.message = Some((
+                        out.resolve = Some((
                             "Checkout branch",
                             "The branch was checked out, but your local changes could not be \
-                             merged into it. Solve the merge conflicts and commit."
+                             merged into it.\n\nSolve the merge conflicts now?"
                                 .to_owned(),
-                            Icon::Warning,
                         ));
                     }
                     if stashed {
@@ -552,6 +563,14 @@ impl BranchOps {
                 Event::Changed => {
                     out.reload = true;
                     session.dialog = None;
+                }
+                Event::PopConflicts(text) => {
+                    out.reload = true;
+                    session.dialog = None;
+                    let text = format!(
+                        "{text}\n\nThe stash entry is kept.\n\nSolve the merge conflicts now?"
+                    );
+                    out.resolve = Some(("Auto stash", text));
                 }
                 Event::Failed(title, text, refs) => {
                     out.reload = true;
