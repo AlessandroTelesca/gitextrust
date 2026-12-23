@@ -7262,6 +7262,22 @@ fn a_menu_scrolls_to_the_entry_the_keys_highlight() {
     assert_eq!(seen.len(), enabled, "{seen:?}");
 }
 
+#[test]
+fn a_click_beside_a_dialog_leaves_it_and_what_was_typed() {
+    let dir = make_topic_repo("op-click-beside");
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Topic file", "Create new tag here...");
+    replace_text(&mut h, "Tag name", "typed");
+    let aside = egui::pos2(5.0, 300.0);
+    h.drag_at(aside);
+    h.step();
+    h.drop_at(aside);
+    h.run();
+    assert_eq!(value_of(&h, "Tag name"), "typed");
+    key(&mut h, Key::Escape);
+    assert!(!has(&h, Role::TextInput, "Tag name"));
+}
+
 /// The top edge of the dialog with the close button in its caption.
 fn caption_top(h: &Harness<'_, GitExtApp>) -> f64 {
     h.query_all_by_role_and_label(Role::Button, "Close")

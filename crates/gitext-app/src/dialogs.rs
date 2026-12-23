@@ -15,9 +15,9 @@
 use std::path::{Path, PathBuf};
 
 use egui::{
-    Align, Align2, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Modal, Popup,
-    PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, Ui, UiBuilder, pos2,
-    vec2,
+    Align, Align2, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Modal, Modifiers,
+    Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, Ui, UiBuilder,
+    pos2, vec2,
 };
 use gitext_git::{RepoInfo, discover};
 use gitext_ui::theme::{metrics, palette};
@@ -176,7 +176,12 @@ fn show_dialog<T>(
                 })
                 .inner
         });
-    let close = close_button || modal.should_close();
+    // Not `modal.should_close()`: a click beside the dialog would throw away what was typed.
+    // Escape closes the top one only, and an open drop-down before it.
+    let escape = modal.is_top_modal
+        && !modal.any_popup_open
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let close = close_button || escape || modal.response.should_close();
     let height = modal.response.rect.height();
     (modal.inner, close, height)
 }
