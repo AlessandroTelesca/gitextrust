@@ -1,9 +1,12 @@
 //! Cherry-pick and revert, their stops, continue, skip and abort.
 
+use std::path::Path;
+use std::time::{Duration, Instant};
+
 use gitext_git::{
-    CherryPickOptions, ContinueOptions, Operation, OperationResult, Outcome, RevertOptions, Side,
-    StagedWork, abort_operation, cherry_pick, continue_operation, prepared_message, quit_operation,
-    revert, side_labels, skip_operation,
+    CherryPickOptions, CommitOptions, ContinueOptions, GitError, Operation, OperationResult,
+    Outcome, RemoteContext, RevertOptions, Side, StagedWork, abort_operation, cherry_pick, commit,
+    continue_operation, prepared_message, quit_operation, revert, side_labels, skip_operation,
 };
 
 use super::ops::{Fx, context, diverged, expect, refused, runner, state_of};
@@ -772,4 +775,536 @@ fn a_conflict_rerere_solves_stops_ready_to_continue() {
     let result = fx.resume(Operation::CherryPick, &ContinueOptions::default());
     expect(&result, Outcome::Finished);
     assert_eq!(fx.read("f"), "solved\n");
+}
+
+/// A hook that runs `body`.
+fn hook(fx: &Fx, name: &str, body: &str) {
+    let path = fx.path(&format!(".git/hooks/{name}"));
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+fn unhook(fx: &Fx, name: &str) {
+    std::fs::remove_file(fx.path(&format!(".git/hooks/{name}"))).unwrap();
+}
+
+/// Commits the index as the app's commit dialog does.
+fn app_commit(fx: &Fx) {
+    let options = CommitOptions {
+        message: prepared_message(&fx.runner).unwrap().unwrap(),
+        ..CommitOptions::default()
+    };
+    commit(&fx.runner, &options).unwrap();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// `continue_operation` makes the commit.
+    Continue,
+    /// `git commit` as from a terminal, then continue.
+    ByHand,
+    /// The app's `commit()`, then continue.
+    ByApp,
+}
+
+#[test]
+fn a_refused_step_that_then_conflicts_runs_once() {
+    for how in [How::Continue, How::ByHand, How::ByApp] {
+        for commit_each in [true, false] {
+            for operation in [Operation::CherryPick, Operation::Revert] {
+                let case = format!("{how:?} {commit_each} {operation:?}");
+                let matrix = Matrix::new(operation, commit_each, Some(0));
+                matrix.block(0);
+                let result = matrix.start();
+                expect(&result, Outcome::Failed);
+                assert!(state_of(&result).not_applied, "{case}");
+                matrix.unblock(0);
+                let fx = &matrix.fx;
+                let result = fx.resume(operation, &ContinueOptions::default());
+                expect(&result, Outcome::Conflicts);
+                assert!(!state_of(&result).not_applied, "{case}");
+                fx.solve(&matrix.file(0), "solved\n");
+                match how {
+                    How::Continue => {}
+                    How::ByHand => {
+                        fx.git(&["commit", "-q", "--no-edit"]);
+                    }
+                    How::ByApp => app_commit(fx),
+                }
+                if let Some(state) = fx.state() {
+                    assert!(!state.not_applied, "{case}");
+                }
+                let result = fx.resume(operation, &ContinueOptions::default());
+                assert!(
+                    matches!(result.outcome, Outcome::Finished | Outcome::Stopped),
+                    "{case}: {}",
+                    result.result.output_log
+                );
+                assert_eq!(fx.read(&matrix.file(0)), "solved\n", "{case}");
+                assert_eq!(fx.read(&matrix.file(1)), matrix.applied(1), "{case}");
+                assert_eq!(fx.read(&matrix.file(2)), matrix.applied(2), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_step_refused_for_staged_changes_runs_after_they_are_committed() {
+    for operation in [Operation::CherryPick, Operation::Revert] {
+        let mut matrix = Matrix::new(operation, true, None);
+        matrix.fx.write("staged", "s\n");
+        matrix.fx.git(&["add", "staged"]);
+        expect(&matrix.start(), Outcome::Failed);
+        assert!(matrix.fx.state().unwrap().not_applied);
+        matrix.fx.commit("mine");
+        assert!(matrix.fx.state().unwrap().not_applied);
+        let result = matrix.fx.resume(operation, &ContinueOptions::default());
+        expect(&result, Outcome::Finished);
+        for step in 0..3 {
+            assert_eq!(matrix.fx.read(&matrix.file(step)), matrix.applied(step));
+        }
+
+        // The same, staged after the step was refused for something else.
+        let mut matrix = Matrix::new(operation, true, None);
+        matrix.block(0);
+        expect(&matrix.start(), Outcome::Failed);
+        matrix.unblock(0);
+        matrix.fx.write("staged", "s\n");
+        matrix.fx.git(&["add", "staged"]);
+        let result = matrix.fx.resume(operation, &ContinueOptions::default());
+        expect(&result, Outcome::Failed);
+        assert!(state_of(&result).not_applied);
+        matrix.fx.commit("mine");
+        let result = matrix.fx.resume(operation, &ContinueOptions::default());
+        expect(&result, Outcome::Finished);
+        for step in 0..3 {
+            assert_eq!(matrix.fx.read(&matrix.file(step)), matrix.applied(step));
+        }
+    }
+}
+
+#[test]
+fn a_signing_failure_at_a_step_that_was_refused_before_does_not_run_it_twice() {
+    let matrix = Matrix::new(Operation::Revert, true, None);
+    let fx = &matrix.fx;
+    let start = fx.head();
+    matrix.block(0);
+    expect(&matrix.start(), Outcome::Failed);
+    matrix.unblock(0);
+    fx.git(&["config", "commit.gpgsign", "true"]);
+    fx.git(&["config", "gpg.program", "false"]);
+    let result = fx.resume(Operation::Revert, &ContinueOptions::default());
+    expect(&result, Outcome::Failed);
+    assert!(!state_of(&result).not_applied);
+    fx.git(&["config", "commit.gpgsign", "false"]);
+    app_commit(fx);
+    let result = fx.resume(Operation::Revert, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.subjects(&format!("{start}..")).len(), 3);
+}
+
+#[test]
+fn a_revert_that_was_applied_is_not_taken_for_refused() {
+    // Signing fails: the revert is staged, without `REVERT_HEAD`.
+    let matrix = Matrix::new(Operation::Revert, true, None);
+    let fx = &matrix.fx;
+    let start = fx.head();
+    // git remembers for the whole sequence that it signs, so the program is mended later.
+    let gpg = fx.path(".git/fake-gpg");
+    let signs = fx.path(".git/signs");
+    std::fs::write(
+        &gpg,
+        format!(
+            "#!/bin/sh\ncat >/dev/null; [ -e '{}' ] || exit 1\n\
+             printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'\n\
+             echo '[GNUPG:] SIG_CREATED ' >&2\n",
+            signs.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gpg, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fx.git(&["config", "commit.gpgsign", "true"]);
+    fx.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+    let result = matrix.start();
+    expect(&result, Outcome::Failed);
+    assert!(!state_of(&result).not_applied);
+    std::fs::write(signs, "").unwrap();
+    fx.git(&["commit", "-q", "--no-edit"]);
+    let result = fx.resume(Operation::Revert, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.subjects(&format!("{start}..")).len(), 3);
+}
+
+/// Runs `action` and cancels it once `flag` exists.
+fn cancelled(flag: &Path, action: impl FnOnce(&RemoteContext) -> bool + Send) {
+    let context = context();
+    let cancel = context.cancel.clone();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| action(&context));
+        let start = Instant::now();
+        while !flag.exists() && !running.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no hook");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        cancel.cancel();
+        assert!(running.join().unwrap(), "not cancelled");
+    });
+}
+
+#[test]
+fn a_step_cancelled_after_its_commit_is_not_run_again() {
+    for operation in [Operation::CherryPick, Operation::Revert] {
+        for killed in [true, false] {
+            // At the first step of a new operation, and after a continued conflict.
+            for conflict in [None, Some(0)] {
+                let case = format!("{operation:?} killed: {killed} {conflict:?}");
+                let matrix = Matrix::new(operation, true, conflict);
+                let fx = &matrix.fx;
+                let start = fx.head();
+                if conflict.is_some() {
+                    expect(&matrix.start(), Outcome::Conflicts);
+                    fx.solve(&matrix.file(0), "solved\n");
+                    fx.git(&["commit", "-q", "--no-edit"]);
+                }
+                let flag = fx.path(".git/hooked");
+                let body = if killed {
+                    "kill -9 $PPID".to_owned()
+                } else {
+                    format!(": >'{}'; sleep 20", flag.display())
+                };
+                hook(fx, "post-commit", &body);
+                let resume = |context: &RemoteContext| {
+                    if conflict.is_some() {
+                        let options = ContinueOptions::default();
+                        continue_operation(&fx.runner, operation, &options, context, |_| {})
+                    } else {
+                        matrix.run(context)
+                    }
+                };
+                if killed {
+                    resume(&context()).unwrap();
+                } else {
+                    cancelled(&flag, |context| {
+                        matches!(resume(context), Err(GitError::Cancelled))
+                    });
+                }
+                unhook(fx, "post-commit");
+                let state = fx.state().expect("the sequence goes on");
+                assert!(!state.not_applied && !state.empty, "{case}: {state:?}");
+                let options = ContinueOptions {
+                    allow_empty: true,
+                    ..ContinueOptions::default()
+                };
+                let result = fx.resume(operation, &options);
+                expect(&result, Outcome::Finished);
+                assert_eq!(fx.subjects(&format!("{start}..")).len(), 3, "{case}");
+                for step in 1..3 {
+                    assert_eq!(fx.read(&matrix.file(step)), matrix.applied(step), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Three commits, `c1` to `c3`, to be picked or reverted. Step `i` of the sequence changes
+/// [`file(i)`](Self::file); it can be made to conflict there, and to be refused because of an
+/// untracked file.
+struct Matrix {
+    fx: Fx,
+    operation: Operation,
+    commit: bool,
+    /// The commits in the order of the sequence.
+    commits: Vec<String>,
+}
+
+impl Matrix {
+    fn new(operation: Operation, commit: bool, conflict: Option<usize>) -> Matrix {
+        let mut fx = Fx::new();
+        for k in 1..=3 {
+            fx.write(&format!("f{k}"), "base\n");
+            fx.write(&format!("d{k}"), "deleted\n");
+        }
+        fx.git(&["add", "."]);
+        fx.commit("base");
+        fx.git(&["checkout", "-q", "-b", "topic"]);
+        let mut commits = Vec::new();
+        for k in 1..=3 {
+            fx.write(&format!("f{k}"), &format!("c{k}\n"));
+            fx.write(&format!("n{k}"), "new\n");
+            fx.git(&["rm", "-q", &format!("d{k}")]);
+            fx.git(&["add", "."]);
+            commits.push(fx.commit(&format!("c{k}")));
+        }
+        let mut matrix = Matrix {
+            fx,
+            operation,
+            commit,
+            commits,
+        };
+        if operation == Operation::Revert {
+            matrix.commits.reverse();
+        } else {
+            matrix.fx.git(&["checkout", "-q", "main"]);
+            matrix.fx.change("m", "m\n", "main work");
+        }
+        if let Some(step) = conflict {
+            let file = matrix.file(step);
+            matrix.fx.change(&file, "later\n", "later");
+        }
+        matrix
+    }
+
+    /// The number of the commit of step `i`.
+    fn number(&self, step: usize) -> usize {
+        match self.operation {
+            Operation::Revert => 3 - step,
+            _ => step + 1,
+        }
+    }
+
+    fn file(&self, step: usize) -> String {
+        format!("f{}", self.number(step))
+    }
+
+    /// What [`file`](Self::file) of an applied step holds.
+    fn applied(&self, step: usize) -> String {
+        match self.operation {
+            Operation::Revert => "base\n".into(),
+            _ => format!("c{}\n", self.number(step)),
+        }
+    }
+
+    /// The untracked file that keeps step `i` from starting.
+    fn obstacle(&self, step: usize) -> String {
+        match self.operation {
+            Operation::Revert => format!("d{}", self.number(step)),
+            _ => format!("n{}", self.number(step)),
+        }
+    }
+
+    fn block(&self, step: usize) {
+        self.fx.write(&self.obstacle(step), "in the way\n");
+    }
+
+    fn unblock(&self, step: usize) {
+        std::fs::remove_file(self.fx.path(&self.obstacle(step))).unwrap();
+    }
+
+    fn run(&self, context: &RemoteContext) -> gitext_git::Result<OperationResult> {
+        let commits: Vec<&str> = self.commits.iter().map(String::as_str).collect();
+        if self.operation == Operation::Revert {
+            let options = RevertOptions {
+                commit: self.commit,
+                ..reverts(&commits)
+            };
+            revert(&self.fx.runner, &options, context, |_| {})
+        } else {
+            let options = CherryPickOptions {
+                commit: self.commit,
+                ..picks(&commits)
+            };
+            cherry_pick(&self.fx.runner, &options, context, |_| {})
+        }
+    }
+
+    fn start(&self) -> OperationResult {
+        self.run(&context()).unwrap()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Go(How),
+    Skip,
+    Abort,
+}
+
+/// What a sequence leaves behind. With `--no-commit` there are no messages to compare, only how
+/// many commits were made by hand.
+#[derive(Debug, PartialEq, Eq)]
+struct Left {
+    commits: Vec<String>,
+    /// The index.
+    tree: String,
+    /// Work tree against index.
+    changes: String,
+    untracked: String,
+}
+
+impl Matrix {
+    fn left(&self, start: &str) -> Left {
+        let mut commits = self.fx.subjects(&format!("{start}.."));
+        if !self.commit {
+            commits.iter_mut().for_each(String::clear);
+        }
+        Left {
+            commits,
+            tree: self.fx.git(&["write-tree"]),
+            changes: self.fx.git(&["diff"]),
+            untracked: self.fx.git(&["ls-files", "--others"]),
+        }
+    }
+
+    /// What plain git leaves after `steps`, each on its own, with the conflicting ones solved;
+    /// `hand` is a step after which everything is committed.
+    fn by_git(&self, steps: &[usize], hand: Option<usize>) -> Left {
+        let start = self.fx.head();
+        for &step in steps {
+            let mut args = vec![self.operation.name()];
+            if self.operation == Operation::Revert {
+                args.push("--no-edit");
+            }
+            if !self.commit {
+                args.push("--no-commit");
+            }
+            args.push(&self.commits[step]);
+            self.fx.try_git(&args);
+            if !self.fx.conflicted().is_empty() {
+                self.fx.solve(&self.file(step), "solved\n");
+                if self.commit {
+                    self.fx.git(&["commit", "-q", "--no-edit"]);
+                }
+            }
+            if !self.commit && hand == Some(step) {
+                self.fx.git(&["commit", "-q", "--no-edit"]);
+            }
+        }
+        self.left(&start)
+    }
+}
+
+/// Every way through a sequence of three: a step that goes through, conflicts or is refused (or
+/// both, one after the other), and then each thing a user can do. The history, index and work
+/// tree are what plain git gives for the steps that were meant to run.
+#[test]
+fn every_way_through_a_sequence() {
+    let go = [How::Continue, How::ByHand, How::ByApp].map(Action::Go);
+    let mut failed = Vec::new();
+    for operation in [Operation::CherryPick, Operation::Revert] {
+        for commit in [true, false] {
+            // The stop: (step, conflicts, is refused).
+            let mut stops = vec![None];
+            for step in [0, 1] {
+                for (conflict, refused) in [(true, false), (false, true), (true, true)] {
+                    stops.push(Some((step, conflict, refused)));
+                }
+            }
+            for stop in stops {
+                let actions: Vec<Action> = match stop {
+                    None => vec![go[0]],
+                    Some((_, true, _)) => go
+                        .into_iter()
+                        .chain([Action::Skip, Action::Abort])
+                        .collect(),
+                    // Nothing to commit by hand.
+                    Some(_) => vec![go[0], Action::Skip, Action::Abort],
+                };
+                for action in actions {
+                    let case = format!("{operation:?} commit: {commit} {stop:?} {action:?}");
+                    let ran = std::panic::catch_unwind(|| {
+                        way_through(operation, commit, stop, action, &case)
+                    });
+                    if ran.is_err() {
+                        failed.push(case);
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} cases:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+fn way_through(
+    operation: Operation,
+    commit: bool,
+    stop: Option<(usize, bool, bool)>,
+    action: Action,
+    case: &str,
+) {
+    let conflict = stop.and_then(|(step, conflicts, _)| conflicts.then_some(step));
+    let block = stop.and_then(|(step, _, refused)| refused.then_some(step));
+    let matrix = Matrix::new(operation, commit, conflict);
+    let fx = &matrix.fx;
+    let (start, before) = (fx.head(), fx.snapshot());
+    if let Some(step) = block {
+        matrix.block(step);
+    }
+    let mut blocked = block;
+    let mut result = matrix.start();
+    for round in 0.. {
+        assert!(round < 5, "{case}: no end\n{}", result.result.output_log);
+        let Some(state) = &result.state else { break };
+        if state.not_applied {
+            assert!(blocked.is_some(), "{case}: {}", result.result.output_log);
+            // Given up while it is refused; else the file is moved away first.
+            if conflict.is_none() && action == Action::Skip {
+                result = fx.skip(operation);
+                continue;
+            }
+            if conflict.is_none() && action == Action::Abort {
+                result = fx.abort(operation);
+                continue;
+            }
+            matrix.unblock(blocked.take().unwrap());
+        } else if state.conflicts {
+            match action {
+                Action::Skip => {
+                    result = fx.skip(operation);
+                    continue;
+                }
+                Action::Abort => {
+                    result = fx.abort(operation);
+                    continue;
+                }
+                Action::Go(how) => {
+                    fx.solve(&matrix.file(conflict.unwrap()), "solved\n");
+                    match how {
+                        How::Continue => {}
+                        How::ByHand => {
+                            fx.git(&["commit", "-q", "--no-edit"]);
+                        }
+                        How::ByApp => app_commit(fx),
+                    }
+                    if fx.state().is_none() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            // A `--no-commit` revert waits for the commit.
+            assert!(!commit, "{case}: {state:?}\n{}", result.result.output_log);
+            break;
+        }
+        result = fx.resume(operation, &ContinueOptions::default());
+    }
+    if let Some(step) = blocked {
+        matrix.unblock(step);
+    }
+
+    let all = [0, 1, 2];
+    let expected = match (action, stop) {
+        (Action::Abort, _) => {
+            assert_eq!(fx.snapshot(), before, "{case}");
+            return;
+        }
+        (Action::Skip, Some((step, ..))) => {
+            // Skipping with `--no-commit` also throws away what the earlier steps staged.
+            let steps: Vec<usize> = all
+                .into_iter()
+                .filter(|&s| if commit { s != step } else { s > step })
+                .collect();
+            Matrix::new(operation, commit, conflict).by_git(&steps, None)
+        }
+        (action, _) => {
+            let by_hand = matches!(action, Action::Go(How::ByHand | How::ByApp));
+            let hand = conflict.filter(|_| by_hand);
+            Matrix::new(operation, commit, conflict).by_git(&all, hand)
+        }
+    };
+    assert_eq!(matrix.left(&start), expected, "{case}");
 }

@@ -8,7 +8,8 @@
 //! kept in files of the git directory, each tied to the cherry-pick or revert it was made for and
 //! ignored for any other: that changes were staged before it started
 //! ([`OperationState::staged_before`]), and that git refused to start the current step
-//! ([`OperationState::not_applied`]).
+//! ([`OperationState::not_applied`]). The second one is only kept while nothing shows that git
+//! got to apply that step: in doubt the step counts as started, as plain git takes it.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -470,6 +471,61 @@ fn head_names_first(runner: &GitRunner, operation: Operation, position: &Positio
     })
 }
 
+/// HEAD says that it reverts the commit the list begins with (`git revert`'s own message).
+fn head_reverts_first(runner: &GitRunner, position: &Position) -> Result<bool> {
+    let Some(first) = &position.first else {
+        return Ok(false);
+    };
+    let Some(first) = rev_id(runner, &format!("{first}^{{commit}}"))? else {
+        return Ok(false);
+    };
+    let out = runner.run([
+        "log",
+        "-1",
+        "--no-show-signature",
+        "--format=%B",
+        "HEAD",
+        "--",
+    ])?;
+    let message = out.stdout_lossy();
+    // Abbreviated with `revert.reference`.
+    Ok(message.split("This reverts commit ").skip(1).any(|rest| {
+        let id: String = rest.chars().take_while(char::is_ascii_hexdigit).collect();
+        id.len() >= 7 && first.to_hex().starts_with(&id)
+    }))
+}
+
+/// A cherry-pick that was cancelled or killed after it made its commit (in a `post-commit` hook)
+/// leaves `CHERRY_PICK_HEAD`: the step would look empty, and be recorded twice on request.
+/// `true` if that was so.
+fn forget_committed_pick(runner: &GitRunner, files: &Markers) -> Result<bool> {
+    if files.rebase_merge.exists() || !files.cherry_pick_head.exists() {
+        return Ok(false);
+    }
+    let who = |rev| {
+        runner.run([
+            "log",
+            "-1",
+            "--no-show-signature",
+            "--format=%an%x00%ae%x00%at%x00%s",
+            rev,
+            "--",
+        ])
+    };
+    let (picked, head) = (who("CHERRY_PICK_HEAD")?, who("HEAD")?);
+    let committed = picked.success() && picked.stdout == head.stdout;
+    if committed {
+        runner.clone().with_read_only(false).run_ok([
+            "update-ref",
+            "--no-deref",
+            "-d",
+            "CHERRY_PICK_HEAD",
+        ])?;
+        remove_file(&files.merge_msg)?;
+    }
+    Ok(committed)
+}
+
 fn remove_file(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
@@ -744,6 +800,8 @@ pub(crate) struct Before {
     head: Option<ObjectId>,
     /// An operation or conflicts that are not the command's doing.
     busy: bool,
+    /// The index recorded what HEAD has.
+    clean: bool,
     resolved: Vec<u8>,
     position: Option<Position>,
     /// Changes staged before the pick or revert are to be remembered after the command.
@@ -759,6 +817,7 @@ impl Before {
         Ok(Before {
             head: head_id(runner)?,
             busy,
+            clean: index_is_clean(runner)?,
             resolved: resolved(runner)?,
             position: position(&files, sequence.as_ref()),
             staged: false,
@@ -800,14 +859,25 @@ impl Before {
     /// Brings the marks up to date; `result` is `None` if the command was cancelled.
     fn remember(&self, runner: &GitRunner, result: Option<&RemoteResult>) -> Result<()> {
         let files = markers(runner)?;
+        let exit = result.and_then(|r| r.exit);
+        // Cancelled or killed: the step it was at may have been committed.
+        let interrupted = exit.is_none();
+        let head = head_id(runner)?;
+        let moved_on = interrupted && head != self.head;
+        let committed = moved_on && forget_committed_pick(runner, &files)?;
         let sequence = read_sequence(runner, &files.sequencer)?;
         let Some(now) = position(&files, sequence.as_ref()) else {
             remove_file(&files.staged)?;
             return remove_file(&files.not_applied);
         };
         let succeeded = result.is_some_and(RemoteResult::success);
-        // Nothing moved: git refused the command. A pick that succeeded next to an operation
-        // that was waiting added staged changes, which are not that operation's.
+        let named = match &sequence {
+            Some(sequence) => head_names_first(runner, sequence.operation, &now)?,
+            None => false,
+        };
+        // The list begins where it did: git refused the command, or stopped in the same step. A
+        // pick that succeeded next to an operation that was waiting added staged changes, which
+        // are not that operation's.
         if self.position.as_ref() == Some(&now) && !(self.replaced.is_some() && succeeded) {
             if let Some(old) = &self.replaced {
                 match old {
@@ -815,21 +885,36 @@ impl Before {
                     None => remove_file(&files.staged)?,
                 }
             }
+            // A step that was refused before and now got somewhere is not to be run again.
+            let started = !self.busy
+                && (named
+                    || head != self.head
+                    || self.clean && (exit == Some(1) || !index_is_clean(runner)?));
+            if started {
+                remove_file(&files.not_applied)?;
+            }
             return Ok(());
         }
         if self.staged {
-            let head = head_line(head_id(runner)?);
+            let head = head_line(head);
             std::fs::write(&files.staged, format!("{head}\n{}\n", now.identity))?;
         } else {
             remove_file(&files.staged)?;
         }
-        // git exits with 1 for a step that conflicts or turns out empty, else it never started.
-        let gave_up = !succeeded && result.is_none_or(|r| r.exit != Some(1));
-        if let (Some(sequence), Some(first)) = (&sequence, &now.first)
-            && gave_up
-            && !head_names_first(runner, sequence.operation, &now)?
+        let (Some(sequence), Some(first)) = (&sequence, &now.first) else {
+            return remove_file(&files.not_applied);
+        };
+        // git exits with 1 for a step that conflicts or turns out empty. A step it got to apply
+        // may also have left its changes staged (signing failed) or committed (a revert that
+        // was cancelled, which has no `REVERT_HEAD`).
+        let refused = !succeeded
+            && exit != Some(1)
+            && !named
             && list_conflicts(runner)?.is_empty()
-        {
+            && (sequence.options.no_commit || self.staged || index_is_clean(runner)?)
+            && !committed
+            && !(moved_on && head_reverts_first(runner, &now)?);
+        if refused {
             std::fs::write(&files.not_applied, format!("{}\n{first}\n", now.identity))?;
         } else {
             remove_file(&files.not_applied)?;
