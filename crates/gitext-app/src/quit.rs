@@ -59,7 +59,9 @@ impl Quit {
             });
             ui.add_space(10.0);
             let mut answer = None;
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            // A row of its own height, as in the other question boxes: the labels are centred.
+            let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
+            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 let size = vec2(
                     metrics::DIALOG_BUTTON_MIN_WIDTH,
                     metrics::DIALOG_BUTTON_HEIGHT,
