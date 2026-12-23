@@ -8943,7 +8943,13 @@ fn lists_git_cannot_run_are_refused_before_anything_starts() {
     let old = commit_of(&dir, "HEAD");
     let mut h = open_ops(&dir);
     open_todo(&mut h);
-    key(&mut h, Key::F);
+    // The hint below the list says so at once, for a squash too.
+    for command in [Key::S, Key::F] {
+        key(&mut h, command);
+        label_with(&mut h, "There is no commit above to meld this one into.");
+        assert!(label_containing(&h, "Melded into").is_none());
+        assert!(!has(&h, Role::MultilineTextInput, "Message:"));
+    }
     click(&mut h, Role::Button, "Rebase");
     label_with(&mut h, "'fixup' cannot be the first");
     press(&mut h, Modifiers::COMMAND, Key::A);

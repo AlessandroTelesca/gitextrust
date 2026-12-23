@@ -345,6 +345,31 @@ impl TodoEditor {
         list
     }
 
+    /// The row melds, and there is no commit before it to meld into.
+    fn nothing_to_meld_into(&self, at: usize) -> bool {
+        use TodoCommand as C;
+        if !melds(self.rows[at].command) {
+            return false;
+        }
+        for row in self.rows[..at].iter().rev() {
+            match row.command {
+                c if heads(c) => return false,
+                C::Label | C::Reset | C::UpdateRef => return true,
+                _ => {}
+            }
+        }
+        // The steps left may go on with a commit that is made already.
+        let made = matches!(self.purpose, Purpose::Remaining)
+            && self
+                .data
+                .list
+                .items
+                .iter()
+                .find(|i| heads(i.command) || melds(i.command))
+                .is_some_and(|i| melds(i.command));
+        !made
+    }
+
     /// Why git would not take the list, or would do what nobody wants.
     fn check(&self) -> Result<(), String> {
         let remaining = matches!(self.purpose, Purpose::Remaining);
@@ -362,31 +387,14 @@ impl TodoEditor {
                     .to_owned(),
             );
         }
-        // The steps left may go on with a commit that is made already.
-        let mut melding = remaining
-            && self
-                .data
-                .list
-                .items
-                .iter()
-                .find(|i| heads(i.command) || melds(i.command))
-                .is_some_and(|i| melds(i.command));
-        for row in &self.rows {
-            use TodoCommand as C;
-            let command = row.command;
-            if melds(command) && !melding {
-                return Err(format!(
-                    "'{}' cannot be the first: there is no commit before \"{}\" to meld it into. \
-                     Move it below another commit, or pick it.",
-                    word(command),
-                    row.item.subject
-                ));
-            }
-            match command {
-                c if heads(c) => melding = true,
-                C::Label | C::Reset | C::UpdateRef => melding = false,
-                _ => {}
-            }
+        if let Some(at) = (0..self.rows.len()).find(|&at| self.nothing_to_meld_into(at)) {
+            let row = &self.rows[at];
+            return Err(format!(
+                "'{}' cannot be the first: there is no commit before \"{}\" to meld it into. \
+                 Move it below another commit, or pick it.",
+                word(row.command),
+                row.item.subject
+            ));
         }
         for at in 0..self.rows.len() {
             let group = self.group(at);
@@ -910,6 +918,13 @@ impl TodoEditor {
 
     fn message_editor(&mut self, ui: &mut Ui, at: usize) {
         use TodoCommand as C;
+        if self.nothing_to_meld_into(at) {
+            ui.label(
+                "There is no commit above to meld this one into. Move it below another commit, or \
+                 pick it.",
+            );
+            return;
+        }
         let group = self.group(at);
         let asked = group.iter().any(|&i| {
             let row = &self.rows[i];
