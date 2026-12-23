@@ -45,6 +45,8 @@
 //! | `conflicts_dialog` | "Resolve merge conflicts" |
 //! | `operation_notice` | the bar above the history while something is in progress |
 //! | `op_prefs` | what those dialogs remember |
+//! | `settings_dialog` | the Settings dialog: its pages, and git's configuration by level |
+//! | `settings_ops` | what it opens with, saving it and taking it over in the windows |
 //! | [`bench`] | headless load benchmark (`gitextrust --bench-load PATH`) |
 //!
 //! # State machine
@@ -97,6 +99,8 @@ mod reset_branch;
 mod reset_changes;
 mod sequencer_dialogs;
 mod sequencer_ops;
+mod settings_dialog;
+mod settings_ops;
 mod stash_menu;
 mod stash_ops;
 mod stash_view;
@@ -158,6 +162,10 @@ pub struct AppOptions {
     pub quiet_initial: bool,
     /// How the "System" theme learns the desktop's preference; the default reads nothing.
     pub scheme_reader: SchemeReader,
+    /// More environment for the git that reads and writes the configuration in the settings
+    /// dialog. For the headless tests, which must not touch the user's.
+    #[doc(hidden)]
+    pub git_env: Vec<(String, std::ffi::OsString)>,
 }
 
 /// A modal dialog.
@@ -181,6 +189,7 @@ pub(crate) enum Action {
     ClearRecent,
     Exit,
     About,
+    Settings,
     ToggleLeftPanel,
     OpenCommit,
     GoTo(gitext_git::ObjectId),
@@ -237,6 +246,10 @@ pub struct GitExtApp {
     /// Whether the main window had the input focus at the last frame.
     was_focused: bool,
     quit: quit::Quit,
+    /// The open settings dialog.
+    settings: Option<Box<settings_dialog::SettingsDialog>>,
+    /// The settings of the revision grid, for the repository shown.
+    grid_prefs: GridPrefs,
 }
 
 impl Default for GitExtApp {
@@ -287,6 +300,7 @@ impl GitExtApp {
         let stash = StashOps::new(options.config_dir.clone());
         let ops = Ops::new(options.config_dir.clone());
         let appearance = Appearance::new(options.config_dir.clone(), options.scheme_reader.clone());
+        let grid_prefs = options.config_dir.as_ref().map(GridPrefs::load);
         let pending_open = options
             .initial_path
             .clone()
@@ -316,6 +330,8 @@ impl GitExtApp {
             manage: manage::Manage::default(),
             was_focused: true,
             quit: quit::Quit::default(),
+            settings: None,
+            grid_prefs: grid_prefs.unwrap_or_default(),
         }
     }
 
@@ -428,8 +444,10 @@ impl GitExtApp {
                 let wake_ctx = ctx.clone();
                 // Always the root: `request_repaint` from a thread would hit whichever window is
                 // being drawn at that moment.
-                let prefs = self.options.config_dir.as_ref().map(GridPrefs::load);
-                let prefs = prefs.unwrap_or_default();
+                if let Some(dir) = &self.options.config_dir {
+                    self.grid_prefs = GridPrefs::load(dir);
+                }
+                let prefs = self.grid_prefs;
                 self.repo = Some(RepoView::open(
                     info,
                     prefs.show_artificial_commits,
@@ -508,6 +526,7 @@ impl GitExtApp {
                 Action::ClearRecent => self.recent.clear(),
                 Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Action::About => self.dialog = Some(Dialog::About),
+                Action::Settings => self.open_settings(ctx),
                 Action::ToggleLeftPanel => self.show_left_panel = !self.show_left_panel,
                 Action::Theme(choice) => self.appearance.choose(ctx, choice),
                 Action::Stash(command) => self.stash_command(ctx, command),
@@ -714,6 +733,7 @@ impl GitExtApp {
 
     fn shortcuts(&self, ctx: &Context, actions: &mut Vec<Action>) {
         if self.dialog.is_some()
+            || self.settings.is_some()
             || self.quit.is_asking()
             || self.clone.is_active()
             || self.branches.is_active()
@@ -729,6 +749,9 @@ impl GitExtApp {
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND, Key::O) {
                 actions.push(Action::OpenDialog);
+            }
+            if i.consume_key(Modifiers::COMMAND, Key::Comma) {
+                actions.push(Action::Settings);
             }
             if i.consume_key(Modifiers::COMMAND, Key::Q) {
                 actions.push(Action::Exit);
@@ -902,6 +925,7 @@ impl GitExtApp {
             self.manage.hidden();
             self.show_dialog(&ctx, &mut actions);
         } else {
+            self.show_settings(&ctx);
             let outcome = self.branches.show(&ctx, self.repo.as_ref());
             self.after_branch_action(&ctx, outcome);
             let outcome = self.remotes.show(&ctx);
@@ -937,7 +961,10 @@ impl GitExtApp {
             }
         }
         self.apply(&ctx, actions);
-        let blocked = self.quit.is_asking() || self.ops.is_active() || self.manage.is_active();
+        let blocked = self.quit.is_asking()
+            || self.ops.is_active()
+            || self.manage.is_active()
+            || self.settings.is_some();
         self.windows.set_blocked(&ctx, blocked);
 
         if let Some(r) = &mut self.repo

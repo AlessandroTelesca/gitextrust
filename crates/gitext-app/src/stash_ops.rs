@@ -326,6 +326,11 @@ impl StashOps {
         remember(&mut self.prefs, self.config_dir.as_ref(), change);
     }
 
+    /// The preferences the settings dialog saved.
+    pub(crate) fn set_prefs(&mut self, prefs: StashPrefs) {
+        self.prefs = prefs;
+    }
+
     /// Whether a question or a command is in the way of everything else.
     pub(crate) fn is_active(&self) -> bool {
         self.session.is_some()

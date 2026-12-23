@@ -621,6 +621,14 @@ impl RepoView {
         self.add(Artificial::Index.revision(head.into_iter().collect()));
     }
 
+    /// Show or hide the working directory and commit index rows.
+    pub(crate) fn set_show_artificial(&mut self, show: bool) {
+        if self.show_artificial != show {
+            self.show_artificial = show;
+            self.reload();
+        }
+    }
+
     /// Reload the log and refs; the selection is kept if the commit still exists.
     pub fn reload(&mut self) {
         self.browse.clear_cache();

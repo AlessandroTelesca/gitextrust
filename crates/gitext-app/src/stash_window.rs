@@ -193,6 +193,11 @@ impl StashWindow {
         &self.work_tree
     }
 
+    /// The settings changed.
+    pub(crate) fn reload_prefs(&mut self) {
+        self.ops.reload_prefs();
+    }
+
     /// Whether the window has to stay: a command is running.
     pub(crate) fn is_busy(&self) -> bool {
         self.ops.is_busy() || self.conflicts.as_ref().is_some_and(|c| c.is_busy())

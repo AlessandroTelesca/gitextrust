@@ -512,6 +512,16 @@ impl Windows {
         }
     }
 
+    /// The settings changed: the Stash windows read theirs again.
+    pub(crate) fn reload_prefs(&mut self, ctx: &Context) {
+        for (id, window) in &self.open {
+            if let Page::Stash(stash) = &mut lock(window).page {
+                stash.reload_prefs();
+                ctx.request_repaint_of(*id);
+            }
+        }
+    }
+
     /// Whether a Stash window runs a command or reads the repository.
     pub(crate) fn is_stash_pending(&self) -> bool {
         self.open

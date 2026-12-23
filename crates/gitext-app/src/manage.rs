@@ -51,12 +51,13 @@ impl GitExtApp {
                 | Action::Tag(_)
                 | Action::Clone
         ) || matches!(action, Action::Stash(c) if !matches!(c, StashCommand::Window(_)));
-        changes && self.manage.is_active()
+        changes && (self.manage.is_active() || self.settings.is_some())
     }
 
     /// Whether nothing else is in progress.
-    fn free_to_manage(&self) -> bool {
+    pub(crate) fn free_to_manage(&self) -> bool {
         self.dialog.is_none()
+            && self.settings.is_none()
             && !self.manage.is_active()
             && !self.branches.is_active()
             && !self.remotes.is_active()

@@ -185,6 +185,17 @@ impl Ops {
         }
     }
 
+    /// The choices the dialogs open with.
+    pub(crate) fn prefs(&self) -> OperationPrefs {
+        self.sequencer.prefs()
+    }
+
+    /// The choices the settings dialog saved.
+    pub(crate) fn set_prefs(&mut self, prefs: OperationPrefs) {
+        self.sequencer.set_prefs(prefs);
+        self.reset.set_prefs(prefs);
+    }
+
     /// Whether a dialog, a question or a command is in the way of everything else.
     pub(crate) fn is_active(&self) -> bool {
         self.sequencer.is_active() || self.reset.is_active() || self.conflicts.is_some()

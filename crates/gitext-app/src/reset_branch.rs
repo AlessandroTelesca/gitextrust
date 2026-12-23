@@ -435,6 +435,11 @@ impl ResetBranchOps {
         }
     }
 
+    /// The choices the settings dialog saved.
+    pub(crate) fn set_prefs(&mut self, prefs: OperationPrefs) {
+        self.prefs = prefs;
+    }
+
     pub(crate) fn is_active(&self) -> bool {
         self.session.is_some()
     }

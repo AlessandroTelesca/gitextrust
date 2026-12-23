@@ -52,6 +52,7 @@ fn main() -> ExitCode {
         initial_path,
         quiet_initial: quiet,
         scheme_reader: SchemeReader::portal(),
+        git_env: Vec::new(),
     };
     match gitext_app::run(options) {
         Ok(()) => ExitCode::SUCCESS,

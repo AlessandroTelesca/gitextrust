@@ -1,0 +1,746 @@
+//! The settings dialog (GE's `FormSettings`): the pages in a tree on the left, the chosen one on
+//! the right, OK, Cancel and Apply below. Nothing changes before OK or Apply, as in GE.
+//!
+//! The dialog edits a copy of the program's settings ([`AppSettings`]), which the application
+//! saves and takes over, and it reads and writes git's configuration itself ([`GitPage`]).
+
+use std::collections::BTreeMap;
+
+use egui::{
+    Align, Context, EventFilter, FontId, Key, Layout, Response, Role, ScrollArea, Sense, Stroke,
+    StrokeKind, Ui, WidgetInfo, pos2, vec2,
+};
+use gitext_git::{
+    ConfigLevel, GitConfig, GitRunner, LocalChanges, read_git_config, set_git_config,
+};
+use gitext_ui::theme::{metrics, palette};
+use gitext_ui::{Icon, widgets};
+
+use crate::branch_dialogs::{DropDown, error_line, group, labeled};
+use crate::config::{
+    CheckoutPrefs, ClonePrefs, GridPrefs, PullAction, RejectedAction, RemotePrefs, StashPrefs,
+    ThemeChoice,
+};
+use crate::dialogs::{self, FolderBrowser};
+use crate::op_prefs::OperationPrefs;
+
+/// Every setting of the program that the dialog shows, and what stands in the same files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AppSettings {
+    pub(crate) theme: ThemeChoice,
+    pub(crate) checkout: CheckoutPrefs,
+    pub(crate) stash: StashPrefs,
+    pub(crate) grid: GridPrefs,
+    pub(crate) remote: RemotePrefs,
+    pub(crate) clone: ClonePrefs,
+    pub(crate) operations: OperationPrefs,
+}
+
+/// What the user asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Open,
+    Cancel,
+    /// Save, and `close` when that worked.
+    Apply {
+        close: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    General,
+    Appearance,
+    Confirmations,
+    Detailed,
+    GitConfig,
+}
+
+impl Page {
+    /// The tree: the group a page is listed under and its name.
+    const ALL: [(Page, &'static str, &'static str); 5] = [
+        (Page::General, "Git Extensions", "General"),
+        (Page::Appearance, "Git Extensions", "Appearance"),
+        (Page::Confirmations, "Git Extensions", "Confirmations"),
+        (Page::Detailed, "Git Extensions", "Detailed"),
+        (Page::GitConfig, "Git", "Config"),
+    ];
+
+    fn at(self) -> usize {
+        Self::ALL.iter().position(|p| p.0 == self).unwrap_or(0)
+    }
+}
+
+/// Widest the dialog gets, and the width of its tree.
+const WIDTH: f32 = 780.0;
+const TREE_WIDTH: f32 = 160.0;
+const TREE_ROW: f32 = 20.0;
+/// The column of the captions in front of fields.
+const CAPTION: f32 = 190.0;
+
+pub(crate) struct SettingsDialog {
+    page: Page,
+    /// The settings as they were read, or saved last.
+    pub(crate) before: AppSettings,
+    /// What the pages show and change.
+    pub(crate) edit: AppSettings,
+    pub(crate) git: GitPage,
+    /// What could not be read or written: an error box lies over the dialog.
+    pub(crate) error: Option<String>,
+    /// The folder list below "Default clone destination".
+    browsing: bool,
+    folders: FolderBrowser,
+    /// The tree takes the keyboard when the dialog opens, as in GE.
+    focus: bool,
+}
+
+impl SettingsDialog {
+    pub(crate) fn new(settings: AppSettings, git: GitPage) -> Self {
+        Self {
+            page: Page::General,
+            before: settings.clone(),
+            edit: settings,
+            git,
+            error: None,
+            browsing: false,
+            folders: FolderBrowser::default(),
+            focus: true,
+        }
+    }
+
+    pub(crate) fn show(&mut self, ctx: &Context) -> Answer {
+        let screen = ctx.content_rect();
+        let width = (screen.width() - 40.0).min(WIDTH);
+        // What the caption, the buttons and a margin leave of the window.
+        let height = (screen.height() - 150.0).clamp(200.0, 500.0);
+        let title = format!("Settings - {}", Page::ALL[self.page.at()].2);
+        let mut answer = Answer::Open;
+        let ((), close) = dialogs::dialog(ctx, "settings_dialog", &title, width, |ui| {
+            let mut submit = false;
+            ui.horizontal_top(|ui| {
+                submit |= self.tree(ui, height);
+                let size = vec2(ui.available_width(), height);
+                let layout = Layout::top_down(Align::Min);
+                ui.allocate_ui_with_layout(size, layout, |ui| {
+                    let area = ScrollArea::vertical()
+                        .id_salt(("settings_page", self.page.at()))
+                        .max_height(height)
+                        .auto_shrink([false, false]);
+                    widgets::scroll_area(ui, area, |ui| submit |= self.contents(ui));
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let buttons = [("OK", 84.0), ("Cancel", 88.0), ("Apply", 92.0)];
+                let all: f32 = buttons
+                    .iter()
+                    .map(|b| b.1 + ui.spacing().item_spacing.x)
+                    .sum();
+                ui.add_space((ui.available_width() - all).max(0.0));
+                for (text, width) in buttons {
+                    let size = vec2(width, metrics::DIALOG_BUTTON_HEIGHT);
+                    if ui.add(egui::Button::new(text).min_size(size)).clicked() {
+                        answer = match text {
+                            "OK" => Answer::Apply { close: true },
+                            "Apply" => Answer::Apply { close: false },
+                            _ => Answer::Cancel,
+                        };
+                    }
+                }
+            });
+            if submit && answer == Answer::Open {
+                answer = Answer::Apply { close: true };
+            }
+        });
+        if close {
+            answer = Answer::Cancel;
+        }
+        if let Some(error) = &self.error
+            && dialogs::message(ctx, "Settings", error, Icon::Warning)
+        {
+            self.error = None;
+        }
+        answer
+    }
+
+    /// The tree of the pages. Returns whether Enter was pressed on it.
+    fn tree(&mut self, ui: &mut Ui, height: f32) -> bool {
+        let mut enter = false;
+        let border = Stroke::new(1.0, palette().control_border);
+        let (rect, _) = ui.allocate_exact_size(vec2(TREE_WIDTH, height), Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, palette().window_bg);
+        ui.painter()
+            .rect_stroke(rect, 0.0, border, StrokeKind::Inside);
+        let inside = egui::UiBuilder::new()
+            .max_rect(rect.shrink(1.0))
+            .layout(Layout::top_down(Align::Min));
+        let mut ui = ui.new_child(inside);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut group = "";
+        let mut chosen = None;
+        for (page, under, name) in Page::ALL {
+            if group != under {
+                group = under;
+                let font = FontId::new(metrics::UI_FONT_SIZE, gitext_ui::fonts::bold_family());
+                ui.add_sized(
+                    vec2(ui.available_width(), TREE_ROW),
+                    egui::Label::new(egui::RichText::new(under).font(font))
+                        .halign(egui::Align::LEFT),
+                );
+            }
+            let selected = page == self.page;
+            let response = tree_row(&mut ui, name, selected);
+            if selected && self.focus && !ui.is_sizing_pass() {
+                response.request_focus();
+                self.focus = false;
+            }
+            if response.clicked() {
+                response.request_focus();
+                chosen = Some(page);
+            }
+            if response.has_focus() {
+                let filter = EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                };
+                ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
+                let (up, down) = ui.input_mut(|i| {
+                    let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
+                    (up, i.consume_key(egui::Modifiers::NONE, Key::ArrowDown))
+                });
+                let at = page.at();
+                let next = match (up, down) {
+                    (true, _) => at.saturating_sub(1),
+                    (_, true) => (at + 1).min(Page::ALL.len() - 1),
+                    _ => at,
+                };
+                if next != at {
+                    chosen = Some(Page::ALL[next].0);
+                    // It takes the keyboard when it is drawn.
+                    self.focus = true;
+                }
+                enter |= ui.input(|i| i.key_pressed(Key::Enter));
+            }
+        }
+        if let Some(page) = chosen
+            && page != self.page
+        {
+            self.page = page;
+            self.browsing = false;
+            ui.ctx().request_repaint();
+        }
+        enter
+    }
+
+    /// The chosen page. Returns whether Enter was pressed in a field.
+    fn contents(&mut self, ui: &mut Ui) -> bool {
+        match self.page {
+            Page::General => return self.general(ui),
+            Page::Appearance => self.appearance(ui),
+            Page::Confirmations => self.confirmations(ui),
+            Page::Detailed => self.detailed(ui),
+            Page::GitConfig => return self.git.show(ui),
+        }
+        false
+    }
+
+    fn general(&mut self, ui: &mut Ui) -> bool {
+        let mut enter = false;
+        let edit = &mut self.edit;
+        group(ui, "Performance", |ui| {
+            ui.checkbox(
+                &mut edit.stash.show_count,
+                "Show stash count on status bar in browse window",
+            );
+        });
+        group(ui, "Behaviour", |ui| {
+            let mut close = !edit.remote.keep_dialog_open;
+            ui.checkbox(&mut close, "Close Process dialog when process succeeds");
+            edit.remote.keep_dialog_open = !close;
+            ui.checkbox(
+                &mut edit.stash.include_untracked,
+                "Include untracked files in stash",
+            );
+            ui.checkbox(&mut edit.stash.keep_index, "Keep index when stashing");
+            ui.checkbox(
+                &mut edit.clone.submodules,
+                "Initialize all submodules after cloning",
+            );
+            let mut folder = edit.clone.destination.clone().unwrap_or_default();
+            labeled(ui, "Default clone destination", CAPTION, |ui, label| {
+                let width = ui.available_width() - 80.0 - ui.spacing().item_spacing.x;
+                let field = ui
+                    .add_sized(
+                        vec2(width, metrics::TEXT_BOX_HEIGHT),
+                        widgets::text_box(&mut folder),
+                    )
+                    .labelled_by(label)
+                    .on_hover_text("Each successful clone puts its folder here");
+                enter |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let size = vec2(80.0, metrics::TEXT_BOX_HEIGHT);
+                if ui
+                    .add(egui::Button::new("Browse...").min_size(size))
+                    .clicked()
+                {
+                    self.browsing = !self.browsing;
+                }
+            });
+            if self.browsing {
+                let start = if folder.starts_with('/') {
+                    folder.clone()
+                } else {
+                    std::env::var("HOME").unwrap_or_else(|_| "/".to_owned())
+                };
+                let folders = &mut self.folders;
+                if let Some(chosen) = folders.show(ui, &start, "settings_folders", 140.0) {
+                    let trimmed = chosen.trim_end_matches('/');
+                    folder = if trimmed.is_empty() {
+                        chosen
+                    } else {
+                        trimmed.to_owned()
+                    };
+                }
+            }
+            edit.clone.destination = Some(folder).filter(|f| !f.is_empty());
+            const ACTIONS: [(PullAction, &str); 6] = [
+                (PullAction::OpenDialog, "Open pull dialog"),
+                (PullAction::Merge, "Pull - merge"),
+                (PullAction::Rebase, "Pull - rebase"),
+                (PullAction::Fetch, "Fetch"),
+                (PullAction::FetchAll, "Fetch all"),
+                (PullAction::FetchPruneAll, "Fetch and prune all"),
+            ];
+            choice(
+                ui,
+                "Default pull action",
+                &ACTIONS,
+                &mut edit.remote.default_pull,
+            );
+        });
+        enter
+    }
+
+    fn appearance(&mut self, ui: &mut Ui) {
+        let edit = &mut self.edit;
+        group(ui, "Theme", |ui| {
+            for (choice, text) in [
+                (ThemeChoice::System, "System theme"),
+                (ThemeChoice::Light, "Light theme"),
+                (ThemeChoice::Dark, "Dark theme"),
+            ] {
+                widgets::radio_value(ui, &mut edit.theme, choice, text);
+            }
+        });
+        group(ui, "Revision graph", |ui| {
+            ui.checkbox(
+                &mut edit.grid.show_artificial_commits,
+                "Show artificial commits",
+            );
+            ui.checkbox(
+                &mut edit.grid.draw_non_relatives_text_gray,
+                "Draw non relatives text gray",
+            );
+        });
+    }
+
+    fn confirmations(&mut self, ui: &mut Ui) {
+        let edit = &mut self.edit;
+        group(ui, "Confirm actions", |ui| {
+            ui.label("Commits:");
+            inverted(
+                ui,
+                &mut edit.operations.rebase_no_confirm,
+                "Rebase on top of selected commit",
+            );
+            ui.label("Branches:");
+            ui.checkbox(
+                &mut edit.remote.confirm_fetch_prune,
+                "Fetch and prune branches",
+            );
+            ui.checkbox(
+                &mut edit.remote.confirm_new_branch,
+                "Push a new branch for the remote",
+            );
+            ui.checkbox(
+                &mut edit.remote.confirm_tracking,
+                "Add a tracking reference for newly pushed branch",
+            );
+            const REJECTED: [(Option<RejectedAction>, &str); 5] = [
+                (None, "Ask"),
+                (Some(RejectedAction::Stop), "Do nothing"),
+                (
+                    Some(RejectedAction::DefaultPull),
+                    "Pull with the default pull action, then push",
+                ),
+                (Some(RejectedAction::Merge), "Pull with merge, then push"),
+                (Some(RejectedAction::Rebase), "Pull with rebase, then push"),
+            ];
+            choice(
+                ui,
+                "When a push is rejected",
+                &REJECTED,
+                &mut edit.remote.on_rejected,
+            );
+            ui.label("Stash:");
+            inverted(ui, &mut edit.stash.drop_without_asking, "Drop stash");
+            const POP: [(Option<bool>, &str); 3] = [
+                (None, "Ask whether to apply it"),
+                (Some(true), "Apply it again"),
+                (Some(false), "Leave it stashed"),
+            ];
+            choice(
+                ui,
+                "Changes stashed by a checkout",
+                &POP,
+                &mut edit.checkout.pop_stash,
+            );
+        });
+    }
+
+    /// The choices the windows of the actions open with.
+    fn detailed(&mut self, ui: &mut Ui) {
+        let edit = &mut self.edit;
+        group(ui, "Checkout branch window", |ui| {
+            labeled(ui, "Local changes", CAPTION, |ui, _| {
+                let local = &mut edit.checkout.local_changes;
+                widgets::radio_value(ui, local, LocalChanges::Keep, "Don't change");
+                widgets::radio_value(ui, local, LocalChanges::Merge, "Merge");
+                widgets::radio_value(ui, local, LocalChanges::Stash, "Stash");
+            });
+        });
+        group(ui, "Pull window", |ui| {
+            const FORM: [(PullAction, &str); 3] = [
+                (PullAction::Merge, "Merge"),
+                (PullAction::Rebase, "Rebase"),
+                (PullAction::Fetch, "Fetch only"),
+            ];
+            choice(ui, "Pull with", &FORM, &mut edit.remote.form_pull);
+            ui.checkbox(&mut edit.remote.autostash, "Auto stash before a pull");
+        });
+        let operations = &mut edit.operations;
+        group(ui, "Merge window", |ui| {
+            ui.checkbox(
+                &mut operations.merge_no_ff,
+                "Always create a new merge commit",
+            );
+            ui.checkbox(&mut operations.merge_no_commit, "Do not commit");
+        });
+        group(ui, "Cherry pick and revert windows", |ui| {
+            ui.checkbox(
+                &mut operations.pick_commit,
+                "Cherry pick: automatically create a commit",
+            );
+            ui.checkbox(
+                &mut operations.pick_reference,
+                "Add commit reference to commit message",
+            );
+            ui.checkbox(
+                &mut operations.revert_commit,
+                "Revert: automatically create a commit",
+            );
+        });
+        group(ui, "Rebase and reset windows", |ui| {
+            ui.checkbox(
+                &mut operations.rebase_autostash,
+                "Auto stash before a rebase",
+            );
+            ui.checkbox(
+                &mut operations.reset_checkout,
+                "Checkout branch after reset",
+            );
+        });
+    }
+}
+
+/// A check box for a setting that is stored the other way round.
+fn inverted(ui: &mut Ui, off: &mut bool, text: &str) {
+    let mut on = !*off;
+    ui.checkbox(&mut on, text);
+    *off = !on;
+}
+
+/// A drop-down list with its caption.
+fn choice<T: Copy + PartialEq>(ui: &mut Ui, caption: &str, items: &[(T, &str)], value: &mut T) {
+    let names: Vec<String> = items.iter().map(|i| i.1.to_owned()).collect();
+    let current = items.iter().position(|i| i.0 == *value);
+    labeled(ui, caption, CAPTION, |ui, label| {
+        let (response, picked) = DropDown {
+            id: ui.make_persistent_id(("settings_choice", caption)),
+            size: vec2(ui.available_width().min(300.0), metrics::TEXT_BOX_HEIGHT),
+            name: "",
+            shown: current.map_or("", |at| items[at].1),
+            current,
+            focusable: true,
+        }
+        .show(ui, &names);
+        response.labelled_by(label);
+        if let Some(at) = picked {
+            *value = items[at].0;
+        }
+    });
+}
+
+/// A page's row in the tree.
+fn tree_row(ui: &mut Ui, name: &str, selected: bool) -> Response {
+    let size = vec2(ui.available_width(), TREE_ROW);
+    // One stop for Tab: the page shown. The arrow keys move on from it.
+    let sense = if selected {
+        Sense::click()
+    } else {
+        Sense::CLICK
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, name));
+    let p = palette();
+    let focused = response.has_focus();
+    if selected {
+        let fill = if focused {
+            p.tree_selection_bg
+        } else {
+            p.tree_selection_inactive_bg
+        };
+        ui.painter().rect_filled(rect, 0.0, fill);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, p.toolbar_hover_bg);
+    }
+    if focused {
+        let stroke = Stroke::new(1.0, p.focus_border);
+        ui.painter()
+            .rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+    }
+    ui.painter().text(
+        pos2(rect.left() + 14.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        name,
+        FontId::proportional(metrics::UI_FONT_SIZE),
+        p.text,
+    );
+    response
+}
+
+/// Which configuration the git page shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// What git uses, from all files; not to be changed.
+    Effective,
+    At(ConfigLevel),
+}
+
+/// The keys with a text field, in the order of GE's "Config" page.
+const TEXT_KEYS: [(&str, &str); 6] = [
+    ("user.name", "User name"),
+    ("user.email", "User email"),
+    ("core.editor", "Editor"),
+    ("merge.tool", "Mergetool"),
+    ("diff.tool", "Difftool"),
+    ("commit.template", "Path to commit template"),
+];
+const AUTOCRLF: &str = "core.autocrlf";
+
+/// The values of `core.autocrlf` with their radio buttons; the empty one is "not set".
+const LINE_ENDINGS: [(&str, &str); 4] = [
+    (
+        "true",
+        "Checkout Windows-style, commit Unix-style line endings (\"core.autocrlf\" is set to \"true\")",
+    ),
+    (
+        "input",
+        "Checkout as-is, commit Unix-style line endings (\"core.autocrlf\" is set to \"input\")",
+    ),
+    (
+        "false",
+        "Checkout as-is, commit as-is (\"core.autocrlf\" is set to \"false\")",
+    ),
+    ("", "Not set"),
+];
+
+/// git's words for on and off, as the one that is written.
+fn line_ending(value: &str) -> String {
+    match value.to_ascii_lowercase().as_str() {
+        "yes" | "on" | "1" => "true".to_owned(),
+        "no" | "off" | "0" => "false".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// The "Config" page: git's configuration, per file.
+pub(crate) struct GitPage {
+    runner: GitRunner,
+    in_repository: bool,
+    /// `None`: git cannot read it.
+    config: Option<GitConfig>,
+    source: Source,
+    /// What the user changed and is not written yet.
+    edits: BTreeMap<(u8, &'static str), String>,
+}
+
+fn level_key(level: ConfigLevel, key: &'static str) -> (u8, &'static str) {
+    (u8::from(level == ConfigLevel::Global), key)
+}
+
+impl GitPage {
+    /// The page over the configuration `runner` sees, and why that cannot be read, if so.
+    pub(crate) fn new(runner: GitRunner, in_repository: bool) -> (Self, Option<String>) {
+        let mut page = Self {
+            runner,
+            in_repository,
+            config: None,
+            source: Source::Effective,
+            edits: BTreeMap::new(),
+        };
+        let error = page.read().err();
+        (page, error)
+    }
+
+    fn read(&mut self) -> Result<(), String> {
+        match read_git_config(&self.runner) {
+            Ok(config) => {
+                self.config = Some(config);
+                Ok(())
+            }
+            Err(e) => {
+                self.config = None;
+                Err(format!("Cannot read the git configuration:\n{e}"))
+            }
+        }
+    }
+
+    /// The values of `key` in the files of the chosen source.
+    fn values(&self, key: &str) -> Vec<&str> {
+        let Some(config) = &self.config else {
+            return Vec::new();
+        };
+        match self.source {
+            Source::Effective => config.effective(key).into_iter().collect(),
+            Source::At(level) => config.values(level, key),
+        }
+    }
+
+    /// What the field of `key` shows, and whether it can be changed.
+    fn shown(&self, key: &'static str) -> (String, bool) {
+        let values = self.values(key);
+        let edited = match self.source {
+            Source::At(level) => self.edits.get(&level_key(level, key)),
+            Source::Effective => None,
+        };
+        let text = edited.cloned().unwrap_or_else(|| values.join(", "));
+        let open = self.config.is_some() && self.source != Source::Effective && values.len() < 2;
+        (text, open)
+    }
+
+    fn set(&mut self, key: &'static str, value: String) {
+        if let Source::At(level) = self.source {
+            self.edits.insert(level_key(level, key), value);
+        }
+    }
+
+    /// Write what was changed. Returns whether anything was. On a failure the rest stays in the
+    /// fields.
+    pub(crate) fn save(&mut self) -> (bool, Result<(), String>) {
+        let mut written = false;
+        let mut result = Ok(());
+        for ((global, key), value) in self.edits.clone() {
+            let level = if global == 1 {
+                ConfigLevel::Global
+            } else {
+                ConfigLevel::Local
+            };
+            let Some(config) = &self.config else {
+                break;
+            };
+            let old = config.values(level, key);
+            let unchanged = match old.as_slice() {
+                [] => value.is_empty(),
+                [old] if key == AUTOCRLF => line_ending(old) == value,
+                [old] => *old == value,
+                // A list is never overwritten.
+                _ => true,
+            };
+            if !unchanged {
+                let new = Some(value.as_str()).filter(|v| !v.is_empty());
+                if let Err(e) = set_git_config(&self.runner, level, key, new) {
+                    result = Err(e);
+                    break;
+                }
+                written = true;
+            }
+            self.edits.remove(&(global, key));
+        }
+        if written && let Err(e) = self.read() {
+            result = result.and(Err(e));
+        }
+        (written, result)
+    }
+
+    fn show(&mut self, ui: &mut Ui) -> bool {
+        let mut enter = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Settings source:");
+            widgets::radio_value(ui, &mut self.source, Source::Effective, "Effective");
+            ui.add_enabled_ui(self.in_repository, |ui| {
+                widgets::radio_value(
+                    ui,
+                    &mut self.source,
+                    Source::At(ConfigLevel::Local),
+                    "Local for current repository",
+                );
+            });
+            widgets::radio_value(
+                ui,
+                &mut self.source,
+                Source::At(ConfigLevel::Global),
+                "Global for all repositories",
+            );
+        });
+        ui.separator();
+        if self.config.is_none() {
+            error_line(ui, "The git configuration cannot be read.");
+        }
+        for (key, caption) in TEXT_KEYS {
+            let (mut text, open) = self.shown(key);
+            let changed = labeled(ui, caption, CAPTION, |ui, label| {
+                let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
+                let field = ui
+                    .add_enabled_ui(open, |ui| {
+                        ui.add_sized(size, widgets::text_box(&mut text).id_salt((key, "field")))
+                    })
+                    .inner
+                    .labelled_by(label);
+                enter |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                field.changed()
+            });
+            if changed {
+                self.set(key, text);
+            }
+            self.several(ui, key);
+        }
+        group(ui, "Line endings", |ui| {
+            let (value, open) = self.shown(AUTOCRLF);
+            let value = line_ending(&value);
+            // No button is on for a value git does not know, or while git cannot read.
+            let mut picked = None;
+            ui.add_enabled_ui(open, |ui| {
+                for (name, text) in LINE_ENDINGS {
+                    if widgets::radio(ui, self.config.is_some() && value == name, text).clicked() {
+                        picked = Some(name);
+                    }
+                }
+            });
+            if let Some(name) = picked {
+                self.set(AUTOCRLF, name.to_owned());
+            }
+            self.several(ui, AUTOCRLF);
+        });
+        enter
+    }
+
+    /// Say why the field of a key with several values cannot be changed.
+    fn several(&self, ui: &mut Ui, key: &str) {
+        let count = self.values(key).len();
+        if count > 1 {
+            ui.label(format!(
+                "{key} has {count} values here: change them with git config."
+            ));
+        }
+    }
+}

@@ -267,6 +267,15 @@ impl CloneOps {
         remember(&mut self.prefs, self.config_dir.as_ref(), change);
     }
 
+    pub(crate) fn prefs(&self) -> &ClonePrefs {
+        &self.prefs
+    }
+
+    /// The settings the settings dialog saved.
+    pub(crate) fn set_prefs(&mut self, prefs: ClonePrefs) {
+        self.prefs = prefs;
+    }
+
     /// Show the dialog. `repo` is the open repository, `recent` the recently opened ones.
     pub(crate) fn open(&mut self, ctx: &Context, repo: Option<&RepoView>, recent: &[PathBuf]) {
         if self.session.is_some() {

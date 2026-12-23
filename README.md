@@ -47,9 +47,18 @@ and toolbar buttons say "not implemented yet" in their tooltips. Still missing, 
 - creating a repository
 - pushing multiple branches at once
 - submodule management
-- a settings dialog
 
 ## What works today
+
+### Settings
+
+- **Tools > Settings...** (Ctrl+,) and the gear of the toolbar open a dialog laid out like the one
+  of Git Extensions: the program's settings (theme, revision graph, confirmations, the choices the
+  action windows open with) and git's configuration (user name and email, editor, merge and diff
+  tool, commit template, line endings), shown as git uses it or per file (global, local).
+- OK and Apply take effect in every open window; Cancel changes nothing.
+- A save changes only the lines and git keys you changed. Lines of the settings files that the
+  program does not know stay, and keys with several values are shown but not overwritten.
 
 ### Clone
 

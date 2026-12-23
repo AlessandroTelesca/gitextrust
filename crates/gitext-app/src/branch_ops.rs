@@ -431,6 +431,15 @@ impl BranchOps {
         }
     }
 
+    pub(crate) fn prefs(&self) -> CheckoutPrefs {
+        self.prefs
+    }
+
+    /// The preferences the settings dialog saved.
+    pub(crate) fn set_prefs(&mut self, prefs: CheckoutPrefs) {
+        self.prefs = prefs;
+    }
+
     /// Whether a dialog, a question or a command is in the way of everything else.
     pub(crate) fn is_active(&self) -> bool {
         self.session.is_some()

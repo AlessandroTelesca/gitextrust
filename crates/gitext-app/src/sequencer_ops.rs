@@ -1008,6 +1008,15 @@ impl SequencerOps {
         remember(&mut self.prefs, dir, |p| p.rebase_autostash = autostash);
     }
 
+    pub(crate) fn prefs(&self) -> OperationPrefs {
+        self.prefs
+    }
+
+    /// The choices the settings dialog saved.
+    pub(crate) fn set_prefs(&mut self, prefs: OperationPrefs) {
+        self.prefs = prefs;
+    }
+
     fn answered(&mut self, answer: Option<usize>, out: &mut Outcome) {
         let Some(session) = &mut self.session else {
             return;

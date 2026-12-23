@@ -492,23 +492,29 @@ pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Actio
                 bar_menu(ui, "Plugins", |ui| {
                     stub_entries(ui, &[(Some(Icon::Settings), "Plugins settings...")]);
                 });
-                bar_menu(ui, "Tools", |ui| {
-                    stub_entries(
-                        ui,
-                        &[
-                            (Some(Icon::Console), "Git bash"),
-                            (None, "Git GUI"),
-                            (None, "GitK"),
-                            SEP,
-                            (None, "Git command log"),
-                            SEP,
-                            (Some(Icon::Settings), "Settings..."),
-                        ],
-                    );
-                });
+                bar_menu(ui, "Tools", |ui| tools_menu(ui, actions));
                 bar_menu(ui, "Help", |ui| help_menu(ui, actions));
             });
     });
+}
+
+fn tools_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
+    stub_entries(
+        ui,
+        &[
+            (Some(Icon::Console), "Git bash"),
+            (None, "Git GUI"),
+            (None, "GitK"),
+            SEP,
+            (None, "Git command log"),
+            SEP,
+        ],
+    );
+    let icon = Some(Icon::Settings);
+    if menu_item(ui, icon, "Settings...", Some("Ctrl+,"), true).clicked() {
+        actions.push(Action::Settings);
+        ui.close();
+    }
 }
 
 fn start_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
@@ -1276,7 +1282,9 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             widgets::toolbar_button(ui, Icon::FileExplorer, &not_yet("Browse in file explorer"));
             split_button(ui, Icon::Console, None, &not_yet("Git bash"));
         });
-        widgets::toolbar_button(ui, Icon::Settings, &not_yet("Settings"));
+        if widgets::toolbar_button(ui, Icon::Settings, "Settings (Ctrl+,)").clicked() {
+            actions.push(Action::Settings);
+        }
         ui.add_space(6.0);
         ui.add_enabled_ui(has_repo, filter_strip);
     });
