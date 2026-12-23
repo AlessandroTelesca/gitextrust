@@ -24,8 +24,8 @@ use gitext_git::{
 use gitext_ui::Icon;
 
 use crate::config::Prefs;
-use crate::config::remember;
 use crate::config::{ConfigDir, PullAction, RejectedAction, RemotePrefs};
+use crate::config::{keep_choice, remember};
 use crate::dialogs;
 use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Wake, Window};
@@ -258,6 +258,8 @@ pub(crate) struct PullPlan {
     pub(crate) tags: TagMode,
     pub(crate) prune: bool,
     pub(crate) autostash: bool,
+    /// What the dialog showed for "action" and "autostash".
+    pub(crate) shown: (PullAction, bool),
     /// The questions that have been answered.
     pub(crate) merge_commit_checked: bool,
     pub(crate) detached_accepted: bool,
@@ -1191,15 +1193,16 @@ impl RemoteOps {
                 }
             }
             DialogOutcome::Pull(plan) => {
-                // `UpdateSettingsDuringPull`.
-                let form_pull = match plan.action {
-                    PullAction::Merge | PullAction::Rebase => plan.action,
+                // `UpdateSettingsDuringPull`, of what the user changed only.
+                let form_pull = |action| match action {
+                    PullAction::Merge | PullAction::Rebase => action,
                     _ => PullAction::Fetch,
                 };
-                let autostash = plan.autostash;
+                let (action, autostash) = (form_pull(plan.action), plan.autostash);
+                let shown = (form_pull(plan.shown.0), plan.shown.1);
                 self.remember(|p| {
-                    p.form_pull = form_pull;
-                    p.autostash = autostash;
+                    keep_choice(&mut p.form_pull, action, &shown.0);
+                    keep_choice(&mut p.autostash, autostash, &shown.1);
                 });
                 self.advance_pull(plan, out);
             }
@@ -1597,6 +1600,7 @@ impl RemoteOps {
             tags: TagMode::Default,
             prune: false,
             autostash: self.prefs.autostash,
+            shown: (action, self.prefs.autostash),
             merge_commit_checked: true,
             detached_accepted: true,
         };

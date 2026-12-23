@@ -232,6 +232,14 @@ pub(crate) fn remember<T: Prefs>(prefs: &mut T, dir: Option<&ConfigDir>, change:
     }
 }
 
+/// Put `chosen` into `field` if it is not what the dialog showed. What the user left alone is not
+/// saved: another instance of the program may have saved something else since.
+pub(crate) fn keep_choice<T: PartialEq>(field: &mut T, chosen: T, shown: &T) {
+    if chosen != *shown {
+        *field = chosen;
+    }
+}
+
 fn yes_no(on: bool) -> Vec<String> {
     vec![if on { "yes" } else { "no" }.to_owned()]
 }

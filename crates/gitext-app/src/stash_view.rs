@@ -312,11 +312,13 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
     let untracked = ui
         .checkbox(&mut prefs.include_untracked, "Include untracked files")
         .on_hover_text("All untracked files are also stashed and then cleaned");
-    if keep.changed() || untracked.changed() {
-        w.ops.remember(|p| {
-            p.keep_index = prefs.keep_index;
-            p.include_untracked = prefs.include_untracked;
-        });
+    // One at a time: the other box may have been saved by another instance of the program.
+    if keep.changed() {
+        w.ops.remember(|p| p.keep_index = prefs.keep_index);
+    }
+    if untracked.changed() {
+        w.ops
+            .remember(|p| p.include_untracked = prefs.include_untracked);
     }
 
     let half = (ui.available_width() - 4.0) / 2.0;

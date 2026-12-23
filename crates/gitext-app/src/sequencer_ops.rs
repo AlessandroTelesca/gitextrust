@@ -27,7 +27,7 @@ use gitext_git::{
 use gitext_ui::Icon;
 
 use crate::ConfigDir;
-use crate::config::remember;
+use crate::config::{keep_choice, remember};
 use crate::dialogs;
 use crate::op_prefs::OperationPrefs;
 use crate::ops::{OpCommand, Outcome, Target, operation_title};
@@ -972,40 +972,44 @@ impl SequencerOps {
         out
     }
 
-    /// Keep the choices of a submitted dialog for the next time.
+    /// Keep for the next time what the user changed in a submitted dialog. Only the fields of
+    /// that dialog's job: the others may be another instance's by now.
     fn remember(&mut self, job: &Job) {
-        let mut prefs = self.prefs;
+        // What the dialog showed.
+        let shown = self.prefs;
+        let dir = self.config_dir.as_ref();
         match job {
-            Job::Merge(o) => {
-                prefs.merge_no_commit = o.no_commit;
-                prefs.merge_no_ff = !o.fast_forward;
-            }
-            Job::CherryPick(o) => {
-                prefs.pick_commit = o.commit;
-                prefs.pick_reference = o.add_reference;
-            }
-            Job::Revert(o) => prefs.revert_commit = o.commit,
+            Job::Merge(o) => remember(&mut self.prefs, dir, |p| {
+                keep_choice(&mut p.merge_no_commit, o.no_commit, &shown.merge_no_commit);
+                keep_choice(&mut p.merge_no_ff, !o.fast_forward, &shown.merge_no_ff);
+            }),
+            Job::CherryPick(o) => remember(&mut self.prefs, dir, |p| {
+                keep_choice(&mut p.pick_commit, o.commit, &shown.pick_commit);
+                keep_choice(
+                    &mut p.pick_reference,
+                    o.add_reference,
+                    &shown.pick_reference,
+                );
+            }),
+            Job::Revert(o) => remember(&mut self.prefs, dir, |p| {
+                keep_choice(&mut p.revert_commit, o.commit, &shown.revert_commit);
+            }),
             Job::Rebase { .. }
             | Job::EditTodo(_)
             | Job::Continue { .. }
             | Job::Skip(..)
             | Job::Abort(..)
-            | Job::Quit(_) => return,
+            | Job::Quit(_) => {}
         }
-        // The reset dialogs keep theirs in the same file.
-        remember(&mut self.prefs, self.config_dir.as_ref(), |p| {
-            p.merge_no_commit = prefs.merge_no_commit;
-            p.merge_no_ff = prefs.merge_no_ff;
-            p.pick_commit = prefs.pick_commit;
-            p.pick_reference = prefs.pick_reference;
-            p.revert_commit = prefs.revert_commit;
-        });
     }
 
     /// GE's `RebaseAutostash`.
     fn remember_autostash(&mut self, autostash: bool) {
+        let shown = self.prefs.rebase_autostash;
         let dir = self.config_dir.as_ref();
-        remember(&mut self.prefs, dir, |p| p.rebase_autostash = autostash);
+        remember(&mut self.prefs, dir, |p| {
+            keep_choice(&mut p.rebase_autostash, autostash, &shown);
+        });
     }
 
     pub(crate) fn prefs(&self) -> OperationPrefs {

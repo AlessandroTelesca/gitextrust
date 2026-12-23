@@ -17,8 +17,8 @@ use gitext_ui::Icon;
 
 use crate::clone_dialog::{CloneDialog, DialogAction};
 use crate::config::Prefs;
-use crate::config::remember;
 use crate::config::{ClonePrefs, ConfigDir, strip_password};
+use crate::config::{keep_choice, remember};
 use crate::dialogs;
 use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Wake, Window};
@@ -66,6 +66,9 @@ impl CommandResult for Done {
 struct Session {
     dialog: CloneDialog,
     /// Whether the dialog was drawn in the last frame.
+    /// What the settings held when the dialog opened.
+    shown_destination: Option<String>,
+    shown_submodules: bool,
     drawn: bool,
     /// The source and options of the clone that runs.
     cloning: Option<CloneOptions>,
@@ -318,6 +321,8 @@ impl CloneOps {
         ctx.request_repaint();
         self.session = Some(Session {
             dialog,
+            shown_destination: self.prefs.destination.clone(),
+            shown_submodules: self.prefs.submodules,
             drawn: false,
             cloning: None,
             cloned: None,
@@ -397,9 +402,11 @@ impl CloneOps {
                     let listed = discover(&path).map_or_else(|_| path.clone(), |i| i.work_tree);
                     out.cloned = Some(listed);
                     session.cloned = Some((path, options.bare));
+                    let destination = Some(destination);
+                    let shown = session.shown_destination.clone();
                     self.remember(|p| {
                         p.add_source(&source);
-                        p.destination = Some(destination.clone());
+                        keep_choice(&mut p.destination, destination.clone(), &shown);
                     });
                 } else if let Some(partial) = done.partial {
                     let text = format!(
@@ -538,6 +545,7 @@ impl CloneOps {
             }
         };
         let submodules = session.dialog.submodules;
+        let shown_submodules = session.shown_submodules;
         // Gives up the listing of the branches.
         session.listing = None;
         session.dialog.loading = false;
@@ -560,7 +568,7 @@ impl CloneOps {
             session.cloning = None;
             out.message = message("Clone Failed", e);
         }
-        self.remember(|p| p.submodules = submodules);
+        self.remember(|p| keep_choice(&mut p.submodules, submodules, &shown_submodules));
     }
 
     fn load_branches(&mut self, ctx: &Context, out: &mut Outcome) {

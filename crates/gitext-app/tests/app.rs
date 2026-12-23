@@ -11785,3 +11785,51 @@ fn the_file_history_graph_copes_with_the_ends_of_a_history() {
     let _ = std::fs::remove_dir_all(source);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_older_instance_saves_only_what_was_chosen_in_it() {
+    let fx = settings_fixture("older-instance");
+    run(&fx.repo, &["checkout", "-q", "-b", "side"]);
+    commit_file(&fx.repo, "s.txt", "s\n", "Side work");
+    run(&fx.repo, &["checkout", "-q", "main"]);
+    run(&fx.repo, &["config", "user.name", "A"]);
+    run(&fx.repo, &["config", "user.email", "a@example.com"]);
+    let mut old = fx.app();
+    let mut new = fx.app();
+    open_settings(&mut new);
+    tick(&mut new, Role::CheckBox, "Include untracked files in stash");
+    settings_button(&mut new, "Detailed");
+    tick(&mut new, Role::CheckBox, "Always create a new merge commit");
+    tick(&mut new, Role::CheckBox, "Do not commit");
+    settings_button(&mut new, "OK");
+    drop(new);
+    let saved = fx.file("operations.txt");
+    assert!(!saved.is_empty());
+
+    // The older one cherry picks, and ticks one box of the Stash window.
+    old.get_by_role_and_label(Role::ListItem, "Side work")
+        .click_secondary();
+    old.step();
+    old.step();
+    click(&mut old, Role::MenuItem, "Cherry pick this commit...");
+    click(&mut old, Role::Button, "Cherry pick");
+    wait_for(&mut old, "the pick", |_| {
+        run(&fx.repo, &["log", "-1", "--format=%s"]).trim() == "Side work"
+    });
+    old.run();
+    assert_eq!(fx.file("operations.txt"), saved);
+
+    let untracked = fx.file("stash.txt");
+    assert!(untracked.contains("include_untracked=yes"), "{untracked}");
+    old.run();
+    click(&mut old, Role::Button, "OK");
+    old.run();
+    click(&mut old, Role::Button, "Manage stashes");
+    wait_for_label(&mut old, Role::CheckBox, "Keep index");
+    click(&mut old, Role::CheckBox, "Keep index");
+    old.run();
+    let stash = fx.file("stash.txt");
+    assert!(stash.contains("include_untracked=yes"), "{stash}");
+    assert!(stash.contains("keep_index=yes"), "{stash}");
+    let _ = std::fs::remove_dir_all(fx.repo);
+}

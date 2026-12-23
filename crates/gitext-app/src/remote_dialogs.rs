@@ -58,6 +58,8 @@ pub(crate) struct PullDialog {
     tags: TagMode,
     prune: bool,
     autostash: bool,
+    /// What "action" and "autostash" showed when the dialog opened.
+    shown: (PullAction, bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -267,6 +269,7 @@ impl PullDialog {
             tags: TagMode::Default,
             prune,
             autostash: prefs.autostash,
+            shown: (mode, prefs.autostash),
         }
     }
 
@@ -535,6 +538,7 @@ impl PullDialog {
             tags: self.tags,
             prune: fetch && self.prune,
             autostash: self.autostash,
+            shown: self.shown,
             merge_commit_checked: false,
             detached_accepted: false,
         })
