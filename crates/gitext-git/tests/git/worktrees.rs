@@ -248,3 +248,14 @@ fn only_an_absolute_path_is_removed() {
     assert!(dir.join("f").exists());
     drop(r);
 }
+
+#[test]
+fn a_branch_named_like_an_option_is_not_added() {
+    let (r, runner, trees) = repo();
+    r.git(&["update-ref", "refs/heads/-f", "HEAD"]);
+    let dir = trees.path().join("dash");
+    // git would detach HEAD there without saying so.
+    let result = add_worktree(&runner, &dir, &WorktreeTarget::Branch("-f".into()));
+    assert!(is_invalid(result));
+    assert!(!dir.exists());
+}

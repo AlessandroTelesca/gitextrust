@@ -248,6 +248,12 @@ pub fn add_worktree(runner: &GitRunner, dir: &Path, target: &WorktreeTarget) -> 
             {
                 return Err(invalid(format!("no local branch named '{branch}'")));
             }
+            // git would detach HEAD instead of checking such a branch out.
+            if branch.starts_with('-') {
+                return Err(invalid(format!(
+                    "rename the branch '{branch}' first: git would take its name for an option"
+                )));
+            }
             args.extend(["--".as_ref(), dir.as_os_str(), branch.as_ref()]);
             None
         }

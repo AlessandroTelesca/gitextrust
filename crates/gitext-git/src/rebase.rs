@@ -586,13 +586,14 @@ fn rebase_args(
     if options.autostash && !preview {
         args.push("--autostash".into());
     }
+    let mut positional = Vec::new();
     match &options.from {
         Some(from) => {
             commit_id(runner, from)?;
             args.push(format!("--onto={}", options.onto));
-            args.push(from.clone());
+            positional.push(from.clone());
         }
-        None => args.push(options.onto.clone()),
+        None => positional.push(options.onto.clone()),
     }
     if let Some(branch) = &options.branch {
         commit_id(runner, branch)?;
@@ -602,8 +603,17 @@ fn rebase_args(
                 .run(["show-ref", "--verify", "--quiet", branch])?
                 .success();
         let short = branch.strip_prefix("refs/heads/").filter(|_| local);
-        args.push(short.unwrap_or(branch).to_owned());
+        let name = short.unwrap_or(branch);
+        // A ref may be called `--exec=...`, which git would run.
+        if name.starts_with('-') {
+            return Err(invalid(format!(
+                "rename the branch '{name}' first: git would take its name for an option"
+            )));
+        }
+        positional.push(name.to_owned());
     }
+    args.push("--end-of-options".into());
+    args.append(&mut positional);
     Ok(args)
 }
 
