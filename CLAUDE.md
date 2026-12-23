@@ -1,6 +1,6 @@
 # gitextrust
 
-A GPL-3.0 Rust/egui rewrite of Git Extensions (Linux only). Read `README.md` and `docs/dev.md`
+A GPL-3.0-only Rust/egui rewrite of Git Extensions (Linux only). Read `README.md` and `docs/dev.md`
 first: toolchain, scripts, the memory-capped `scripts/cargo.sh`, worktrees and kittest UI tests.
 
 ## Hard rules
