@@ -70,6 +70,14 @@ impl GitExtApp {
 
     pub(crate) fn remotes_command(&mut self, ctx: &Context, command: RemotesCommand) {
         if !self.free_to_manage() {
+            // "Manage remotes" closed its dialog already: bring that back.
+            if let RemotesCommand::Manage {
+                then: Some(command),
+                ..
+            } = command
+            {
+                self.apply(ctx, vec![Action::Remote(command)]);
+            }
             return;
         }
         let confirm = self.remotes.prefs.confirm_fetch_prune;

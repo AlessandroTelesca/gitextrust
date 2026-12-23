@@ -117,6 +117,21 @@ impl RemoteDialog {
         })
     }
 
+    /// Whether this is the push dialog (`push`) or the pull dialog.
+    pub(crate) fn is_kind(&self, push: bool) -> bool {
+        matches!((self, push), (Self::Pull(_), false) | (Self::Push(_), true))
+    }
+
+    /// The dialog again after the remotes were managed: the repository as it is read now, what
+    /// was typed or chosen as it was. A remote that is gone gives way to the default one.
+    pub(crate) fn reload(&mut self, data: &Arc<RemoteData>) {
+        match self {
+            Self::Pull(d) => d.reload(data),
+            Self::Push(d) => d.reload(data),
+            Self::Delete(_) => {}
+        }
+    }
+
     /// What the default button does.
     pub(crate) fn submit(&mut self) -> DialogOutcome {
         match self {
@@ -187,11 +202,7 @@ impl PullDialog {
             PullAction::OpenDialog => prefs.default_pull,
             action => action,
         };
-        let configured = data.current_remote().filter(|r| data.has_remote(r));
-        let mut remote = configured
-            .map(str::to_owned)
-            .or_else(|| data.remotes.first().map(|r| r.name.clone()))
-            .unwrap_or_else(|| ALL_REMOTES.to_owned());
+        let mut remote = Self::default_remote(data);
         let (mode, prune) = match action {
             PullAction::Rebase => (PullAction::Rebase, false),
             PullAction::Fetch => (PullAction::Fetch, false),
@@ -222,6 +233,28 @@ impl PullDialog {
             prune,
             autostash: prefs.autostash,
         }
+    }
+
+    fn default_remote(data: &RemoteData) -> String {
+        data.current_remote()
+            .filter(|r| data.has_remote(r))
+            .map(str::to_owned)
+            .or_else(|| data.remotes.first().map(|r| r.name.clone()))
+            .unwrap_or_else(|| ALL_REMOTES.to_owned())
+    }
+
+    fn reload(&mut self, data: &Arc<RemoteData>) {
+        // "[ All ]" was not a choice while there was no remote.
+        let gone = if self.remote == ALL_REMOTES {
+            self.data.remotes.is_empty()
+        } else {
+            !data.has_remote(&self.remote)
+        };
+        if gone {
+            self.remote = Self::default_remote(data);
+            self.branch.clear();
+        }
+        self.data = Arc::clone(data);
     }
 
     fn all(&self) -> bool {
@@ -472,12 +505,7 @@ impl PullDialog {
 impl PushDialog {
     fn new(data: &Arc<RemoteData>) -> Self {
         let branch = data.current.clone().unwrap_or_else(|| HEAD.to_owned());
-        let configured = data.current_remote().filter(|r| data.has_remote(r));
-        let remote = configured
-            .or_else(|| data.has_remote("origin").then_some("origin"))
-            .map(str::to_owned)
-            .or_else(|| data.remotes.first().map(|r| r.name.clone()))
-            .unwrap_or_default();
+        let remote = Self::default_remote(data);
         let mut dialog = Self {
             data: Arc::clone(data),
             tab: PushTab::Branch,
@@ -496,6 +524,29 @@ impl PushDialog {
         };
         dialog.propose();
         dialog
+    }
+
+    fn default_remote(data: &RemoteData) -> String {
+        data.current_remote()
+            .filter(|r| data.has_remote(r))
+            .or_else(|| data.has_remote("origin").then_some("origin"))
+            .map(str::to_owned)
+            .or_else(|| data.remotes.first().map(|r| r.name.clone()))
+            .unwrap_or_default()
+    }
+
+    fn reload(&mut self, data: &Arc<RemoteData>) {
+        // A destination nobody typed follows what is configured now.
+        let proposed =
+            !self.to_url && self.remote_branch == self.data.push_target(&self.remote, &self.branch);
+        if !data.has_remote(&self.remote) {
+            self.remote = Self::default_remote(data);
+        }
+        self.data = Arc::clone(data);
+        if proposed {
+            self.proposed = Default::default();
+        }
+        self.propose();
     }
 
     /// `BranchSelectedValueChanged`: the remote branch name follows the branch and the remote.
