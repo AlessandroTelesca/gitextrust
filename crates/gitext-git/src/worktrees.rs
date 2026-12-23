@@ -398,6 +398,85 @@ fn overlooked_changes(runner: &GitRunner, dir: &Path) -> Result<Option<String>> 
     Ok(Some(message))
 }
 
+/// What only the record of a linked work tree holds (`<common dir>/worktrees/<name>`) and is
+/// lost with it, by removing or pruning the work tree.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WorktreeRecord {
+    /// The operations in progress there: `merge`, `rebase`, `am`, `cherry-pick`, `revert`,
+    /// `bisect`.
+    pub operations: Vec<&'static str>,
+    /// The commits of changes an autostash set aside: nothing else names them.
+    pub autostashes: Vec<ObjectId>,
+}
+
+/// The `..` and `.` of `path` taken out, without looking at the file system: a pruned work
+/// tree's directory is gone.
+fn normalized(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+/// The directory git keeps for the linked work tree at `dir`.
+fn admin_dir(runner: &GitRunner, dir: &Path) -> Result<PathBuf> {
+    let out = runner.run_ok(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let line = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+    let records = path::from_bytes(line).join("worktrees");
+    for entry in std::fs::read_dir(&records)? {
+        let admin = entry?.path();
+        let Ok(link) = std::fs::read(admin.join("gitdir")) else {
+            continue;
+        };
+        let link = link.strip_suffix(b"\n").unwrap_or(&link);
+        // `<dir>/.git`, relative to the record with `worktree.useRelativePaths`.
+        let link = admin.join(path::from_bytes(link));
+        if link
+            .parent()
+            .is_some_and(|p| normalized(p) == normalized(dir))
+        {
+            return Ok(admin);
+        }
+    }
+    Err(invalid(format!("no record of {}", dir.display())))
+}
+
+/// Reads the record of the linked work tree at `dir` (as [`Worktree::path`]), whether or not
+/// the directory still exists.
+pub fn worktree_record(runner: &GitRunner, dir: &Path) -> Result<WorktreeRecord> {
+    let admin = admin_dir(runner, dir)?;
+    let has = |name: &str| admin.join(name).exists();
+    let am = has("rebase-apply/applying");
+    let operations = [
+        ("merge", has("MERGE_HEAD")),
+        ("rebase", has("rebase-merge") || has("rebase-apply") && !am),
+        ("am", am),
+        ("cherry-pick", has("CHERRY_PICK_HEAD")),
+        ("revert", has("REVERT_HEAD")),
+        ("bisect", has("BISECT_LOG")),
+    ];
+    let autostashes = [
+        "MERGE_AUTOSTASH",
+        "rebase-merge/autostash",
+        "rebase-apply/autostash",
+    ];
+    Ok(WorktreeRecord {
+        operations: operations.iter().filter(|o| o.1).map(|o| o.0).collect(),
+        autostashes: autostashes
+            .iter()
+            .filter_map(|name| std::fs::read(admin.join(name)).ok())
+            .filter_map(|text| ObjectId::from_hex(text.trim_ascii()))
+            .collect(),
+    })
+}
+
 /// `git worktree prune`: forgets the work trees whose directory is gone (locked ones stay).
 /// Returns what git says it removed.
 pub fn prune_worktrees(runner: &GitRunner) -> Result<String> {
