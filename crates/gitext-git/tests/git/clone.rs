@@ -372,3 +372,56 @@ fn branches_of_a_repository_that_is_not_cloned() {
     }
     assert!(is_invalid(branches("--upload-pack=x")));
 }
+
+#[test]
+fn a_second_clone_into_the_same_directory_reports_nothing_of_the_first() {
+    let setup = Setup::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (waiting, release) = (dir.path().join("waiting"), dir.path().join("release"));
+    // A git that stops before it clones: the library has looked at the destination by then.
+    let gate = script(
+        dir.path(),
+        &format!(
+            "case \" $* \" in *\" clone \"*) : >'{}'; i=0\n\
+             while [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done;; esac\n\
+             exec git \"$@\"",
+            waiting.display(),
+            release.display()
+        ),
+    );
+    let options = setup.options("same");
+    let slow = setup.runner().with_program(gate);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            clone_repository(&slow, &options, &RemoteContext::default(), |_| {}).unwrap()
+        });
+        let start = Instant::now();
+        while !waiting.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20), "not started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let second = clone_repository(&setup.runner(), &options, &RemoteContext::default(), |_| {});
+        std::fs::write(&release, "").unwrap();
+        let first = first.join().unwrap();
+        match second {
+            // Refused while the first one runs, which then succeeds.
+            Err(GitError::Io(e)) => {
+                assert_eq!(e.kind(), ErrorKind::InvalidInput);
+                assert!(first.result.unwrap().success());
+                assert_eq!(first.partial, None);
+            }
+            // Had it run, the loser must not claim the directory of the winner.
+            other => {
+                assert!(other.unwrap().result.unwrap().success());
+                assert_eq!(first.partial, None, "{:?}", first.result);
+            }
+        }
+    });
+    // The directory is free again, and now it is not empty.
+    assert!(is_invalid(clone_repository(
+        &setup.runner(),
+        &options,
+        &RemoteContext::default(),
+        |_| {}
+    )));
+}

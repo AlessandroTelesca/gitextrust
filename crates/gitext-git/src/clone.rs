@@ -17,7 +17,8 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::error::{GitError, Result};
 use crate::progress::ProgressEvent;
@@ -134,8 +135,38 @@ fn clone_args(options: &CloneOptions, source: &OsStr) -> Result<Vec<OsString>> {
     Ok(args)
 }
 
-/// Clones a repository. An `Err` means git was not started (bad options or destination);
-/// everything after that is in the [`CloneResult`].
+/// The destinations being cloned into right now.
+static CLONING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Keeps a second clone away from a destination: both would find it free, and the one git turns
+/// away would take what the other made for its own leftovers.
+struct Claim(PathBuf);
+
+impl Claim {
+    fn new(destination: &Path) -> Result<Claim> {
+        let path: PathBuf = destination.components().collect();
+        let mut cloning = CLONING.lock().unwrap_or_else(PoisonError::into_inner);
+        if cloning.contains(&path) {
+            return Err(invalid(format!(
+                "{} is being cloned into already",
+                path.display()
+            )));
+        }
+        cloning.push(path.clone());
+        Ok(Claim(path))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut cloning = CLONING.lock().unwrap_or_else(PoisonError::into_inner);
+        cloning.retain(|path| *path != self.0);
+    }
+}
+
+/// Clones a repository. An `Err` means git was not started (bad options or destination, or
+/// another clone of this process is writing there); everything after that is in the
+/// [`CloneResult`].
 ///
 /// A source with a password in its URL is passed to git, which stores it in the new
 /// repository's configuration; it is replaced by `***` in all events and in the log.
@@ -150,6 +181,7 @@ pub fn clone_repository(
     if !destination.is_absolute() {
         return Err(invalid("the destination must be an absolute path"));
     }
+    let _claim = Claim::new(destination)?;
     check_destination(destination)?;
     let existed_before = destination.exists();
     let args = clone_args(options, &source)?;
