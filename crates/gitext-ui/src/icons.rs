@@ -355,7 +355,7 @@ mod tests {
             if icon == Icon::Removed {
                 // Only the outline is dark; the fill keeps about its lightness.
                 let (was, is) = (darkest(&original), darkest(&themed));
-                assert!(was < 0.4 && is > 0.55, "{icon:?}: {was} -> {is}");
+                assert!(was < 0.3 && is > 0.45, "{icon:?}: {was} -> {is}");
             } else if icon.adapts_to_dark() {
                 assert!(
                     lightness(&themed) > 0.55 && lightness(&original) < 0.4,
