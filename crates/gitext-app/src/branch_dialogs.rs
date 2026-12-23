@@ -702,8 +702,9 @@ impl DropDown<'_> {
             Sense::CLICK
         };
         let response = ui.interact(rect, id, sense);
+        let enabled = ui.is_enabled();
         response.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, self.name);
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, self.name);
             info.current_text_value = Some(self.shown.to_owned());
             info
         });
