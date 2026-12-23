@@ -22,8 +22,11 @@ use std::cell::Cell;
 
 use egui::{
     Color32, Context, CornerRadius, FontFamily, FontId, Id, Margin, Popup, Shadow, Stroke, Style,
-    TextStyle, ThemePreference, Ui, Vec2,
+    TextEdit, TextStyle, ThemePreference, Ui, Vec2,
+    class::HasClasses,
     style::{ScrollFadeStyle, ScrollStyle, WidgetVisuals},
+    theme::{DefaultStyle, StyleProvider},
+    widget_style::{CheckboxStyle, StyleArgs, TextEditStyle, WidgetState},
 };
 
 pub use egui::Theme;
@@ -168,6 +171,10 @@ pub struct Palette {
     pub link: Color32,
     /// Accent / system highlight (`Highlight`, axaml:471).
     pub accent: Color32,
+    /// Border of the focused button, text field and editable combo box.
+    pub focus_border: Color32,
+    /// Border of check boxes and radio buttons without hover.
+    pub toggle_border: Color32,
     /// Pane and section borders (`GitExtensionsSectionBorderBrush`, axaml:484).
     pub border: Color32,
     /// Border of inputs and buttons without hover (`GitExtensionsControlBorderBrush`, axaml:455).
@@ -483,6 +490,8 @@ pub const LIGHT: Palette = Palette {
     text_on_selection: rgb(0xFFFFFF),
     link: rgb(0x0066CC),
     accent: rgb(0x0078D7),
+    focus_border: rgb(0x0078D7),
+    toggle_border: rgb(0xA0A0A0), // GE's `ControlBorder`, as its check boxes use
     border: rgb(0xE0E0E0),
     control_border: rgb(0xA0A0A0),
     tooltip_bg: rgb(0xFFFFE1),
@@ -646,7 +655,9 @@ pub const DARK: Palette = Palette {
     // `DashboardTheme.cs:31` (dark `secondaryText`, LightSkyBlue). axaml XhtmlLinkForeground is
     // white, which does not read as a link.
     link: rgb(0x87CEFA),
-    accent: rgb(0x2864B4),                       // axaml HighlightBackground
+    accent: rgb(0x2864B4),       // axaml HighlightBackground
+    focus_border: rgb(0x60CDFF), // the highlight itself is darker than a button's border
+    toggle_border: rgb(0x9B9B9B),
     border: rgb(0x4C4C4C),                       // axaml SectionBorder
     control_border: rgb(0x4A4A4A),               // axaml ControlBorder
     tooltip_bg: rgb(0x50503C),                   // axaml ToolTipBackground
@@ -787,8 +798,8 @@ pub const DARK: Palette = Palette {
     reset_mixed_bg: rgb(0xBEBE63),     // axaml ResetMixed
     reset_hard_bg: rgb(0xBE6363),      // axaml ResetHard
     reset_mode_fg: rgb(0x000000),
-    notice_bg: rgb(0x87CEFA), // not adapted by GE
-    notice_fg: rgb(0x000000),
+    notice_bg: rgb(0x1F4E79), // GE keeps `LightSkyBlue`, which glares on the dark theme
+    notice_fg: rgb(0xFFFFFF),
     notice_conflict_bg: rgb(0x8A5A00), // derived
     notice_conflict_fg: rgb(0xFFFFFF),
 
@@ -881,6 +892,8 @@ pub fn apply(ctx: &Context, theme: Theme) {
     let registered = Id::unique("gitext_ui::theme");
     if !ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(registered), true)) {
         // Every pass of every viewport draws with the palette of its own context.
+        ctx.replace_widget_theme::<TextEditStyle>(GeTheme(DefaultStyle));
+        ctx.replace_widget_theme::<CheckboxStyle>(GeTheme(DefaultStyle));
         ctx.on_begin_pass(
             "gitext_ui::theme",
             std::sync::Arc::new(|ui| {
@@ -891,9 +904,49 @@ pub fn apply(ctx: &Context, theme: Theme) {
     }
 }
 
+/// egui's widget styles with the two borders that its [`egui::Visuals`] have no colour of their
+/// own for.
+struct GeTheme(DefaultStyle);
+
+impl StyleProvider<TextEditStyle> for GeTheme {
+    /// egui outlines a focused text field with `selection.stroke`, which is also the colour of
+    /// the selected text: white on a light field.
+    fn style(&mut self, args: &StyleArgs<'_>) -> TextEditStyle {
+        let mut style: TextEditStyle = self.0.style(args);
+        if args.state == WidgetState::Active && !args.classes.has_class(&TextEdit::CLASS_READ_ONLY)
+        {
+            let p = Palette::of(theme_of(args));
+            style.atom_layout.frame.stroke.color = p.focus_border;
+        }
+        style
+    }
+}
+
+impl StyleProvider<CheckboxStyle> for GeTheme {
+    /// The border of a button is too faint for a box of 13 px.
+    fn style(&mut self, args: &StyleArgs<'_>) -> CheckboxStyle {
+        let mut style: CheckboxStyle = self.0.style(args);
+        if matches!(
+            args.state,
+            WidgetState::Inactive | WidgetState::Noninteractive
+        ) {
+            style.checkbox_frame.stroke.color = Palette::of(theme_of(args)).toggle_border;
+        }
+        style
+    }
+}
+
+fn theme_of(args: &StyleArgs<'_>) -> Theme {
+    if args.style.visuals.dark_mode {
+        Theme::Dark
+    } else {
+        Theme::Light
+    }
+}
+
 /// egui draws a focused widget like a pressed one (`widgets.active`). The pressed fill makes
 /// the focused default button of a dialog look held down, so while no mouse button is down
-/// `active` is the idle look with a border in the highlight colour
+/// `active` is the idle look with a border in the focus colour
 /// (`Button.gitextensions-native-dialog-action:focus`, axaml:2293). Menus keep egui's look: there
 /// the fill of `active` is what shows the focused item.
 fn style_focus(ui: &mut Ui) {
@@ -904,7 +957,7 @@ fn style_focus(ui: &mut Ui) {
     let active = if pressed {
         widget(p.button_pressed_bg, p.button_pressed_border, p.text, 0.0)
     } else {
-        widget(p.button_bg, p.accent, p.text, 0.0)
+        widget(p.button_bg, p.focus_border, p.text, 0.0)
     };
     if ctx.style_of(theme).visuals.widgets.active != active {
         ctx.style_mut_of(theme, |style| style.visuals.widgets.active = active);
@@ -1163,13 +1216,60 @@ mod tests {
             focused_button(&ctx, vec![]);
             let p = Palette::of(theme);
             let pressed = (p.button_pressed_bg, p.button_pressed_border);
-            let focused = (p.button_bg, p.accent);
+            let focused = (p.button_bg, p.focus_border);
             assert_eq!(focused_button(&ctx, vec![]), focused, "{theme:?}");
             focused_button(&ctx, vec![press(true)]);
             // The button lost the focus to the click elsewhere and takes it again.
             assert_eq!(focused_button(&ctx, vec![]), pressed, "{theme:?}");
             focused_button(&ctx, vec![press(false)]);
             assert_eq!(focused_button(&ctx, vec![]), focused, "{theme:?}");
+        }
+    }
+
+    /// The stroke colour of the first frame painted around a widget of `add`, which has the
+    /// focus if `focus`.
+    fn border_of(ctx: &Context, focus: bool, add: fn(&mut Ui) -> egui::Response) -> Color32 {
+        let mut rect = egui::Rect::NOTHING;
+        let mut run = || {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let response = add(ui);
+                if focus {
+                    response.request_focus();
+                }
+                rect = response.rect;
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+        run();
+        run()
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r)
+                    if r.stroke.width > 0.0 && rect.expand(2.0).contains_rect(r.rect) =>
+                {
+                    Some(r.stroke.color)
+                }
+                _ => None,
+            })
+            .expect("the widget has a border")
+    }
+
+    #[test]
+    fn focused_field_and_idle_check_box_have_their_own_borders() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let ctx = Context::default();
+            apply(&ctx, theme);
+            let p = Palette::of(theme);
+            let field = |ui: &mut Ui| ui.text_edit_singleline(&mut String::from("text"));
+            assert_eq!(border_of(&ctx, true, field), p.focus_border, "{theme:?}");
+            // The selected text keeps its colour.
+            let style = ctx.style_of(theme);
+            assert_eq!(style.visuals.selection.stroke.color, p.text_on_selection);
+            let toggle = |ui: &mut Ui| ui.checkbox(&mut false, "");
+            let ctx = Context::default();
+            apply(&ctx, theme);
+            assert_eq!(border_of(&ctx, false, toggle), p.toggle_border, "{theme:?}");
         }
     }
 

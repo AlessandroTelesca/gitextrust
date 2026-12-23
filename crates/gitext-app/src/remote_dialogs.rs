@@ -272,7 +272,7 @@ impl PullDialog {
                 let radio = ui
                     .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(LABEL);
-                        ui.radio_value(&mut self.from_url, false, "Remote")
+                        widgets::radio_value(ui, &mut self.from_url, false, "Remote")
                     })
                     .inner;
                 let mut items = vec![ALL_REMOTES.to_owned()];
@@ -298,7 +298,7 @@ impl PullDialog {
                 let radio = ui
                     .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(LABEL);
-                        ui.radio_value(&mut self.from_url, true, "URL")
+                        widgets::radio_value(ui, &mut self.from_url, true, "URL")
                     })
                     .inner;
                 ui.add_enabled_ui(self.from_url, |ui| {
@@ -355,7 +355,8 @@ impl PullDialog {
             ui.add_enabled_ui(!all, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(icons::image(ui.ctx(), Icon::Merge));
-                    ui.radio_value(
+                    widgets::radio_value(
+                        ui,
                         &mut action,
                         PullAction::Merge,
                         "Merge remote branch into current branch",
@@ -363,7 +364,8 @@ impl PullDialog {
                 });
                 ui.horizontal(|ui| {
                     ui.add(icons::image(ui.ctx(), Icon::Rebase));
-                    ui.radio_value(
+                    widgets::radio_value(
+                        ui,
                         &mut action,
                         PullAction::Rebase,
                         "Rebase current branch on top of remote branch, creates linear history \
@@ -371,7 +373,8 @@ impl PullDialog {
                     );
                 });
             });
-            ui.radio_value(
+            widgets::radio_value(
+                ui,
                 &mut action,
                 PullAction::Fetch,
                 "Do not merge, only fetch remote changes",
@@ -382,14 +385,15 @@ impl PullDialog {
         });
         let fetch = self.action == PullAction::Fetch;
         group(ui, "Tag options", |ui| {
-            ui.radio_value(
+            widgets::radio_value(
+                ui,
                 &mut self.tags,
                 TagMode::Default,
                 "Follow tagopt, if not specified, fetch tags reachable from remote HEAD",
             );
-            ui.radio_value(&mut self.tags, TagMode::None, "Fetch no tag");
+            widgets::radio_value(ui, &mut self.tags, TagMode::None, "Fetch no tag");
             ui.add_enabled_ui(fetch, |ui| {
-                ui.radio_value(&mut self.tags, TagMode::All, "Fetch all tags");
+                widgets::radio_value(ui, &mut self.tags, TagMode::All, "Fetch all tags");
             });
         });
         ui.add_enabled(
@@ -577,7 +581,7 @@ impl PushDialog {
                 let radio = ui
                     .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(LABEL);
-                        ui.radio_value(&mut self.to_url, false, "Remote")
+                        widgets::radio_value(ui, &mut self.to_url, false, "Remote")
                     })
                     .inner;
                 let items: Vec<String> = self.data.remotes.iter().map(|r| r.name.clone()).collect();
@@ -598,7 +602,7 @@ impl PushDialog {
                 let radio = ui
                     .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(LABEL);
-                        ui.radio_value(&mut self.to_url, true, "Url")
+                        widgets::radio_value(ui, &mut self.to_url, true, "Url")
                     })
                     .inner;
                 ui.add_enabled_ui(self.to_url, |ui| {

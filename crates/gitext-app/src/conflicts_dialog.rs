@@ -847,7 +847,7 @@ impl ConflictsDialog {
             for &side in &save.sides {
                 let name = labels.map_or_else(String::new, |l| l.label(side));
                 let text = format!("Version of {name}");
-                if ui.radio_value(&mut save.side, side, text).changed() {
+                if widgets::radio_value(ui, &mut save.side, side, text).changed() {
                     save.destination = suggested(&save.path, side);
                 }
             }

@@ -11,7 +11,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-egui.workspace = true
+# `experimental`: makes the widget themes public, for the borders of `theme::GeTheme`.
+egui = { workspace = true, features = ["experimental"] }
 # Decodes the bundled 16x16 PNG icons. Already in the dependency tree via egui_kittest.
 png = { version = "0.18", default-features = false }
 

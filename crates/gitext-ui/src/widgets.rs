@@ -7,7 +7,7 @@ use std::sync::Arc;
 use egui::{
     Align, Align2, Color32, FontFamily, FontId, Frame, InnerResponse, Layout, Margin, Mesh,
     Painter, Panel, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Style,
-    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo,
+    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetText,
     epaint::Vertex,
     pos2,
     scroll_area::ScrollAreaOutput,
@@ -224,6 +224,38 @@ pub fn splitter_panel<R>(
         });
     ui.set_style(saved);
     response
+}
+
+// ---------------------------------------------------------------------------------------------
+// Radio buttons
+// ---------------------------------------------------------------------------------------------
+
+/// Draw the radio buttons of `add` with the border of a check box. egui has no widget theme for
+/// them, so their border would be a button's.
+pub fn with_toggle_border<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let saved = ui.visuals().widgets.clone();
+    let color = palette().toggle_border;
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_stroke.color = color;
+    widgets.noninteractive.bg_stroke.color = color;
+    let result = add(ui);
+    ui.visuals_mut().widgets = saved;
+    result
+}
+
+/// [`Ui::radio_value`] in [`with_toggle_border`].
+pub fn radio_value<Value: PartialEq>(
+    ui: &mut Ui,
+    current: &mut Value,
+    alternative: Value,
+    text: impl Into<WidgetText>,
+) -> Response {
+    with_toggle_border(ui, |ui| ui.radio_value(current, alternative, text.into()))
+}
+
+/// [`Ui::radio`] in [`with_toggle_border`].
+pub fn radio(ui: &mut Ui, checked: bool, text: impl Into<WidgetText>) -> Response {
+    with_toggle_border(ui, |ui| ui.radio(checked, text.into()))
 }
 
 // ---------------------------------------------------------------------------------------------

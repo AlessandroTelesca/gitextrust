@@ -859,7 +859,7 @@ impl Current {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let text = egui::RichText::new(text).color(p.reset_mode_fg);
-                        ui.radio_value(&mut self.mode, mode, text);
+                        widgets::radio_value(ui, &mut self.mode, mode, text);
                     });
             }
         });

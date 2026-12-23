@@ -836,8 +836,8 @@ impl CheckoutDialog {
         let mut submit = enter;
         ui.horizontal(|ui| {
             let was_remote = self.remote;
-            ui.radio_value(&mut self.remote, false, "Local branch");
-            ui.radio_value(&mut self.remote, true, "Remote branch");
+            widgets::radio_value(ui, &mut self.remote, false, "Local branch");
+            widgets::radio_value(ui, &mut self.remote, true, "Remote branch");
             if was_remote != self.remote {
                 self.branch.clear();
                 self.asked = None;
@@ -877,10 +877,10 @@ impl CheckoutDialog {
         if self.dirty {
             group(ui, "Local changes", |ui| {
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.changes, LocalChanges::Keep, "Don't change");
-                    ui.radio_value(&mut self.changes, LocalChanges::Merge, "Merge");
-                    ui.radio_value(&mut self.changes, LocalChanges::Stash, "Stash");
-                    ui.radio_value(&mut self.changes, LocalChanges::Reset, "Reset");
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Keep, "Don't change");
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Merge, "Merge");
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Stash, "Stash");
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Reset, "Reset");
                     ui.checkbox(&mut self.set_default, "Set as default");
                 });
             });
@@ -921,7 +921,7 @@ impl CheckoutDialog {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_min_width(COLUMN);
-                    ui.radio_value(choice, RemoteChoice::Reset, reset_text);
+                    widgets::radio_value(ui, choice, RemoteChoice::Reset, reset_text);
                 },
             );
             ui.label(format!("'{local}'"));
@@ -934,7 +934,8 @@ impl CheckoutDialog {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.set_min_width(COLUMN);
-                        ui.radio_value(
+                        widgets::radio_value(
+                            ui,
                             &mut self.choice,
                             RemoteChoice::Custom,
                             "Create local branch with custom name:",
@@ -949,7 +950,8 @@ impl CheckoutDialog {
                     .show(ui, "checkout_custom_name", radio.id, width);
             });
         });
-        ui.radio_value(
+        widgets::radio_value(
+            ui,
             &mut self.choice,
             RemoteChoice::Detach,
             "Checkout the commit (in detached head)",

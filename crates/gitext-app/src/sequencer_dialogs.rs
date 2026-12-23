@@ -254,12 +254,18 @@ impl MergeDialog {
                 ui.strong(name);
             });
             ui.add_space(4.0);
-            ui.radio_value(
+            widgets::radio_value(
+                ui,
                 &mut self.no_ff,
                 false,
                 "Keep a single branch line if possible (fast forward)",
             );
-            ui.radio_value(&mut self.no_ff, true, "Always create a new merge commit");
+            widgets::radio_value(
+                ui,
+                &mut self.no_ff,
+                true,
+                "Always create a new merge commit",
+            );
             ui.checkbox(&mut self.no_commit, "Do not commit");
             if ui
                 .checkbox(&mut self.advanced, "Show advanced options")
@@ -443,7 +449,7 @@ impl PickDialog {
                     parent.subject,
                     parent.author
                 );
-                ui.radio_value(&mut self.parent, i, text);
+                widgets::radio_value(ui, &mut self.parent, i, text);
             }
         });
     }

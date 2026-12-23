@@ -226,7 +226,9 @@ impl CreateDialog {
                             !self.new_branch,
                             "Checkout an existing branch:",
                         );
-                        ui.add_enabled(!self.choices.is_empty(), radio)
+                        widgets::with_toggle_border(ui, |ui| {
+                            ui.add_enabled(!self.choices.is_empty(), radio)
+                        })
                     })
                     .inner;
                 if radio.clicked() {
@@ -250,7 +252,7 @@ impl CreateDialog {
                 let radio = ui
                     .allocate_ui(vec2(230.0, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(230.0);
-                        ui.radio(self.new_branch, "Create a new branch:")
+                        widgets::radio(ui, self.new_branch, "Create a new branch:")
                     })
                     .inner
                     .on_hover_text("From the current commit");
