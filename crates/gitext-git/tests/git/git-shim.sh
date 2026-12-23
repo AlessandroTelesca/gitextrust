@@ -1,0 +1,18 @@
+#!/bin/sh
+# git as the library runs it, for the tests. Committed as an executable file: a script written by
+# the test that runs it can be "busy".
+#
+# GITEXT_SHIM_OLD: git as it was before 2.38, without `merge-tree --write-tree`.
+# GITEXT_SHIM_LOG: the file every call is noted in.
+if [ -n "$GITEXT_SHIM_LOG" ]; then
+    echo "$*" >>"$GITEXT_SHIM_LOG"
+fi
+if [ -n "$GITEXT_SHIM_OLD" ]; then
+    for arg; do
+        if [ "$arg" = merge-tree ]; then
+            echo 'usage: git merge-tree <base-tree> <branch1> <branch2>' >&2
+            exit 129
+        fi
+    done
+fi
+exec git "$@"
