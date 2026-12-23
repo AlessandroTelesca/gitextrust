@@ -772,9 +772,13 @@ impl Secrets {
             return;
         };
         let authority = rest.split('/').next().unwrap_or_default();
-        let Some((written, _)) = authority.rsplit_once('@') else {
+        let Some((written, host)) = authority.rsplit_once('@') else {
             return;
         };
+        let host = host
+            .rsplit_once(':')
+            .filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(host, |(name, _)| name);
         // As git decodes it: `+` stays.
         let decoded = url_decode(written.replace('+', "%2B").as_bytes());
         for info in [written, &String::from_utf8_lossy(&decoded)] {
@@ -802,6 +806,16 @@ impl Secrets {
             }
             if cut < info.len() && cut > user.len() + 1 {
                 add(format!("{}@", &info[..cut]), &with_at);
+            }
+            // git ends the user info at the first `@`: what follows one in a password is
+            // shown as if it were the start of the host name.
+            if let Some((_, tail)) = password.split_once('@')
+                && !tail.is_empty()
+            {
+                add(format!("{tail}@{host}"), &format!("***@{host}"));
+                if tail.len() >= MIN_BARE_PASSWORD {
+                    add(format!("{tail}@"), "***@");
+                }
             }
             // An encoded `/` ends the host name for git: the rest goes into the path.
             if let Some((head, tail)) = password.split_once('/') {
@@ -1318,6 +1332,27 @@ mod tests {
         assert_eq!(
             hidden(&["ssh://me:pa%2Fss@h/r"], "me:pa git-upload-pack '/ss@h/r'"),
             "me:*** git-upload-pack '/***@h/r'"
+        );
+        // git ends the user info at the first `@`; the rest of the password shows as host.
+        let url = "http://ada:pa@ss-hunter@host:8/x.git";
+        assert_eq!(
+            hidden(
+                &[url],
+                "unable to access 'http://ss-hunter@host:8/x.git/': ss-hunter@host"
+            ),
+            "unable to access 'http://***@host:8/x.git/': ***@host"
+        );
+        // Short, and two of them.
+        assert_eq!(
+            hidden(&["http://ada:p@s@host/r"], "'http://s@host/r' is@not"),
+            "'http://***@host/r' is@not"
+        );
+        assert_eq!(
+            hidden(
+                &["http://ada:pa@ss-hu@nter@host/r"],
+                "http://ss-hu@nter@host/r/"
+            ),
+            "http://***@host/r/"
         );
         for harmless in [
             "ssh://git@host/r",
