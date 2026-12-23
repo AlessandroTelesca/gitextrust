@@ -34,6 +34,7 @@
 //! | Cherry-pick, revert | [`cherry_pick`](fn@cherry_pick), [`revert`](fn@revert) | `FormCherryPick`, `FormRevertCommit` |
 //! | What is in progress; continue, skip, abort | [`operation_state`], [`continue_operation`], [`skip_operation`], [`abort_operation`] | `GitModule.InTheMiddleOf*`, `MergeConflictHandler` |
 //! | Conflicted files | [`list_conflicts`], [`resolve`], [`mark_resolved`], [`side_labels`], [`write_conflict_stage`] | `FormResolveConflicts` |
+//! | Merge tool | [`run_merge_tool`], [`merge_tool_config`], [`list_merge_tools`] | `GitModule.RunMergeTool` |
 //! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
@@ -97,6 +98,7 @@ mod error;
 mod history;
 mod log;
 mod merge;
+mod mergetool;
 mod object_id;
 pub mod partial;
 mod patch;
@@ -145,6 +147,10 @@ pub use log::{
     read_revision,
 };
 pub use merge::{MergeOptions, merge};
+pub use mergetool::{
+    MergeTool, MergeToolConfig, MergeToolResult, list_merge_tools, merge_tool_config,
+    run_merge_tool,
+};
 pub use object_id::{ObjectId, ParseObjectIdError};
 pub use partial::{
     PartialMode, apply_cached, build_partial_patch, reset_lines_worktree, stage_hunk, stage_lines,

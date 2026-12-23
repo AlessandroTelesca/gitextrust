@@ -18,6 +18,8 @@ use gitext_git::{
 mod branch;
 #[path = "git/commit.rs"]
 mod commit;
+#[path = "git/conflicts.rs"]
+mod conflicts;
 #[path = "git/merge.rs"]
 mod merge;
 #[path = "git/ops.rs"]
