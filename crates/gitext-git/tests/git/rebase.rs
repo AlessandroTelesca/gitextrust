@@ -587,3 +587,172 @@ fn a_linked_work_tree_has_its_own_rebase() {
     expect(&result, Outcome::Finished);
     assert_eq!(fx.subjects("main..topic"), ["g reworded", "topic f"]);
 }
+
+#[test]
+fn the_todo_list_is_read_with_any_comment_string() {
+    for (key, value) in [("core.commentChar", ";"), ("core.commentString", "//")] {
+        let fx = series();
+        fx.git(&["config", key, value]);
+        let mut list = todo(&fx, &interactive("main"));
+        use TodoCommand as C;
+        assert_eq!(
+            lines(&list),
+            [(C::Pick, "one"), (C::Pick, "two"), (C::Pick, "three")],
+            "{key}"
+        );
+        list.items[1].command = C::Edit;
+        expect(
+            &run(&fx, &interactive("main"), Some(&list)),
+            Outcome::Stopped,
+        );
+        let left = remaining_todo(&fx.runner).unwrap();
+        assert_eq!(lines(&left), [(C::Pick, "three")], "{key}");
+        let result = edit_todo(&fx.runner, &left, &context(), |_| {}).unwrap();
+        expect(&result, Outcome::Stopped);
+        // Read again after git rewrote the file with its comments.
+        let left = remaining_todo(&fx.runner).unwrap();
+        assert_eq!(lines(&left), [(C::Pick, "three")], "{key}");
+        expect(
+            &fx.resume(Operation::Rebase, &ContinueOptions::default()),
+            Outcome::Finished,
+        );
+    }
+}
+
+/// `main` has `base`; `topic`, checked out, adds A, changes `f` (B) and changes it again (C),
+/// so that C conflicts where B is left out.
+fn chain() -> Fx {
+    let mut fx = Fx::new();
+    fx.change("f", "base\n", "base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.change("a", "a\n", "A");
+    fx.change("f", "B\n", "B");
+    fx.change("f", "C\n", "C");
+    fx
+}
+
+/// The list of `chain` with B left out and C squashed with a message, `between` after A.
+fn squashing(fx: &Fx, between: &[TodoItem]) -> TodoList {
+    let mut list = todo(fx, &interactive("main"));
+    list.items[1].command = TodoCommand::Drop;
+    list.items[2].command = TodoCommand::Squash;
+    list.items[2].message = Some("the message of C".into());
+    for item in between.iter().rev() {
+        list.items.insert(1, item.clone());
+    }
+    list
+}
+
+fn between() -> [Vec<TodoItem>; 3] {
+    let exec = TodoItem {
+        argument: "true".into(),
+        ..TodoItem::new(TodoCommand::Exec)
+    };
+    [
+        Vec::new(),
+        vec![TodoItem::new(TodoCommand::Break)],
+        vec![exec],
+    ]
+}
+
+/// Runs the list until C conflicts.
+fn until_conflict(fx: &Fx, list: &TodoList) {
+    let mut result = run(fx, &interactive("main"), Some(list));
+    if result.outcome == Outcome::Stopped {
+        result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+    }
+    expect(&result, Outcome::Conflicts);
+}
+
+#[test]
+fn a_skipped_squash_leaves_the_commit_before_it_alone() {
+    for between in between() {
+        let fx = chain();
+        until_conflict(&fx, &squashing(&fx, &between));
+        expect(&fx.skip(Operation::Rebase), Outcome::Finished);
+        assert_eq!(fx.subjects("HEAD"), ["A", "base"], "{between:?}");
+
+        let fx = chain();
+        until_conflict(&fx, &squashing(&fx, &between));
+        fx.solve("f", "C\n");
+        let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+        expect(&result, Outcome::Finished);
+        assert_eq!(fx.message("HEAD"), "the message of C", "{between:?}");
+        assert_eq!(fx.subjects("HEAD").len(), 2);
+    }
+}
+
+#[test]
+fn a_message_stays_on_its_squash_when_the_list_is_read_again() {
+    let fx = chain();
+    let list = squashing(&fx, &between()[1]);
+    expect(
+        &run(&fx, &interactive("main"), Some(&list)),
+        Outcome::Stopped,
+    );
+    let left = remaining_todo(&fx.runner).unwrap();
+    let squash = left.items.iter().find(|i| i.command == TodoCommand::Squash);
+    assert_eq!(squash.unwrap().message.as_deref(), Some("the message of C"));
+    let result = edit_todo(&fx.runner, &left, &context(), |_| {}).unwrap();
+    expect(&result, Outcome::Stopped);
+    let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+    expect(&result, Outcome::Conflicts);
+    expect(&fx.skip(Operation::Rebase), Outcome::Finished);
+    assert_eq!(fx.subjects("HEAD"), ["A", "base"]);
+}
+
+#[test]
+fn a_new_message_replaces_the_one_of_a_group_under_way() {
+    let fx = chain();
+    let mut list = todo(&fx, &interactive("main"));
+    // A with the old message; C conflicts inside the group, `three` is left in it.
+    list.items[0].message = Some("old".into());
+    list.items[1].command = TodoCommand::Drop;
+    list.items[2].command = TodoCommand::Fixup;
+    let mut last = list.items[0].clone();
+    fx.git(&["checkout", "-q", "-b", "extra", "main"]);
+    fx.write("d", "d\n");
+    fx.git(&["add", "d"]);
+    fx.git(&["commit", "-q", "-m", "D"]);
+    let other = fx.head();
+    fx.git(&["checkout", "-q", "topic"]);
+    last.command = TodoCommand::Fixup;
+    last.commit = Some(other.parse().unwrap());
+    last.message = None;
+    list.items.push(last);
+    until_conflict(&fx, &list);
+    let mut left = remaining_todo(&fx.runner).unwrap();
+    assert_eq!(
+        left.items[0].command,
+        TodoCommand::Fixup,
+        "{:?}",
+        left.items
+    );
+    left.items[0].message = Some("new".into());
+    let result = edit_todo(&fx.runner, &left, &context(), |_| {}).unwrap();
+    assert!(result.result.success(), "{}", result.result.output_log);
+    fx.solve("f", "C\n");
+    let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.message("HEAD"), "new");
+}
+
+#[test]
+fn a_list_read_before_the_rebase_went_on_replaces_nothing() {
+    let fx = series();
+    let mut list = todo(&fx, &interactive("main"));
+    list.items[0].command = TodoCommand::Edit;
+    list.items[1].command = TodoCommand::Edit;
+    expect(
+        &run(&fx, &interactive("main"), Some(&list)),
+        Outcome::Stopped,
+    );
+    let stale = remaining_todo(&fx.runner).unwrap();
+    // In a terminal.
+    fx.git(&["rebase", "--continue"]);
+    let now = remaining_todo(&fx.runner).unwrap();
+    assert_eq!(lines(&now), [(TodoCommand::Pick, "three")]);
+    let result = edit_todo(&fx.runner, &stale, &context(), |_| {}).unwrap();
+    expect(&result, Outcome::Failed);
+    assert_eq!(remaining_todo(&fx.runner).unwrap().items, now.items);
+}

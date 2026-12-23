@@ -271,6 +271,7 @@ fn marker(line: &[u8], prefix: &[u8], suffix: &str) -> Option<u32> {
 }
 
 const BEFORE: &[u8] = b"exec git rev-parse -q --verify HEAD";
+const CHECK: &[u8] = b"exec test \"$(git rev-parse -q --verify HEAD)\" != \"$(cat -- ";
 const AMEND: &[u8] = b"exec test \"$(git rev-parse -q --verify HEAD^)\" != \"$(cat -- ";
 
 fn parse_line(line: &str) -> Result<TodoItem> {
@@ -346,7 +347,9 @@ fn parse_line(line: &str) -> Result<TodoItem> {
 fn steps(file: &[u8]) -> impl Iterator<Item = &[u8]> {
     file.split(|&b| b == b'\n')
         .map(|line| line.trim_ascii())
-        .filter(|line| !line.is_empty() && !line.starts_with(b"#"))
+        // Every command is a lower case word; whatever else is a comment, and what begins one
+        // is the user's to choose (`core.commentString`).
+        .filter(|line| line.first().is_some_and(u8::is_ascii_lowercase))
 }
 
 /// Reads a todo file, turning the message steps below `dir` back into messages.
@@ -354,24 +357,49 @@ fn parse(file: &[u8], dir: &Path) -> Result<TodoList> {
     let prefix = quoted_prefix(dir);
     let mut items: Vec<TodoItem> = Vec::new();
     let mut open = Vec::new();
+    // The messages that are on their step already.
+    let mut placed = Vec::new();
+    let message = |n: u32| {
+        let bytes = std::fs::read(dir.join(format!("{n}.msg"))).ok()?;
+        Some(String::from_utf8_lossy(&bytes).trim_end().to_owned())
+    };
     for line in steps(file) {
-        if line.starts_with(BEFORE)
-            && let Some(n) = marker(line, &prefix, ".before'")
+        if line.starts_with(BEFORE) {
+            if let Some(n) = marker(line, &prefix, ".before'") {
+                open.push(n);
+                continue;
+            }
+            if marker(line, &prefix, ".head'").is_some_and(|n| open.contains(&n)) {
+                continue;
+            }
+        }
+        // Follows the `squash` or `fixup` that has the message.
+        if line.starts_with(CHECK)
+            && let Some(n) = marker(line, &prefix, ".head'")
+            && open.contains(&n)
+            && let Some(text) = message(n)
+            && let Some(item) = items.last_mut()
         {
-            open.push(n);
+            item.message = Some(text);
+            placed.push(n);
             continue;
         }
         if line.starts_with(AMEND)
             && let Some(n) = marker(line, &prefix, ".msg'")
             && open.contains(&n)
-            && let Ok(message) = std::fs::read(dir.join(format!("{n}.msg")))
-            && let Some(item) = items
-                .iter_mut()
-                .rev()
-                .find(|i| i.command.takes_message() || i.command == TodoCommand::Edit)
         {
-            item.message = Some(String::from_utf8_lossy(&message).trim_end().to_owned());
-            continue;
+            if placed.contains(&n) {
+                continue;
+            }
+            if let Some(text) = message(n)
+                && let Some(item) = items
+                    .iter_mut()
+                    .rev()
+                    .find(|i| i.command.takes_message() || i.command == TodoCommand::Edit)
+            {
+                item.message = Some(text);
+                continue;
+            }
         }
         items.push(parse_line(&String::from_utf8_lossy(line))?);
     }
@@ -439,6 +467,14 @@ fn render(items: &[TodoItem], dir: &Path, committer_date_is_author_date: bool) -
         let message = group.iter().rev().find_map(|i| i.message.as_deref());
         let before = dir.join(format!("{number}.before"));
         let file = dir.join(format!("{number}.msg"));
+        // A `squash` or `fixup` with the message may be skipped, and then the commit before it
+        // must keep its own: HEAD is looked at around that step.
+        let head = dir.join(format!("{number}.head"));
+        let skipped = dir.join(format!("{number}.skip"));
+        let carrier = group
+            .iter()
+            .rposition(|i| i.message.is_some())
+            .filter(|&at| group[at].command.is_follower());
         if message.is_some() {
             let paths = [dir, &before, &file];
             if paths
@@ -454,13 +490,26 @@ fn render(items: &[TodoItem], dir: &Path, committer_date_is_author_date: bool) -
             line.extend(sh_quote(before.as_os_str().as_bytes()));
             add(&line);
         }
-        for item in group {
+        for (at, item) in group.iter().enumerate() {
             let command = match item.command {
                 C::Reword if message.is_some() => C::Pick,
                 C::MergeReword if message.is_some() => C::Merge,
                 other => other,
             };
+            let carries = carrier == Some(at);
+            if carries {
+                let mut line = [BEFORE, b" >"].concat();
+                line.extend(sh_quote(head.as_os_str().as_bytes()));
+                add(&line);
+            }
             add(&item.line(command)?);
+            if carries {
+                let mut line = CHECK.to_vec();
+                line.extend(sh_quote(head.as_os_str().as_bytes()));
+                line.extend_from_slice(b")\" || : >");
+                line.extend(sh_quote(skipped.as_os_str().as_bytes()));
+                add(&line);
+            }
         }
         if let Some(message) = message {
             std::fs::create_dir_all(dir)?;
@@ -469,6 +518,11 @@ fn render(items: &[TodoItem], dir: &Path, committer_date_is_author_date: bool) -
             let mut line = AMEND.to_vec();
             line.extend(sh_quote(before.as_os_str().as_bytes()));
             line.extend_from_slice(b")\" || ");
+            if carrier.is_some() {
+                line.extend_from_slice(b"test -e ");
+                line.extend(sh_quote(skipped.as_os_str().as_bytes()));
+                line.extend_from_slice(b" || ");
+            }
             if committer_date_is_author_date {
                 line.extend_from_slice(
                     b"GIT_COMMITTER_DATE=\"$(git log -1 --no-show-signature --format=%aD)\" ",
@@ -641,7 +695,11 @@ pub fn rebase_todo(runner: &GitRunner, options: &RebaseOptions) -> Result<TodoLi
 }
 
 fn preview(runner: &GitRunner, options: &RebaseOptions, dir: &Path) -> Result<TodoList> {
-    let args = rebase_args(runner, options, true, true)?;
+    // Plain comments, so that the subjects are read right. Nothing is committed here.
+    let mut args: Vec<String> = ["-c", "core.commentChar=#", "-c", "core.commentString=#"]
+        .map(str::to_owned)
+        .into();
+    args.extend(rebase_args(runner, options, true, true)?);
     let writer = no_editor(runner)
         .with_read_only(false)
         .with_env("GIT_INDEX_FILE", dir.join("index"));
@@ -673,7 +731,7 @@ fn preview(runner: &GitRunner, options: &RebaseOptions, dir: &Path) -> Result<To
 fn replace_todo(new: &Path, original: Option<&Path>) -> OsString {
     let mut body = Vec::new();
     if let Some(original) = original {
-        let steps = b"sed '/^#/d;/^$/d' -- ";
+        let steps = b"sed -n '/^[a-z]/p' -- ";
         body.extend_from_slice(b"test \"$(");
         body.extend_from_slice(steps);
         body.extend(sh_quote(original.as_os_str().as_bytes()));
@@ -745,21 +803,69 @@ pub fn remaining_todo(runner: &GitRunner) -> Result<TodoList> {
     parse(&file, &std::path::absolute(message_dir(runner)?)?)
 }
 
+/// Drops the message steps of a group that is under way once one of its steps has a new
+/// message: the old one would be applied last and win.
+fn without_replaced_messages(items: &[TodoItem], dir: &Path) -> Vec<TodoItem> {
+    let prefix = quoted_prefix(dir);
+    let number = |item: &TodoItem, suffix| {
+        (item.command == TodoCommand::Exec)
+            .then(|| marker(item.argument.as_bytes(), &prefix, suffix))
+            .flatten()
+    };
+    let amend = AMEND.strip_prefix(b"exec ").unwrap_or(AMEND);
+    let mut replaced = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        if !item.argument.as_bytes().starts_with(amend) {
+            continue;
+        }
+        let Some(n) = number(item, ".msg'") else {
+            continue;
+        };
+        for earlier in items[..at].iter().rev() {
+            if earlier.message.is_some() {
+                replaced.push(n);
+                break;
+            }
+            if earlier.command.is_head() {
+                break;
+            }
+        }
+    }
+    items
+        .iter()
+        .filter(|item| {
+            ![".before'", ".head'", ".msg'"]
+                .iter()
+                .any(|suffix| number(item, suffix).is_some_and(|n| replaced.contains(&n)))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Replaces the steps a stopped rebase still has to do (`rebase --edit-todo`). Start from
 /// [`remaining_todo`]. Nothing runs until the rebase is continued.
+///
+/// If the steps left changed since `todo` was read (the rebase went on elsewhere), nothing is
+/// replaced and the outcome is [`Outcome::Failed`](crate::Outcome::Failed): read the list again.
 pub fn edit_todo(
     runner: &GitRunner,
     todo: &TodoList,
     context: &RemoteContext,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<OperationResult> {
-    let date = rebase_dir(runner)?.join("cdate_is_adate").exists();
+    let rebase = rebase_dir(runner)?;
+    let date = rebase.join("cdate_is_adate").exists();
     let before = Before::start(runner)?;
     let dir = std::path::absolute(message_dir(runner)?)?;
     std::fs::create_dir_all(&dir)?;
     let new = dir.join("todo.new");
-    std::fs::write(&new, render(&todo.items, &dir, date)?)?;
-    let quiet = no_editor(runner).with_env("GIT_SEQUENCE_EDITOR", replace_todo(&new, None));
+    let items = without_replaced_messages(&todo.items, &dir);
+    std::fs::write(&new, render(&items, &dir, date)?)?;
+    let original = dir.join("todo.original");
+    std::fs::write(&original, &todo.original)?;
+    let original = (!todo.original.is_empty()).then_some(original.as_path());
+    let editor = replace_todo(&new, original);
+    let quiet = no_editor(runner).with_env("GIT_SEQUENCE_EDITOR", editor);
     let mut args: Vec<OsString> = INTERACTIVE_CONFIG.map(OsString::from).to_vec();
     args.extend([OsStr::new("rebase").to_owned(), "--edit-todo".into()]);
     let result = run_shown(&quiet, &args, context, &mut on_event)?;
