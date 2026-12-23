@@ -112,7 +112,7 @@ impl SettingsDialog {
         let screen = ctx.content_rect();
         let width = (screen.width() - 40.0).min(WIDTH);
         // What the caption, the buttons and a margin leave of the window.
-        let height = (screen.height() - 150.0).clamp(200.0, 500.0);
+        let height = (screen.height() - 130.0).clamp(200.0, 500.0);
         let title = format!("Settings - {}", Page::ALL[self.page.at()].2);
         let mut answer = Answer::Open;
         // Escape takes what lies on top first: an open drop-down, then the folder list.
@@ -125,6 +125,10 @@ impl SettingsDialog {
             ctx.request_repaint();
         }
         let ((), close) = dialogs::dialog(ctx, "settings_dialog", &title, width, |ui| {
+            // Grey while the error box lies over it.
+            if self.error.is_some() {
+                ui.disable();
+            }
             let mut submit = false;
             ui.horizontal_top(|ui| {
                 submit |= self.tree(ui, height);

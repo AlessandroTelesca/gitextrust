@@ -11022,10 +11022,13 @@ fn what_cannot_be_saved_is_told_and_the_dialog_keeps_the_input() {
     );
     settings_button(&mut h, "OK");
     label_with(&mut h, "Cannot save");
+    h.run();
+    assert!(disabled(&h, Role::Button, "Apply"), "grey behind the box");
     // Enter closes the box and does not reach the dialog under it, which would try again.
     key(&mut h, Key::Enter);
     h.run();
     assert!(settings_open(&h));
+    assert!(!disabled(&h, Role::Button, "Apply"));
     assert!(label_containing(&h, "Cannot save").is_none());
     assert!(is_checked(
         &h,
@@ -11954,4 +11957,19 @@ fn an_unreachable_remote_is_named_above_what_git_says() {
     assert!(lines[1].starts_with("fatal: "), "{error}");
     let _ = std::fs::remove_dir_all(origin);
     clean_up("unreachable", dir);
+}
+
+#[test]
+fn the_settings_pages_need_no_scroll_bar_in_a_small_window() {
+    let fx = settings_fixture("settings-height");
+    let mut h = fx.app();
+    h.set_size(Vec2::new(923.0, 573.0));
+    h.run();
+    open_settings(&mut h);
+    for page in ["Detailed", "Appearance", "Confirmations"] {
+        settings_button(&mut h, page);
+        h.run();
+        assert_eq!(h.query_all_by_role(Role::ScrollBar).count(), 0, "{page}");
+    }
+    let _ = std::fs::remove_dir_all(fx.repo);
 }
