@@ -7151,6 +7151,47 @@ fn create_tag_here(h: &mut Harness<'_, GitExtApp>, subject: &str) {
     wait_for_label(h, Role::TextInput, "Tag name");
 }
 
+/// The top edge of the dialog with the close button in its caption.
+fn caption_top(h: &Harness<'_, GitExtApp>) -> f64 {
+    h.query_all_by_role_and_label(Role::Button, "Close")
+        .map(|node| node.accesskit_node().bounding_box().unwrap().y0)
+        .min_by(f64::total_cmp)
+        .unwrap()
+}
+
+#[test]
+fn a_dialog_that_grows_keeps_its_top_edge() {
+    let dir = make_topic_repo("op-steady");
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Topic file", "Merge into current branch...");
+    wait_for_label(&mut h, Role::CheckBox, "Show advanced options");
+    h.run();
+    let top = caption_top(&h);
+    click(&mut h, Role::CheckBox, "Show advanced options");
+    h.run();
+    assert!(
+        (caption_top(&h) - top).abs() < 1.0,
+        "{top} {}",
+        caption_top(&h)
+    );
+    key(&mut h, Key::Escape);
+
+    open_remotes_dialog(&mut h);
+    h.run();
+    let top = caption_top(&h);
+    click(
+        &mut h,
+        Role::Button,
+        "Default pull behavior (fetch & merge)",
+    );
+    h.run();
+    assert!(
+        (caption_top(&h) - top).abs() < 1.0,
+        "{top} {}",
+        caption_top(&h)
+    );
+}
+
 /// Whether the widget has the keyboard.
 fn focused(h: &Harness<'_, GitExtApp>, role: Role, label: &str) -> bool {
     h.get_by_role_and_label(role, label)

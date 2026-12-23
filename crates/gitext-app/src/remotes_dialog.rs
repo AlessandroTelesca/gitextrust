@@ -286,31 +286,33 @@ impl RemotesDialog {
         let mut request = None;
         let mut next = None;
         let asking = self.discard.is_some() || self.delete.is_some();
-        let ((), close) =
-            dialogs::dialog(ctx, "remotes_dialog", "Remote repositories", WIDTH, |ui| {
-                if covered || asking || busy {
-                    ui.disable();
-                }
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.tab, Tab::Remotes, "Remote repositories");
-                    let text = "Default pull behavior (fetch & merge)";
-                    ui.selectable_value(&mut self.tab, Tab::Pull, text);
-                    if busy || self.data.is_none() {
-                        ui.spinner();
-                    }
-                });
-                ui.separator();
-                if self.data.is_none() {
-                    ui.label("Reading…");
-                    return;
-                }
-                // Enter is the default button, unless a focused widget takes it itself.
-                let enter = dialogs::nothing_focused(ui) && ui.input(|i| i.key_pressed(Key::Enter));
-                match self.tab {
-                    Tab::Remotes => self.remotes_tab(ui, enter, &mut request, &mut next),
-                    Tab::Pull => self.pull_tab(ui, enter, &mut request, &mut next),
+        // The tabs differ in height.
+        let settled = self.data.is_some();
+        let (id, title) = ("remotes_dialog", "Remote repositories");
+        let ((), close) = dialogs::steady_dialog(ctx, id, title, WIDTH, settled, |ui| {
+            if covered || asking || busy {
+                ui.disable();
+            }
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, Tab::Remotes, "Remote repositories");
+                let text = "Default pull behavior (fetch & merge)";
+                ui.selectable_value(&mut self.tab, Tab::Pull, text);
+                if busy || self.data.is_none() {
+                    ui.spinner();
                 }
             });
+            ui.separator();
+            if self.data.is_none() {
+                ui.label("Reading…");
+                return;
+            }
+            // Enter is the default button, unless a focused widget takes it itself.
+            let enter = dialogs::nothing_focused(ui) && ui.input(|i| i.key_pressed(Key::Enter));
+            match self.tab {
+                Tab::Remotes => self.remotes_tab(ui, enter, &mut request, &mut next),
+                Tab::Pull => self.pull_tab(ui, enter, &mut request, &mut next),
+            }
+        });
         if let Some(next) = next {
             let dirty = match next {
                 Next::Branch(_) => self.upstream.dirty(),

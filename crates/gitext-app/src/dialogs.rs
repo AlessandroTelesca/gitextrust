@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use egui::{
-    Align, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Modal, Popup,
+    Align, Align2, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Modal, Popup,
     PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, Ui, UiBuilder, pos2,
     vec2,
 };
@@ -105,6 +105,53 @@ pub(crate) fn dialog<T>(
     width: f32,
     add_contents: impl FnOnce(&mut Ui) -> T,
 ) -> (T, bool) {
+    let modal = Modal::new(Id::unique(id));
+    let (inner, close, _) = show_dialog(ctx, modal, id, title, width, add_contents);
+    (inner, close)
+}
+
+/// [`dialog`] for content that changes its height under the pointer: it grows downwards, the top
+/// edge stays where the dialog of `height_as_opened` was centred. `settled` is `false` while the
+/// content is still to be read.
+pub(crate) fn steady_dialog<T>(
+    ctx: &Context,
+    id: &'static str,
+    title: &str,
+    width: f32,
+    settled: bool,
+    add_contents: impl FnOnce(&mut Ui) -> T,
+) -> (T, bool) {
+    let key = Id::unique((id, "height_as_opened", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    // A height that was not used in the last passes is from an earlier opening.
+    let height = ctx
+        .data(|d| d.get_temp::<(f32, u64)>(key))
+        .filter(|&(_, at)| pass.saturating_sub(at) <= 2)
+        .map(|(height, _)| height);
+    let mut modal = Modal::new(Id::unique(id));
+    if let Some(height) = height {
+        let top = ((ctx.content_rect().height() - height) / 2.0)
+            .max(0.0)
+            .round();
+        let area = Modal::default_area(Id::unique(id)).anchor(Align2::CENTER_TOP, vec2(0.0, top));
+        modal = modal.area(area);
+    }
+    let (inner, close, shown) = show_dialog(ctx, modal, id, title, width, add_contents);
+    if settled {
+        ctx.data_mut(|d| d.insert_temp(key, (height.unwrap_or(shown), pass)));
+    }
+    (inner, close)
+}
+
+/// The dialog in `modal`; also how high it was.
+fn show_dialog<T>(
+    ctx: &Context,
+    modal: Modal,
+    id: &'static str,
+    title: &str,
+    width: f32,
+    add_contents: impl FnOnce(&mut Ui) -> T,
+) -> (T, bool, f32) {
     let frame = Frame::NONE
         .fill(palette().control_bg)
         .stroke(Stroke::new(1.0, palette().dialog_border))
@@ -115,7 +162,7 @@ pub(crate) fn dialog<T>(
             color: palette().dialog_shadow,
         });
     let mut close_button = false;
-    let modal = Modal::new(Id::unique(id))
+    let modal = modal
         .frame(frame)
         .backdrop_color(Color32::TRANSPARENT)
         .show(ctx, |ui| {
@@ -130,7 +177,8 @@ pub(crate) fn dialog<T>(
                 .inner
         });
     let close = close_button || modal.should_close();
-    (modal.inner, close)
+    let height = modal.response.rect.height();
+    (modal.inner, close, height)
 }
 
 /// The caption strip. Returns `true` when the close button was clicked.

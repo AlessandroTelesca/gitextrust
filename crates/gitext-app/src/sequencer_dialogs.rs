@@ -187,7 +187,8 @@ impl OpDialog {
             Self::Pick(d) if d.revert => ("revert_dialog", "Revert commit", PICK_WIDTH),
             Self::Pick(_) => ("cherry_pick_dialog", "Cherry pick commit", PICK_WIDTH),
         };
-        let (result, close) = dialogs::dialog(ctx, id, title, width, |ui| {
+        // "Show advanced options" makes the merge dialog taller.
+        let (result, close) = dialogs::steady_dialog(ctx, id, title, width, true, |ui| {
             if covered {
                 ui.disable();
             }
@@ -338,8 +339,9 @@ impl MergeDialog {
                 "Stash and reapply local changes (autostash)",
             );
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.add_log, "Add log messages");
-                ui.add_enabled(self.add_log, DragValue::new(&mut self.log).range(1..=999));
+                let label = ui.checkbox(&mut self.add_log, "Add log messages").id;
+                ui.add_enabled(self.add_log, DragValue::new(&mut self.log).range(1..=999))
+                    .labelled_by(label);
             });
             ui.checkbox(&mut self.add_message, "Specify merge message");
             if self.add_message {
