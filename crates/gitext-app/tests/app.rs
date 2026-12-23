@@ -9924,3 +9924,59 @@ fn remotes_without_fetched_branches_are_in_the_side_panel() {
     );
     clean_up("rm-empty", dir);
 }
+
+#[test]
+fn stashing_does_not_end_an_unfinished_merge_or_rebase() {
+    let dir = make_conflict_repo("st-merging");
+    for file in ["a.txt", "b.txt"] {
+        write(&dir, file, "resolved\n");
+    }
+    run(&dir, &["add", "a.txt", "b.txt"]);
+    write(&dir, "noeol.txt", "a\nchanged");
+    let mut h = open_ops(&dir);
+
+    stash_menu(&mut h, "Stash");
+    expect_message(
+        &mut h,
+        "A merge is in progress: stashing now would end it without its commit.",
+    );
+    assert!(dir.join(".git/MERGE_HEAD").exists());
+    assert!(stashes(&dir).is_empty());
+
+    // Selected files may be stashed: git keeps the merge.
+    click(&mut h, Role::Button, "Manage stashes");
+    stash_button(&mut h, "Stash all changes");
+    label_with(&mut h, "A merge is in progress");
+    click(&mut h, Role::Button, "OK");
+    stash_file(&mut h, "noeol.txt");
+    stash_button(&mut h, "Stash selected changes");
+    wait_stashes(&mut h, &dir, 1);
+    assert!(dir.join(".git/MERGE_HEAD").exists());
+    let _ = std::fs::remove_dir_all(dir);
+
+    // A rebase stopped at a conflict, resolved.
+    let dir = make_conflict_repo("st-rebasing");
+    run(&dir, &["merge", "--abort"]);
+    run(&dir, &["checkout", "-q", "other"]);
+    let rebase = Command::new("git")
+        .args(["rebase", "main"])
+        .current_dir(&dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(!rebase.status.success(), "the rebase must conflict");
+    for file in ["a.txt", "b.txt"] {
+        write(&dir, file, "resolved\n");
+    }
+    run(&dir, &["add", "a.txt", "b.txt"]);
+    let mut h = open_ops(&dir);
+    stash_menu(&mut h, "Stash");
+    expect_message(
+        &mut h,
+        "A rebase is in progress: stashing now would take the changes of its unfinished commit",
+    );
+    assert!(stashes(&dir).is_empty());
+    assert_eq!(text_of(&dir, "a.txt"), "resolved\n");
+    let _ = std::fs::remove_dir_all(dir);
+}

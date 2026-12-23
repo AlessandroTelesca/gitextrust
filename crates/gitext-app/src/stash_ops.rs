@@ -10,8 +10,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::Context;
 use gitext_git::{
-    AppliedStash, GitError, GitRunner, ObjectId, SaveStash, Stash, apply_stash, drop_stash,
-    list_stashes, pop_stash, save_stash,
+    AppliedStash, GitError, GitRunner, ObjectId, Operation, SaveStash, Stash, apply_stash,
+    drop_stash, list_stashes, operation_state, pop_stash, save_stash,
 };
 use gitext_ui::Icon;
 
@@ -153,6 +153,54 @@ fn after_apply(applied: AppliedStash, popped: bool) -> Outcome {
     }
 }
 
+/// Why `options` must not be stashed now: git would forget an unfinished operation, or take what
+/// it has not committed yet, without a word. A stash of selected paths does neither.
+fn stash_refusal(runner: &GitRunner, options: &SaveStash) -> Result<Option<String>, GitError> {
+    if options.paths.is_some() {
+        return Ok(None);
+    }
+    let Some(state) = operation_state(runner)? else {
+        return Ok(None);
+    };
+    let name = state.operation.name();
+    let (article, harm) = match state.operation {
+        Operation::Merge => ("A", "end it without its commit"),
+        // Without the commit, only the rest of a sequence is left, which git keeps.
+        Operation::CherryPick | Operation::Revert if state.current.is_some() => {
+            ("A", "end it without its commit")
+        }
+        Operation::Rebase | Operation::Am => {
+            let merging = runner
+                .run(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])?
+                .success();
+            // At an `edit` stop or a `break` there is no commit to lose, and with the index
+            // kept it stays.
+            let pending = state.current.is_some() && !state.editing && !state.empty;
+            if !merging && (!pending || options.keep_index) {
+                return Ok(None);
+            }
+            let article = if state.operation == Operation::Am {
+                "An"
+            } else {
+                "A"
+            };
+            (
+                article,
+                "take the changes of its unfinished commit out of it",
+            )
+        }
+        Operation::CherryPick | Operation::Revert => return Ok(None),
+    };
+    let way = if state.operation == Operation::Am {
+        "Continue or abort it with \"git am\" in a terminal first."
+    } else {
+        "Finish it first, with Continue or Abort in the bar above the history."
+    };
+    Ok(Some(format!(
+        "{article} {name} is in progress: stashing now would {harm}. {way}"
+    )))
+}
+
 fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
     let title = request.title();
     // Only `check_current` refuses these as invalid input.
@@ -165,22 +213,30 @@ fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
         })
     };
     let result: Result<Outcome, GitError> = match request {
-        StashRequest::Save(options) => save_stash(runner, &options).map(|saved| match saved.id {
-            Some(_) => Outcome {
-                finished: Some(Finished::Saved),
-                ..Outcome::default()
-            },
-            None => {
-                let text = match saved.output.trim() {
-                    "" => "There are no local changes to save.",
-                    text => text,
-                };
-                Outcome {
+        StashRequest::Save(options) => stash_refusal(runner, &options).and_then(|refusal| {
+            if let Some(why) = refusal {
+                return Ok(Outcome {
                     finished: Some(Finished::Failed),
-                    message: Some((title, text.to_owned(), Icon::Information)),
+                    message: Some((title, why, Icon::Warning)),
                     ..Outcome::default()
-                }
+                });
             }
+            let saved = save_stash(runner, &options)?;
+            if saved.id.is_some() {
+                return Ok(Outcome {
+                    finished: Some(Finished::Saved),
+                    ..Outcome::default()
+                });
+            }
+            let text = match saved.output.trim() {
+                "" => "There are no local changes to save.",
+                text => text,
+            };
+            Ok(Outcome {
+                finished: Some(Finished::Failed),
+                message: Some((title, text.to_owned(), Icon::Information)),
+                ..Outcome::default()
+            })
         }),
         StashRequest::Apply(stash) => pick(runner, stash).and_then(|stash| match stash {
             Some(stash) => apply_stash(runner, &stash).map(|a| after_apply(a, false)),
