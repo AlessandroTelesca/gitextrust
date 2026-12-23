@@ -103,6 +103,7 @@ mod diff;
 mod discover;
 mod error;
 mod history;
+mod interrupted;
 mod log;
 mod merge;
 mod mergetool;
