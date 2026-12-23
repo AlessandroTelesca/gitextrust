@@ -382,6 +382,20 @@ pub struct Palette {
     pub merge_conflicts_bg: Color32,
     pub merge_conflicts_fg: Color32,
 
+    // --- operations
+    /// The reset modes of "Reset current branch", green to red (`axaml:507-512`), and the text
+    /// on them.
+    pub reset_soft_bg: Color32,
+    pub reset_mixed_bg: Color32,
+    pub reset_hard_bg: Color32,
+    pub reset_mode_fg: Color32,
+    /// The bar over the history while something is in progress (GE's `LightSkyBlue`), and with
+    /// conflicts (its `Orange`, darkened on the dark theme).
+    pub notice_bg: Color32,
+    pub notice_fg: Color32,
+    pub notice_conflict_bg: Color32,
+    pub notice_conflict_fg: Color32,
+
     // --- dashboard (`CommandsDialogs/BrowseDialog/DashboardControl/Dashboard.axaml:12-24`,
     // `DashboardTheme.cs:17-36` in `src/app/GitUI/`)
     pub dash_logo_bg: Color32,
@@ -590,6 +604,14 @@ pub const LIGHT: Palette = Palette {
     status_renamed: rgb(0xBD7CFF),
     merge_conflicts_bg: rgb(0xE66363),
     merge_conflicts_fg: rgb(0x000000),
+    reset_soft_bg: rgb(0x80FF80),
+    reset_mixed_bg: rgb(0xFFFF80),
+    reset_hard_bg: rgb(0xFF8080),
+    reset_mode_fg: rgb(0x000000),
+    notice_bg: rgb(0x87CEFA),
+    notice_fg: rgb(0x000000),
+    notice_conflict_bg: rgb(0xFFA500),
+    notice_conflict_fg: rgb(0x000000),
     dash_logo_bg: rgb(0x137AD4),
     dash_logo_fg: rgb(0xFFFFFF),
     dash_start_bg: rgb(0xDBEBF8),
@@ -761,6 +783,14 @@ pub const DARK: Palette = Palette {
     status_renamed: rgb(0xBD7CFF),     // as the light value
     merge_conflicts_bg: rgb(0x701212), // axaml MergeConflictsBackground
     merge_conflicts_fg: rgb(0xFFFFFF), // axaml MergeConflictsForeground
+    reset_soft_bg: rgb(0x63BE63),      // axaml ResetSoft
+    reset_mixed_bg: rgb(0xBEBE63),     // axaml ResetMixed
+    reset_hard_bg: rgb(0xBE6363),      // axaml ResetHard
+    reset_mode_fg: rgb(0x000000),
+    notice_bg: rgb(0x87CEFA), // not adapted by GE
+    notice_fg: rgb(0x000000),
+    notice_conflict_bg: rgb(0x8A5A00), // derived
+    notice_conflict_fg: rgb(0xFFFFFF),
 
     dash_logo_bg: rgb(0x252525), // `Dashboard.axaml:20`
     dash_logo_fg: rgb(0xFFFFFF),
@@ -861,25 +891,23 @@ pub fn apply(ctx: &Context, theme: Theme) {
     }
 }
 
-/// egui draws a focused widget like a pressed one (`widgets.active`). On the dark theme the
-/// pressed fill makes the focused default button of a dialog look held down, so while no mouse
-/// button is down `active` is the idle look with an accent border
+/// egui draws a focused widget like a pressed one (`widgets.active`). The pressed fill makes
+/// the focused default button of a dialog look held down, so while no mouse button is down
+/// `active` is the idle look with a border in the highlight colour
 /// (`Button.gitextensions-native-dialog-action:focus`, axaml:2293). Menus keep egui's look: there
 /// the fill of `active` is what shows the focused item.
 fn style_focus(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    if ctx.theme() != Theme::Dark {
-        return;
-    }
-    let p = &DARK;
+    let theme = ctx.theme();
+    let p = Palette::of(theme);
     let pressed = ctx.input(|i| i.pointer.any_down()) || Popup::is_any_open(&ctx);
     let active = if pressed {
         widget(p.button_pressed_bg, p.button_pressed_border, p.text, 0.0)
     } else {
         widget(p.button_bg, p.accent, p.text, 0.0)
     };
-    if ctx.style_of(Theme::Dark).visuals.widgets.active != active {
-        ctx.style_mut_of(Theme::Dark, |style| style.visuals.widgets.active = active);
+    if ctx.style_of(theme).visuals.widgets.active != active {
+        ctx.style_mut_of(theme, |style| style.visuals.widgets.active = active);
     }
     // The root `Ui` of this pass already has its style.
     if ui.visuals().widgets.active != active {
@@ -1122,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn focused_button_looks_pressed_only_while_pressed_on_the_dark_theme() {
+    fn focused_button_looks_pressed_only_while_pressed() {
         let press = |pressed| egui::Event::PointerButton {
             pos: egui::pos2(500.0, 500.0),
             button: egui::PointerButton::Primary,
@@ -1135,11 +1163,7 @@ mod tests {
             focused_button(&ctx, vec![]);
             let p = Palette::of(theme);
             let pressed = (p.button_pressed_bg, p.button_pressed_border);
-            let focused = if theme == Theme::Dark {
-                (p.button_bg, p.accent)
-            } else {
-                pressed
-            };
+            let focused = (p.button_bg, p.accent);
             assert_eq!(focused_button(&ctx, vec![]), focused, "{theme:?}");
             focused_button(&ctx, vec![press(true)]);
             // The button lost the focus to the click elsewhere and takes it again.
@@ -1238,6 +1262,9 @@ mod tests {
             status_removed on window_bg;
             status_renamed on window_bg;
             merge_conflicts_fg on merge_conflicts_bg;
+            reset_mode_fg on reset_soft_bg reset_mixed_bg reset_hard_bg;
+            notice_fg on notice_bg;
+            notice_conflict_fg on notice_conflict_bg;
             dash_logo_fg on dash_logo_bg;
             dash_link_text on dash_start_bg dash_contribute_bg dash_row_hover_bg;
             dash_link_hover on dash_start_bg dash_contribute_bg;
