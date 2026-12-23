@@ -16,12 +16,22 @@ use gitext_git::{
 
 #[path = "git/branch.rs"]
 mod branch;
+#[path = "git/clone.rs"]
+mod clone;
 #[path = "git/commit.rs"]
 mod commit;
 #[path = "git/remote.rs"]
 mod remote;
+#[path = "git/remote_config.rs"]
+mod remote_config;
 #[path = "git/staging.rs"]
 mod staging;
+#[path = "git/stash.rs"]
+mod stash;
+#[path = "git/tag.rs"]
+mod tag;
+#[path = "git/worktrees.rs"]
+mod worktrees;
 
 /// A temporary repository. Commits get strictly increasing, fixed dates.
 struct Repo {

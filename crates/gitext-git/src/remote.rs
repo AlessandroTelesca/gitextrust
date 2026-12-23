@@ -777,9 +777,9 @@ impl Drop for Group {
 }
 
 /// Runs a command that talks to a remote: the result and git's stdout.
-fn run(
+pub(crate) fn run(
     runner: &GitRunner,
-    args: &[String],
+    args: &[impl AsRef<OsStr>],
     context: &RemoteContext,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<(RemoteResult, Vec<u8>)> {
