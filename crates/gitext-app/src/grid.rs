@@ -56,8 +56,8 @@ pub struct GridState {
     reveal: Option<usize>,
     /// Ask for keyboard focus on the next frame.
     pub want_focus: bool,
-    /// Right edge and top of the last painted row, for the column dividers.
-    last_row_right: f32,
+    /// The columns of the last painted row, for the dividers.
+    shown: Option<Columns>,
     /// The column divider being dragged (`author`, `date` or `id`), if a press began in its band.
     divider_drag: Option<&'static str>,
     /// Whether the grid had keyboard focus in the last frame.
@@ -76,7 +76,7 @@ impl Default for GridState {
             viewport_h: 0.0,
             reveal: None,
             want_focus: true,
-            last_row_right: 0.0,
+            shown: None,
             divider_drag: None,
             focused: false,
             non_relatives_text_gray: false,
@@ -197,13 +197,30 @@ pub struct Columns {
 }
 
 impl Columns {
-    /// Lay out the columns between `left` and `right`; the message column takes the rest.
+    /// Lay out the columns between `left` and `right`; the message column takes the rest. In a
+    /// narrow grid the author column gives way first, then the date, so that the message keeps
+    /// [`MIN_MESSAGE_WIDTH`]; nothing is ever laid over the graph.
     pub fn layout(left: f32, right: f32, graph_w: f32, st: &GridState) -> Columns {
-        let id = (right - st.id_w, right);
-        let date = (id.0 - st.date_w, id.0);
-        let author = (date.0 - st.author_w, date.0);
         let msg_left = left + graph_w;
-        let msg_right = author.0.max(msg_left + MIN_MESSAGE_WIDTH);
+        let mut widths = [st.author_w, st.date_w, st.id_w];
+        let room = right - msg_left - MIN_MESSAGE_WIDTH;
+        let mut over = widths.iter().sum::<f32>() - room;
+        for width in &mut widths[..2] {
+            let cut = over.min(*width - MIN_COLUMN_WIDTH).max(0.0);
+            *width -= cut;
+            over -= cut;
+        }
+        let [author_w, date_w, id_w] = widths;
+        let msg_right = (right - id_w - date_w - author_w)
+            .max(msg_left + MIN_MESSAGE_WIDTH)
+            .min(right)
+            .max(msg_left);
+        // Where even that does not fit, the columns on the right are cut off.
+        let id_left = (right - id_w).max(msg_right);
+        let date_left = (right - id_w - date_w).max(msg_right);
+        let id = (id_left, right.max(id_left));
+        let date = (date_left, id_left);
+        let author = (msg_right, date_left);
         Columns {
             graph: (left, msg_left),
             message: (msg_left, msg_right),
@@ -576,7 +593,7 @@ fn show_inner(
                 pos2(slot.right(), snap(slot.bottom(), ppp)),
             );
             let cols = Columns::layout(rect.left(), rect.right(), graph_w, st);
-            st.last_row_right = rect.right();
+            st.shown = Some(cols);
             let rev = vr.rev.map(|i| &view.revisions[i]);
             let selected = rev.is_some_and(|r| Some(r.id) == view.selected);
             if !ui.is_rect_visible(slot) {
@@ -745,13 +762,12 @@ fn show_inner(
     // Column dividers: drag the left edge of author, date or id. These are not widgets, so they
     // never swallow a click on a row: a drag only starts when the press lands within a few pixels
     // of the boundary, and a plain click anywhere on a row selects it.
-    let right = st.last_row_right;
-    if right > 0.0 {
+    if let Some(shown) = st.shown {
         let strip = output.inner_rect;
         let edges = [
-            ("author", right - st.id_w - st.date_w - st.author_w),
-            ("date", right - st.id_w - st.date_w),
-            ("id", right - st.id_w),
+            ("author", shown.author.0),
+            ("date", shown.date.0),
+            ("id", shown.id.0),
         ];
         let (pos, pressed, down, delta) = ui.input(|i| {
             (
@@ -781,12 +797,15 @@ fn show_inner(
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if let Some(name) = st.divider_drag {
-            let w = match name {
-                "author" => &mut st.author_w,
-                "date" => &mut st.date_w,
-                _ => &mut st.id_w,
+            // From the width on screen, which a narrow grid makes less than the chosen one.
+            let (w, (left, right)) = match name {
+                "author" => (&mut st.author_w, shown.author),
+                "date" => (&mut st.date_w, shown.date),
+                _ => (&mut st.id_w, shown.id),
             };
-            *w = (*w - delta).max(MIN_COLUMN_WIDTH);
+            if delta != 0.0 {
+                *w = (right - left - delta).max(MIN_COLUMN_WIDTH);
+            }
         }
     }
     selection_changed
@@ -805,9 +824,19 @@ mod tests {
         assert_eq!(c.author, (590.0, 720.0));
         assert_eq!(c.graph, (10.0, 32.0));
         assert_eq!(c.message, (32.0, 590.0));
-        // A very narrow grid keeps a minimum message width.
-        let narrow = Columns::layout(0.0, 200.0, 22.0, &st);
-        assert!(narrow.message.1 - narrow.message.0 >= MIN_MESSAGE_WIDTH);
+        // A narrow grid keeps a minimum message width: the author gives way, then the date.
+        let narrow = Columns::layout(0.0, 360.0, 40.0, &st);
+        assert_eq!(narrow.message, (40.0, 100.0));
+        assert_eq!(narrow.author, (100.0, 170.0));
+        assert_eq!(narrow.date, (170.0, 300.0));
+        // Nothing lies over the graph, however narrow it gets.
+        for width in [300.0, 200.0, 100.0, 30.0] {
+            let c = Columns::layout(0.0, width, 40.0, &st);
+            assert_eq!(c.message.0, 40.0);
+            for (from, to) in [c.message, c.author, c.date, c.id] {
+                assert!(40.0 <= from && from <= to, "{width}: {c:?}");
+            }
+        }
     }
 
     fn git_ref(full_name: &str, kind: GitRefKind, checked_out: bool) -> GitRef {
