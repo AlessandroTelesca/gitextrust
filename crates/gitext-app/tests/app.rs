@@ -7819,3 +7819,53 @@ fn a_todo_row_is_moved_by_dragging() {
     assert_eq!(series_of(&dir), ["Three", "One", "Two"].map(rewritten));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_specific_range_of_another_branch_is_moved_and_an_empty_list_only_moves_the_branch() {
+    let dir = make_rebase_repo("rb-range");
+    let topic = commit_of(&dir, "topic");
+    run(&dir, &["checkout", "-q", "main"]);
+    run(&dir, &["branch", "-q", "behind", "main~1"]);
+    let main = commit_of(&dir, "main");
+    let mut h = open_ops(&dir);
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
+    replace_text(&mut h, "Rebase on", "main");
+    click(&mut h, Role::CheckBox, "Interactive Rebase");
+    click(&mut h, Role::CheckBox, "Specific range");
+    replace_text(&mut h, "From (exc.)", "topic~2");
+    replace_text(&mut h, "To", "topic");
+    click(&mut h, Role::Button, "Rebase");
+    wait_for_label(&mut h, Role::ListItem, "pick Two");
+    h.run();
+    assert!(!has(&h, Role::ListItem, "pick One"), "below the range");
+    // Reading the list has not switched branches; nor does leaving.
+    assert_eq!(head_branch(&dir), "main");
+    click(&mut h, Role::Button, "Cancel");
+    h.run();
+    assert_eq!(commit_of(&dir, "topic"), topic);
+    assert_eq!(head_branch(&dir), "main");
+    assert_no_rebase_state(&dir);
+    click(&mut h, Role::Button, "Rebase");
+    wait_for_label(&mut h, Role::ListItem, "pick Two");
+    h.run();
+    click(&mut h, Role::Button, "Rebase");
+    rebase_report(&mut h);
+    assert_eq!(head_branch(&dir), "topic");
+    assert_eq!(series_of(&dir), ["Two", "Three"].map(rewritten));
+
+    // Nothing to replay: git's list is "noop", and the branch moves to the new base.
+    run(&dir, &["checkout", "-q", "behind"]);
+    key(&mut h, Key::F5);
+    wait_until(&mut h, "the history", loaded);
+    h.run();
+    press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
+    replace_text(&mut h, "Rebase on", "main");
+    click(&mut h, Role::CheckBox, "Interactive Rebase");
+    click(&mut h, Role::Button, "Rebase");
+    wait_for_label(&mut h, Role::ListItem, "noop ");
+    h.run();
+    click(&mut h, Role::Button, "Rebase");
+    rebase_report(&mut h);
+    assert_eq!(commit_of(&dir, "behind"), main);
+    let _ = std::fs::remove_dir_all(dir);
+}

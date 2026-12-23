@@ -348,7 +348,9 @@ impl TodoEditor {
     /// Why git would not take the list, or would do what nobody wants.
     fn check(&self) -> Result<(), String> {
         let remaining = matches!(self.purpose, Purpose::Remaining);
+        // A list without commits (`noop`) only moves the branch, which is fine.
         if !remaining
+            && self.rows.iter().any(Row::is_commit)
             && !self
                 .rows
                 .iter()
