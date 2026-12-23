@@ -24,8 +24,8 @@
 //!    are dealt with by `SequencerOps::finished`;
 //! 3. in `sequencer_dialogs`, an `OpDialog` variant for the layout and the todo editor.
 //!
-//! An `edit` stop wants "Amend commit", which the commit dialog does not offer while anything is
-//! in progress (`CommitWindow::can_amend`); see `OperationState::editing`.
+//! At an `edit` stop (`OperationState::editing`) the commit dialog offers "Amend commit", which
+//! it does in no other state of an operation; the bar then continues the rebase.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,6 +64,8 @@ pub(crate) enum OpCommand {
         commit: ObjectId,
     },
     ResolveConflicts,
+    /// Put the autostash nothing will apply into the stash list.
+    SaveAutostash,
     /// Ask whether to solve the conflicts another command ran into.
     OfferResolve {
         title: &'static str,
