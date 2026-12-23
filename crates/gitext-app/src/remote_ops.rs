@@ -750,8 +750,8 @@ pub(crate) struct Outcome {
     pub(crate) reload: bool,
     /// A message box: title, text and icon.
     pub(crate) message: Option<(&'static str, String, Icon)>,
-    /// Open the commit dialog (to solve conflicts).
-    pub(crate) open_commit: bool,
+    /// Open the conflicts dialog.
+    pub(crate) resolve: bool,
     /// Open the checkout branch dialog (to leave a detached head).
     pub(crate) checkout: bool,
     /// Ask to delete these local branches.
@@ -1546,7 +1546,7 @@ impl RemoteOps {
                 if yes {
                     self.runner.close_window();
                     session.dialog = None;
-                    out.open_commit = true;
+                    out.resolve = true;
                 }
             }
             Some(Question::PruneStale(remote)) if yes => self.start(Job::Prune(remote), out),
@@ -1719,12 +1719,10 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
             1,
         ),
         Question::Conflicts { rebasing } => {
-            let mut text = "There are unresolved merge conflicts. Solve them now? The Commit \
-                            dialog lists them under its conflict banner."
-                .to_owned();
+            let mut text = "There are unresolved merge conflicts. Solve them now?".to_owned();
             if *rebasing {
-                text += "\n\nThe rebase is not finished: after resolving and staging the files, \
-                         run \"git rebase --continue\" in a terminal.";
+                text += "\n\nThe rebase is not finished: once the conflicts are solved it has \
+                         to be continued.";
             }
             dialogs::choose(
                 ctx,

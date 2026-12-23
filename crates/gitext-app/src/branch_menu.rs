@@ -7,12 +7,13 @@
 use std::sync::Arc;
 
 use egui::{ScrollArea, Ui};
-use gitext_git::{GitRef, RefKind, Revision};
+use gitext_git::{GitRef, ObjectId, RefKind, Revision};
 use gitext_ui::{Icon, widgets};
 
 use crate::Action;
 use crate::branch_ops::BranchCommand;
 use crate::copy_menu;
+use crate::ops::{self, OpCommand};
 use crate::remote_ops::RemoteCommand;
 use crate::ui_chrome::{disabled_submenu, menu_item, menu_separator, submenu};
 
@@ -31,6 +32,34 @@ fn entry(
     if menu_item(ui, Some(icon), text, shortcut, true).clicked() {
         actions.push(Action::Branch(command()));
         ui.close();
+    }
+}
+
+/// The commit's "Merge into current branch...": its branches and tags but the current one, or
+/// else the commit itself.
+fn merge_entry(ui: &mut Ui, id: ObjectId, targets: &[&Arc<GitRef>], actions: &mut Vec<Action>) {
+    let text = "Merge into current branch...";
+    let merge = |branch: &str| OpCommand::Merge {
+        branch: Some(branch.to_owned()),
+    };
+    match targets {
+        [] => {
+            let command = Some(merge(&id.to_hex()));
+            ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, command);
+        }
+        [only] => {
+            let command = Some(merge(only.short_name()));
+            ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, command);
+        }
+        several => submenu(ui, Some(Icon::Merge), text, |ui| {
+            long_list(ui, several.len(), |ui| {
+                for r in several {
+                    let command = Some(merge(r.short_name()));
+                    let name = r.short_name();
+                    ops::menu_entry(ui, Some(branch_icon(r)), name, None, actions, command);
+                }
+            });
+        }),
     }
 }
 
@@ -121,9 +150,18 @@ pub(crate) fn revision_menu(
             });
         });
     }
-    inert(ui, Some(Icon::Merge), "Merge into current branch...");
+    let targets: Vec<&Arc<GitRef>> = refs
+        .iter()
+        .filter(|r| r.kind == RefKind::Tag && clicked.is_none_or(|name| r.short_name() == name))
+        .chain(others.iter().chain(&remotes).copied())
+        .collect();
+    if !targets.is_empty() || !holds_current {
+        merge_entry(ui, id, &targets, actions);
+    }
     inert(ui, Some(Icon::Rebase), "Rebase current branch on");
-    inert(ui, None, "Reset current branch to here...");
+    let reset = Some(OpCommand::ResetCurrent { commit: id });
+    let text = "Reset current branch to here...";
+    ops::menu_entry(ui, None, text, None, actions, reset);
     menu_separator(ui);
     entry(
         ui,
@@ -134,7 +172,9 @@ pub(crate) fn revision_menu(
         || BranchCommand::Create { start: Some(id) },
     );
     if clicked.is_none() {
-        inert(ui, None, "Reset another branch to here...");
+        let reset = Some(OpCommand::ResetAnother { commit: id });
+        let text = "Reset another branch to here...";
+        ops::menu_entry(ui, None, text, None, actions, reset);
     }
     if !locals.is_empty() {
         submenu(ui, Some(Icon::Renamed), "Rename branch...", |ui| {
@@ -184,8 +224,11 @@ pub(crate) fn revision_menu(
             actions,
             || BranchCommand::CheckoutRevision { rev: Some(id) },
         );
-        inert(ui, None, "Revert this commit...");
-        inert(ui, Some(Icon::CherryPick), "Cherry pick this commit...");
+        let revert = Some(OpCommand::Revert { commit: id });
+        ops::menu_entry(ui, None, "Revert this commit...", None, actions, revert);
+        let pick = Some(OpCommand::CherryPick { commit: id });
+        let text = "Cherry pick this commit...";
+        ops::menu_entry(ui, Some(Icon::CherryPick), text, None, actions, pick);
         inert(ui, None, "Archive this commit...");
     };
     if clicked.is_none() {
@@ -214,7 +257,11 @@ pub(crate) fn tree_menu(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
             }
         });
     }
-    inert(ui, Some(Icon::Merge), "Merge into current branch...");
+    let merge = (!r.is_checked_out).then(|| OpCommand::Merge {
+        branch: Some(name.to_owned()),
+    });
+    let text = "Merge into current branch...";
+    ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, merge);
     inert(
         ui,
         Some(Icon::Rebase),
@@ -229,7 +276,9 @@ pub(crate) fn tree_menu(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
             start: Some(r.target),
         }
     });
-    inert(ui, None, "Reset current branch to here...");
+    let reset = Some(OpCommand::ResetCurrent { commit: r.target });
+    let text = "Reset current branch to here...";
+    ops::menu_entry(ui, None, text, None, actions, reset);
     menu_separator(ui);
     if remote {
         let delete = "Delete remote branch...";

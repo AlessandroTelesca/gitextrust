@@ -172,9 +172,11 @@ impl FileWindow {
         let keys = native || ctx.top_layer_id() == Some(ui.layer_id());
         // Escape closes an open menu first, not the window behind it.
         let menu_open = Popup::is_any_open(&ctx);
+        // A dialog over the window takes Escape itself.
+        let resolving = matches!(&self.page, Page::Commit(c) if c.is_resolving());
         // A commit in progress keeps its window.
-        let busy =
-            matches!(&self.page, Page::Commit(c) if c.busy.is_some_and(|b| b == Busy::Committing));
+        let busy = matches!(&self.page, Page::Commit(c)
+            if c.busy.is_some_and(|b| b == Busy::Committing) || c.has_merge_tool());
         if native && !busy && ui.input(|i| i.viewport().close_requested()) {
             self.closed = true;
         }
@@ -210,6 +212,7 @@ impl FileWindow {
         if keys
             && !menu_open
             && !busy
+            && !resolving
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
             self.closed = true;

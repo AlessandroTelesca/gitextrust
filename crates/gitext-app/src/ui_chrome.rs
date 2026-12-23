@@ -24,6 +24,8 @@ use crate::branch_menu;
 use crate::branch_ops::BranchCommand;
 use crate::browse::Tab;
 use crate::config::{PullAction, ThemeChoice};
+use crate::operation_notice;
+use crate::ops::{self, OpCommand};
 use crate::remote_ops::RemoteCommand;
 use crate::repo::{LoadState, RepoView, Tracking};
 use crate::{APP_TITLE, Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
@@ -709,20 +711,34 @@ fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
             remote: false,
         }),
     );
+    // `branch` holds `actions`: the operation entries are added at the end.
+    let mut picked = Vec::new();
+    let merge = has_repo.then_some(OpCommand::Merge { branch: None });
+    ops::menu_entry(
+        ui,
+        Some(Icon::Merge),
+        "Merge branches...",
+        Some("Ctrl+M"),
+        &mut picked,
+        merge,
+    );
+    stub_entries(ui, &[(Some(Icon::Rebase), "Rebase...")]);
+    let resolve = has_repo.then_some(OpCommand::ResolveConflicts);
+    let text = "Solve merge conflicts...";
+    ops::menu_entry(ui, Some(Icon::SolveMerge), text, None, &mut picked, resolve);
     stub_entries(
         ui,
         &[
-            (Some(Icon::Merge), "Merge branches..."),
-            (Some(Icon::Rebase), "Rebase..."),
-            (None, "Solve merge conflicts..."),
             SEP,
             (Some(Icon::TagCreate), "Create tag..."),
             (Some(Icon::TagDelete), "Delete tag..."),
             SEP,
-            (Some(Icon::CherryPick), "Cherry pick..."),
-            (None, "Archive revision..."),
         ],
     );
+    let pick = selected.map(|commit| OpCommand::CherryPick { commit });
+    let text = "Cherry pick...";
+    ops::menu_entry(ui, Some(Icon::CherryPick), text, None, &mut picked, pick);
+    stub_entries(ui, &[(None, "Archive revision...")]);
     branch(
         ui,
         None,
@@ -741,6 +757,7 @@ fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
             (None, "View patch file..."),
         ],
     );
+    actions.append(&mut picked);
 }
 
 fn help_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -1344,6 +1361,7 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
                     })),
                 |ui| {
                     if let Some(r) = &mut app.repo {
+                        operation_notice::show(ui, r, actions);
                         grid::show(ui, r, &mut app.grid, actions);
                         load_note(ui, r);
                     }

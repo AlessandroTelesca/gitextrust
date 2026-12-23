@@ -37,6 +37,13 @@
 //! | [`fmt`] | relative and absolute dates |
 //! | [`artificial`] | the working directory and commit index rows and the Commit button's state |
 //! | `reset_changes` | "Reset changes" of those rows |
+//! | `ops` | merge, cherry-pick, revert, reset and conflicts: the controllers behind one door |
+//! | `sequencer_ops` | merge, cherry-pick, revert, continue, skip and abort |
+//! | `sequencer_dialogs` | the Merge, Cherry pick and Revert dialogs |
+//! | `reset_branch` | "Reset current branch" and "Reset another branch" |
+//! | `conflicts_dialog` | "Resolve merge conflicts" |
+//! | `operation_notice` | the bar above the history while something is in progress |
+//! | `op_prefs` | what those dialogs remember |
 //! | [`bench`] | headless load benchmark (`gitextrust --bench-load PATH`) |
 //!
 //! # State machine
@@ -62,6 +69,7 @@ pub mod commit_info;
 mod commit_view;
 mod commit_window;
 pub mod config;
+mod conflicts_dialog;
 mod copy_menu;
 pub mod dialogs;
 mod diff_tab;
@@ -70,12 +78,18 @@ pub mod graph_paint;
 pub mod grid;
 mod history_window;
 pub mod left_panel;
+mod op_prefs;
+mod operation_notice;
+mod ops;
 mod process_dialog;
 mod process_runner;
 mod remote_dialogs;
 mod remote_ops;
 pub mod repo;
+mod reset_branch;
 mod reset_changes;
+mod sequencer_dialogs;
+mod sequencer_ops;
 mod tree_tab;
 mod ui_chrome;
 mod windows;
@@ -95,6 +109,7 @@ use clone_ops::CloneOps;
 use config::{ConfigDir, GridPrefs, PullAction, RecentRepos, ThemeChoice, WindowGeometry};
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
+use ops::{OpCommand, Ops};
 use remote_ops::{RemoteCommand, RemoteOps};
 use repo::{LoadState, RepoView};
 use reset_changes::ResetChanges;
@@ -153,6 +168,7 @@ pub(crate) enum Action {
     Remote(RemoteCommand),
     Clone,
     Theme(ThemeChoice),
+    Operation(OpCommand),
 }
 
 /// Top-level application state.
@@ -185,6 +201,8 @@ pub struct GitExtApp {
     clone: CloneOps,
     /// The "Reset changes" question or command in progress.
     reset: ResetChanges,
+    /// The merge, cherry-pick, revert, reset or conflict solving in progress.
+    ops: Ops,
     /// Whether the main window had the input focus at the last frame.
     was_focused: bool,
 }
@@ -234,6 +252,7 @@ impl GitExtApp {
         let branches = BranchOps::new(options.config_dir.clone());
         let remotes = RemoteOps::new(options.config_dir.clone());
         let clone = CloneOps::new(options.config_dir.clone());
+        let ops = Ops::new(options.config_dir.clone());
         let appearance = Appearance::new(options.config_dir.clone(), options.scheme_reader.clone());
         let pending_open = options
             .initial_path
@@ -258,6 +277,7 @@ impl GitExtApp {
             remotes,
             clone,
             reset: ResetChanges::default(),
+            ops,
             was_focused: true,
         }
     }
@@ -309,9 +329,16 @@ impl GitExtApp {
         self.remotes.is_busy()
     }
 
-    /// The output shown in the fetch, pull, push or clone window, if it is open.
+    /// The output shown in the process window, if it is open.
     pub fn process_log(&self) -> Option<&str> {
-        self.remotes.log().or_else(|| self.clone.log())
+        let log = self.remotes.log().or_else(|| self.clone.log());
+        log.or_else(|| self.ops.log())
+    }
+
+    /// Whether a merge, cherry-pick, revert, reset or conflict command (or the reading before
+    /// its dialog) is running.
+    pub fn is_operation_busy(&self) -> bool {
+        self.ops.is_busy()
     }
 
     /// Whether a clone, or the listing of a repository's branches for the clone dialog, is
@@ -418,6 +445,7 @@ impl GitExtApp {
                     if !self.branches.is_active()
                         && !self.remotes.is_active()
                         && !self.reset.is_active()
+                        && !self.ops.is_active()
                         && self.dialog.is_none()
                     {
                         self.clone
@@ -432,6 +460,7 @@ impl GitExtApp {
                 Action::Remote(command) => {
                     if let Some(r) = &self.repo
                         && !self.branches.is_active()
+                        && !self.ops.is_active()
                     {
                         let outcome = self.remotes.run(ctx, r, command);
                         self.after_remote_action(ctx, outcome);
@@ -441,6 +470,7 @@ impl GitExtApp {
                     if let Some(r) = &self.repo
                         && !self.branches.is_active()
                         && !self.remotes.is_active()
+                        && !self.ops.is_active()
                     {
                         self.reset.ask(r, which);
                         ctx.request_repaint();
@@ -449,9 +479,22 @@ impl GitExtApp {
                 Action::Branch(command) => {
                     if let Some(r) = &self.repo
                         && !self.remotes.is_active()
+                        && !self.ops.is_active()
                     {
                         let outcome = self.branches.run(ctx, r, command);
                         self.after_branch_action(ctx, outcome);
+                    }
+                }
+                Action::Operation(command) => {
+                    if let Some(r) = &self.repo
+                        && !self.branches.is_active()
+                        && !self.remotes.is_active()
+                        && !self.reset.is_active()
+                        && !self.clone.is_active()
+                        && self.dialog.is_none()
+                    {
+                        let outcome = self.ops.run(ctx, r, command);
+                        self.after_operation(ctx, outcome);
                     }
                 }
                 Action::OpenCommit => {
@@ -492,6 +535,47 @@ impl GitExtApp {
             });
             ctx.request_repaint();
         }
+        if let Some((title, text)) = outcome.resolve {
+            self.offer_resolve(ctx, title, text);
+        }
+    }
+
+    fn after_operation(&mut self, ctx: &Context, outcome: ops::Outcome) {
+        if let Some(keep) = outcome.keep_dialog_open {
+            self.remotes.set_keep_dialog_open(keep);
+            ctx.request_repaint();
+        }
+        if outcome.reload {
+            if let Some(r) = &mut self.repo {
+                r.reload_after_commit();
+            }
+            self.windows.reload();
+            ctx.request_repaint();
+        }
+        if let Some((title, text, icon)) = outcome.message {
+            self.dialog = Some(Dialog::Message {
+                title: title.to_owned(),
+                text,
+                icon,
+            });
+            ctx.request_repaint();
+        }
+        if let Some(command) = outcome.branch {
+            self.apply(ctx, vec![Action::Branch(command)]);
+        }
+        if outcome.open_commit {
+            self.apply(ctx, vec![Action::OpenCommit]);
+        }
+    }
+
+    /// Ask whether to solve the conflicts another command ran into.
+    fn offer_resolve(&mut self, ctx: &Context, title: &'static str, text: String) {
+        if let Some(r) = &self.repo {
+            let outcome = self
+                .ops
+                .run(ctx, r, OpCommand::OfferResolve { title, text });
+            self.after_operation(ctx, outcome);
+        }
     }
 
     fn after_remote_action(&mut self, ctx: &Context, outcome: remote_ops::Outcome) {
@@ -511,8 +595,8 @@ impl GitExtApp {
             ctx.request_repaint();
         }
         let mut actions = Vec::new();
-        if outcome.open_commit {
-            actions.push(Action::OpenCommit);
+        if outcome.resolve {
+            actions.push(Action::Operation(OpCommand::ResolveConflicts));
         }
         if outcome.checkout {
             actions.push(Action::Branch(BranchCommand::Checkout {
@@ -558,6 +642,7 @@ impl GitExtApp {
             || self.branches.is_active()
             || self.remotes.is_active()
             || self.reset.is_active()
+            || self.ops.is_active()
         {
             return;
         }
@@ -600,6 +685,9 @@ impl GitExtApp {
                     if i.consume_key(modifiers, key) {
                         actions.push(Action::Remote(command));
                     }
+                }
+                if i.consume_key(Modifiers::COMMAND, Key::M) {
+                    actions.push(Action::Operation(OpCommand::Merge { branch: None }));
                 }
                 if i.consume_key(Modifiers::COMMAND, Key::B) {
                     // From an artificial row: from HEAD, as with nothing selected.
@@ -655,6 +743,10 @@ impl GitExtApp {
             }
             r.pump();
         }
+        self.ops
+            .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
+        let outcome = self.ops.poll();
+        self.after_operation(&ctx, outcome);
         self.reset
             .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
         self.branches
@@ -708,12 +800,15 @@ impl GitExtApp {
         if self.dialog.is_some() {
             self.remotes.hidden();
             self.clone.hidden();
+            self.ops.hidden();
             self.show_dialog(&ctx, &mut actions);
         } else {
             let outcome = self.branches.show(&ctx, self.repo.as_ref());
             self.after_branch_action(&ctx, outcome);
             let outcome = self.remotes.show(&ctx);
             self.after_remote_action(&ctx, outcome);
+            let outcome = self.ops.show(&ctx, self.remotes.prefs.keep_dialog_open);
+            self.after_operation(&ctx, outcome);
             let outcome = self.clone.show(&ctx, self.remotes.prefs.keep_dialog_open);
             self.after_clone_action(&ctx, outcome);
             let outcome = self.reset.show(&ctx);
@@ -794,6 +889,7 @@ impl eframe::App for GitExtApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.remotes.shutdown();
+        self.ops.shutdown();
         self.clone.shutdown();
         self.windows.save_messages();
         self.save_geometry();

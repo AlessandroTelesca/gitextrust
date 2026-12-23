@@ -11,9 +11,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use gitext_git::{
-    CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, RefKind,
-    RefsSnapshot, RepoInfo, Revision, StatusOptions, WorkTreeStatus, list_branches, list_remotes,
-    read_revision, status,
+    CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, OperationState,
+    RefKind, RefsSnapshot, RepoInfo, Revision, StatusOptions, WorkTreeStatus, list_branches,
+    list_remotes, read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLOR_COUNT;
@@ -199,6 +199,7 @@ fn read_upstreams(runner: &GitRunner) -> Option<Upstreams> {
 struct WorkState {
     status: Result<WorkTreeStatus, String>,
     user: (String, String),
+    operation: Option<OperationState>,
 }
 
 fn read_work_state(runner: &GitRunner) -> WorkState {
@@ -211,6 +212,7 @@ fn read_work_state(runner: &GitRunner) -> WorkState {
     WorkState {
         status: status(runner, &StatusOptions::default()).map_err(|e| e.to_string()),
         user: (config("user.name"), config("user.email")),
+        operation: gitext_git::operation_state(runner).ok().flatten(),
     }
 }
 
@@ -223,6 +225,8 @@ struct Work {
     counts: Option<[ChangeCounts; 2]>,
     /// `user.name` and `user.email`.
     user: (String, String),
+    /// The merge, rebase, cherry-pick or revert in progress.
+    operation: Option<OperationState>,
     /// The read in progress.
     rx: Option<Receiver<WorkState>>,
     /// Asked for again while reading: what is being read may be old already.
@@ -442,6 +446,7 @@ impl RepoView {
             [Artificial::WorkTree, Artificial::Index].map(|which| ChangeCounts::of(s, which))
         });
         self.work.user = read.user;
+        self.work.operation = read.operation;
         let shown = self.work.status.as_deref();
         self.browse
             .set_status(shown.ok_or_else(|| error.unwrap_or_default()));
@@ -454,6 +459,11 @@ impl RepoView {
     /// The status of the work tree as last read.
     pub fn status(&self) -> Option<&WorkTreeStatus> {
         self.work.status.as_deref()
+    }
+
+    /// The operation in progress, as of the last read of the status.
+    pub(crate) fn operation(&self) -> Option<&OperationState> {
+        self.work.operation.as_ref()
     }
 
     /// The change counts of an artificial row, once the status is known.
