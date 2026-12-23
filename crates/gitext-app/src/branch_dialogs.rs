@@ -579,9 +579,23 @@ pub(crate) fn combo_box(
     width: f32,
     items: &[String],
 ) -> Response {
+    combo_box_with_arrow(ui, text, id, list, label, width, items).0
+}
+
+/// [`combo_box`] that also hands out the response of its arrow, to fill the list on demand.
+/// Returns the field (marked changed when an item is picked) and the arrow.
+pub(crate) fn combo_box_with_arrow(
+    ui: &mut Ui,
+    text: &mut String,
+    id: &'static str,
+    list: &str,
+    label: Id,
+    width: f32,
+    items: &[String],
+) -> (Response, Response) {
     let mut margin = widgets::TEXT_BOX_MARGIN;
     margin.right += COMBO_ARROW_WIDTH as i8;
-    let field = ui
+    let mut field = ui
         .add_sized(
             vec2(width, metrics::TEXT_BOX_HEIGHT),
             widgets::text_box(text).margin(margin).id(Id::unique(id)),
@@ -611,9 +625,12 @@ pub(crate) fn combo_box(
             });
         });
     if let Some(item) = pick {
+        if *text != item {
+            field.mark_changed();
+        }
         *text = item;
     }
-    field
+    (field, arrow)
 }
 
 /// The commit a typed revision names, as far as the loaded history knows.

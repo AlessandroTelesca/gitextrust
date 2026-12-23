@@ -3,17 +3,24 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers, Role, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
+use gitext_app::appearance::SchemeReader;
 use gitext_app::config::ConfigDir;
 use gitext_app::repo::LoadState;
 use gitext_app::{AppOptions, GitExtApp};
 
 /// GE's default window width; tall enough for the fixture's commits below the two artificial rows.
 const WINDOW: Vec2 = Vec2::new(923.0, 640.0);
+
+/// The most frames `Harness::run` may take to settle before it panics. Its own limit of 4 is
+/// about what handing the keyboard back after a menu takes by itself; a background read that
+/// answers meanwhile, or a list that scrolls, adds more, depending on how busy the machine is.
+const MAX_STEPS: u64 = 64;
 
 /// Run git in `dir` with a hermetic environment and fixed identity.
 fn git(dir: &Path, date: &str, args: &[&str]) -> String {
@@ -114,7 +121,9 @@ fn ref_label<'a>(h: &'a Harness<'_, GitExtApp>, name: &'a str) -> egui_kittest::
 }
 
 fn builder() -> HarnessBuilder<GitExtApp> {
-    Harness::builder().with_size(WINDOW)
+    Harness::builder()
+        .with_max_steps(MAX_STEPS)
+        .with_size(WINDOW)
 }
 
 fn harness(app: GitExtApp) -> Harness<'static, GitExtApp> {
@@ -126,6 +135,7 @@ fn options(config: Option<&Path>, path: Option<&Path>) -> AppOptions {
         config_dir: config.map(ConfigDir::new),
         initial_path: path.map(Path::to_path_buf),
         quiet_initial: false,
+        scheme_reader: Default::default(),
     }
 }
 
@@ -1229,6 +1239,7 @@ fn open_history_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
     // Wide, so that a file window can be moved aside; short steps, so that two clicks make a
     // double click.
     let mut h = Harness::builder()
+        .with_max_steps(MAX_STEPS)
         .with_size(Vec2::new(1900.0, 900.0))
         .with_step_dt(0.05)
         .build_eframe(|_cc| app);
@@ -1733,6 +1744,7 @@ fn history_opened_from_an_old_commit_selects_its_nearest_ancestor() {
 
     let app = GitExtApp::with_options(options(None, Some(&dir)));
     let mut h = Harness::builder()
+        .with_max_steps(MAX_STEPS)
         .with_size(Vec2::new(1900.0, 900.0))
         .build_eframe(|_cc| app);
     wait_until(&mut h, "the history to load", loaded);
@@ -1854,6 +1866,7 @@ fn open_configured(conf: &Path, dir: &Path) -> Harness<'static, GitExtApp> {
 fn open_with(options: AppOptions) -> Harness<'static, GitExtApp> {
     let app = GitExtApp::with_options(options);
     let mut h = Harness::builder()
+        .with_max_steps(MAX_STEPS)
         .with_size(Vec2::new(1400.0, 900.0))
         .with_step_dt(0.05)
         .build_eframe(|_cc| app);
@@ -4671,6 +4684,7 @@ fn the_overflow_button_lists_the_hidden_items_and_covers_no_button() {
     for width in (760..=1500).step_by(20) {
         let app = GitExtApp::with_options(options(None, Some(&dir)));
         let mut h = Harness::builder()
+            .with_max_steps(MAX_STEPS)
             .with_size(Vec2::new(width as f32, 600.0))
             .build_eframe(|_cc| app);
         wait_until(&mut h, "the history to load", loaded);
@@ -4984,6 +4998,20 @@ fn the_counts_follow_the_commit_dialog_f5_and_the_window_focus() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn dialog_closed_app(app: &GitExtApp) -> bool {
+    app.window_titles().is_empty()
+}
+
+/// Click the grid row of `subject` and wait until it is the selected one.
+fn select_row(h: &mut Harness<'_, GitExtApp>, subject: &str) {
+    row(h, subject).click();
+    wait_until(h, "the row to be selected", |app| {
+        app.repo()
+            .and_then(|r| r.selected_revision())
+            .is_some_and(|r| r.subject == subject)
+    });
+}
+
 #[test]
 fn a_file_of_an_artificial_row_blames_the_checked_out_commit() {
     let dir = make_dirty_repo("artificial-blame");
@@ -5006,12 +5034,10 @@ fn a_file_of_an_artificial_row_blames_the_checked_out_commit() {
         // What is not committed yet is not part of the blame, as in GE.
         assert!(in_window(h, Role::ListItem, pending).is_none());
         h.key_press(Key::Escape);
-        h.run();
-        assert!(h.state().window_titles().is_empty());
+        wait_until(h, "the blame window to close", dialog_closed_app);
     };
 
-    row(&h, WORK_TREE_ROW).click();
-    h.run();
+    select_row(&mut h, WORK_TREE_ROW);
     click(&mut h, Role::Tab, "Diff");
     wait_for_label(&mut h, Role::ListItem, "+TWO");
     blame(&mut h, "a.txt", "two", "TWO");
@@ -5030,20 +5056,20 @@ fn a_file_of_an_artificial_row_blames_the_checked_out_commit() {
             .is_disabled()
     );
     h.key_press(Key::Escape);
-    h.run();
+    wait_for(&mut h, "the menu to close", |h| {
+        !has(h, Role::MenuItem, "Blame")
+    });
 
     // The file tree of both rows too.
-    row(&h, WORK_TREE_ROW).click();
-    h.run();
+    select_row(&mut h, WORK_TREE_ROW);
     click(&mut h, Role::Tab, "File tree");
     wait_for_label(&mut h, Role::TreeItem, "a.txt");
     pick_from_menu(&mut h, Role::TreeItem, "a.txt", "Blame");
     assert_eq!(h.state().window_titles(), ["Blame (a.txt)"]);
     wait_in_window(&mut h, Role::ListItem, "two");
     h.key_press(Key::Escape);
-    h.run();
-    row(&h, INDEX_ROW).click();
-    h.run();
+    wait_until(&mut h, "the blame window to close", dialog_closed_app);
+    select_row(&mut h, INDEX_ROW);
     click(&mut h, Role::TreeItem, "gone.txt");
     h.key_press(Key::B);
     h.step();
@@ -5143,9 +5169,9 @@ fn artificial_rows_can_be_switched_off() {
 
 /// Press `key` once the frames that follow a closed menu are over.
 fn press_settled(h: &mut Harness<'_, GitExtApp>, key: Key) {
-    h.run();
+    settle(h);
     h.key_press(key);
-    h.run();
+    settle(h);
 }
 
 #[test]
@@ -5243,4 +5269,701 @@ fn the_file_lists_keep_the_keyboard_after_their_context_menus() {
         "the commit dialog's list"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// Cloning.
+
+/// `<root>/sample.git`, a bare repository with the branches `main` (two commits) and `topic`,
+/// to be cloned into `<root>/work`, with settings in `<root>/conf`.
+struct CloneFixture {
+    root: PathBuf,
+    source: String,
+    work: PathBuf,
+    conf: PathBuf,
+}
+
+impl CloneFixture {
+    fn new(name: &str) -> CloneFixture {
+        let root = temp_dir(name);
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&seed).unwrap();
+        run(&seed, &["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "Grace Hopper"),
+            ("user.email", "grace@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            run(&seed, &["config", key, value]);
+        }
+        commit_file(&seed, "a.txt", "one\n", "First");
+        run(&seed, &["branch", "topic"]);
+        commit_file(&seed, "a.txt", "two\n", "Second");
+        run(&root, &["clone", "-q", "--bare", "seed", "sample.git"]);
+        let (work, conf) = (root.join("work"), root.join("conf"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&conf).unwrap();
+        let source = root.join("sample.git").to_str().unwrap().to_owned();
+        CloneFixture {
+            root,
+            source,
+            work,
+            conf,
+        }
+    }
+
+    fn work(&self) -> &str {
+        self.work.to_str().unwrap()
+    }
+
+    fn setting(&self, file: &str) -> String {
+        read(self.conf.join(file))
+    }
+
+    /// The app without a repository: the start page.
+    fn dashboard(&self) -> Harness<'static, GitExtApp> {
+        let app = GitExtApp::with_options(options(Some(&self.conf), None));
+        let mut h = Harness::builder()
+            .with_max_steps(MAX_STEPS)
+            .with_size(Vec2::new(923.0, 573.0))
+            .with_step_dt(0.05)
+            .build_eframe(|_cc| app);
+        h.step();
+        h
+    }
+}
+
+impl Drop for CloneFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Open the clone dialog from the link of the start page.
+fn open_clone_dialog(h: &mut Harness<'_, GitExtApp>) {
+    click(h, Role::Link, "Clone repository...");
+    wait_for_label(h, Role::Button, "Clone");
+}
+
+/// Replace the text of the box labelled `label`.
+fn fill(h: &mut Harness<'_, GitExtApp>, label: &str, text: &str) {
+    wait_for_label(h, Role::TextInput, label);
+    h.get_by_role_and_label(Role::TextInput, label).click();
+    h.step();
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, label)
+        .type_text(text);
+    h.step();
+    h.step();
+}
+
+/// The info line of the clone dialog.
+fn clone_info(h: &Harness<'_, GitExtApp>) -> String {
+    h.query_all_by_role(Role::Label)
+        .filter_map(|n| n.accesskit_node().value())
+        .find(|v| v.starts_with("The repository will be cloned"))
+        .unwrap_or_default()
+}
+
+fn clone_dialog_is_open(h: &Harness<'_, GitExtApp>) -> bool {
+    has(h, Role::Button, "Clone") && has(h, Role::TextInput, "Repository to clone:")
+}
+
+#[test]
+fn cloning_from_the_start_page_shows_progress_and_opens_the_repository() {
+    let fx = CloneFixture::new("clone-dashboard");
+    let mut h = fx.dashboard();
+    open_clone_dialog(&mut h);
+    // What is on the clipboard is proposed, and names the folder.
+    h.event(egui::Event::Paste(format!("see {}\n", fx.source)));
+    h.step();
+    h.step();
+    assert_eq!(value_of(&h, "Repository to clone:"), fx.source);
+    assert_eq!(value_of(&h, "Subdirectory to create:"), "sample");
+    // The destination can be picked from the folders.
+    fill(&mut h, "Destination:", fx.root.to_str().unwrap());
+    let browse = |h: &mut Harness<'_, GitExtApp>| {
+        // The second "Browse" is the destination's.
+        h.query_all_by_role_and_label(Role::Button, "Browse")
+            .nth(1)
+            .unwrap()
+            .click();
+        h.step();
+        h.step();
+    };
+    browse(&mut h);
+    wait_for_label(&mut h, Role::Button, "folder work");
+    let bottom = h
+        .get_by_role_and_label(Role::Button, "Clone")
+        .rect()
+        .bottom();
+    assert!(bottom <= 573.0, "the dialog fits the window: {bottom}");
+    click(&mut h, Role::Button, "folder work");
+    assert_eq!(value_of(&h, "Destination:"), fx.work());
+    browse(&mut h);
+    assert!(!has(&h, Role::Button, "folder .."));
+    let target = fx.work.join("sample");
+    let info = clone_info(&h);
+    assert!(info.contains(target.to_str().unwrap()), "{info}");
+    assert!(info.ends_with("(New directory)"), "{info}");
+
+    click(&mut h, Role::Button, "Clone");
+    // The window stays ("Keep dialog open" is the default).
+    wait_for_label(&mut h, Role::Label, "Done");
+    let log = h.state().process_log().unwrap();
+    assert!(log.starts_with("git clone -v "), "{log}");
+    assert!(log.contains("Cloning into"), "{log}");
+    assert!(!has(&h, Role::Button, "Yes"), "asked only afterwards");
+    click(&mut h, Role::Button, "OK");
+    wait_for_label(&mut h, Role::Label, "Open");
+    click(&mut h, Role::Button, "Yes");
+    wait_until(&mut h, "the history to load", loaded);
+    wait_for_label(&mut h, Role::ListItem, "Second");
+    row(&h, "First");
+    assert!(!has(&h, Role::TextInput, "Repository to clone:"));
+
+    let work_tree = h.state().repo().unwrap().info.work_tree.clone();
+    assert_eq!(
+        std::fs::canonicalize(&work_tree).unwrap(),
+        std::fs::canonicalize(&target).unwrap()
+    );
+    assert_eq!(h.state().recent().paths(), std::slice::from_ref(&work_tree));
+    assert_eq!(
+        fx.setting("clone.txt"),
+        format!(
+            "source={}\ndestination={}\nsubmodules=yes\n",
+            fx.source,
+            fx.work()
+        )
+    );
+}
+
+#[test]
+fn cloning_from_the_start_menu_of_an_open_repository_asks_before_it_switches() {
+    let fx = CloneFixture::new("clone-menu");
+    std::fs::write(fx.conf.join("remote.txt"), CLOSE_ON_SUCCESS).unwrap();
+    let current = fx.root.join("current");
+    run(&fx.root, &["clone", "-q", "sample.git", "current"]);
+    let mut h = open_configured(&fx.conf, &current);
+    let before = h.state().repo().unwrap().info.work_tree.clone();
+    let start_clone = |h: &mut Harness<'_, GitExtApp>| {
+        h.get_by_label("Start").click();
+        h.step();
+        click(h, Role::MenuItem, "Clone repository...");
+        wait_for_label(h, Role::Button, "Clone");
+    };
+
+    start_clone(&mut h);
+    // Without a clipboard the remote of the open repository is proposed, and its parent.
+    wait_for(&mut h, "the remote's URL", |h| {
+        value_of(h, "Repository to clone:") == fx.source
+    });
+    assert_eq!(
+        value_of(&h, "Destination:"),
+        before.parent().unwrap().display().to_string()
+    );
+    assert_eq!(value_of(&h, "Subdirectory to create:"), "sample");
+    fill(&mut h, "Destination:", fx.work());
+    // The folder follows the source, until it is named by hand.
+    fill(
+        &mut h,
+        "Repository to clone:",
+        "https://example.com/a/tool.git",
+    );
+    assert_eq!(value_of(&h, "Subdirectory to create:"), "tool");
+    fill(&mut h, "Subdirectory to create:", "mine");
+    fill(&mut h, "Repository to clone:", &fx.source);
+    assert_eq!(value_of(&h, "Subdirectory to create:"), "mine");
+    click(&mut h, Role::Button, "Clone");
+    wait_for_label(&mut h, Role::Label, "Open");
+    assert!(h.state().process_log().is_none(), "closes on success");
+    click(&mut h, Role::Button, "No");
+    assert!(!has(&h, Role::TextInput, "Repository to clone:"));
+    assert_eq!(h.state().repo().unwrap().info.work_tree, before);
+    let cloned = std::fs::canonicalize(fx.work.join("mine")).unwrap();
+    assert_eq!(h.state().recent().paths(), [cloned, before.clone()]);
+
+    // The last destination comes back; a bare clone cannot be opened.
+    start_clone(&mut h);
+    assert_eq!(value_of(&h, "Destination:"), fx.work());
+    fill(&mut h, "Repository to clone:", &fx.source);
+    click(
+        &mut h,
+        Role::RadioButton,
+        "Public repository, no working directory  (--bare)",
+    );
+    fill(&mut h, "Subdirectory to create:", "central.git");
+    click(&mut h, Role::Button, "Clone");
+    wait_until(&mut h, "the message", |app| app.message_text().is_some());
+    let text = close_message(&mut h);
+    assert!(text.contains("bare repository"), "{text}");
+    let central = fx.work.join("central.git");
+    assert_eq!(
+        run(&central, &["rev-parse", "--is-bare-repository"]),
+        "true"
+    );
+    assert_eq!(h.state().recent().paths()[0], central);
+    assert!(!has(&h, Role::TextInput, "Repository to clone:"));
+    assert_eq!(h.state().repo().unwrap().info.work_tree, before);
+}
+
+#[test]
+fn a_refused_or_failed_clone_keeps_the_dialog_and_its_input() {
+    let fx = CloneFixture::new("clone-refused");
+    let taken = fx.work.join("missing");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("mine.txt"), "mine\n").unwrap();
+    let missing = fx.root.join("missing.git").to_str().unwrap().to_owned();
+    let mut h = fx.dashboard();
+    open_clone_dialog(&mut h);
+    fill(&mut h, "Repository to clone:", &missing);
+    assert!(clone_info(&h).contains("[Destination:]"));
+    fill(&mut h, "Destination:", "relative");
+    click(&mut h, Role::Button, "Clone");
+    let text = close_message(&mut h);
+    assert!(text.contains("absolute path"), "{text}");
+
+    // Not into a folder that has something in it.
+    fill(&mut h, "Destination:", fx.work());
+    let info = clone_info(&h);
+    assert!(info.ends_with("(Directory already exists)"), "{info}");
+    click(&mut h, Role::Button, "Clone");
+    let text = close_message(&mut h);
+    assert!(text.contains("not an empty directory"), "{text}");
+    assert!(h.state().process_log().is_none(), "git never ran");
+
+    // Enter in a box presses Clone.
+    fill(&mut h, "Subdirectory to create:", "new");
+    h.key_press(Key::Enter);
+    wait_for_label(&mut h, Role::Label, "Failed");
+    let log = h.state().process_log().unwrap();
+    assert!(log.contains("does not exist"), "{log}");
+    assert!(!log.contains("partial clone"), "{log}");
+    click(&mut h, Role::Button, "OK");
+    assert!(h.state().process_log().is_none());
+    assert!(!h.state().is_clone_busy());
+    assert!(clone_dialog_is_open(&h));
+    assert_eq!(value_of(&h, "Repository to clone:"), missing);
+    assert_eq!(value_of(&h, "Destination:"), fx.work());
+    assert_eq!(value_of(&h, "Subdirectory to create:"), "new");
+    assert!(!fx.work.join("new").exists());
+    assert_eq!(read(taken.join("mine.txt")), "mine\n");
+    assert!(h.state().recent().paths().is_empty());
+    // A source that never worked is not remembered.
+    assert!(!fx.setting("clone.txt").contains("source="));
+    // The dialog closes without a word.
+    click(&mut h, Role::Button, "Close");
+    assert!(!has(&h, Role::TextInput, "Repository to clone:"));
+}
+
+#[test]
+fn a_clone_that_stops_half_way_says_what_it_left() {
+    let fx = CloneFixture::new("clone-partial");
+    // git refuses to clone a submodule from a local path, after the repository itself is there.
+    let seed = fx.root.join("seed");
+    run(
+        &seed,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &fx.source,
+            "lib",
+        ],
+    );
+    run(&seed, &["commit", "-q", "-m", "A submodule"]);
+    let source = seed.to_str().unwrap();
+    let mut h = fx.dashboard();
+    open_clone_dialog(&mut h);
+    fill(&mut h, "Repository to clone:", source);
+    fill(&mut h, "Destination:", fx.work());
+    click(&mut h, Role::Button, "Clone");
+    wait_for_label(&mut h, Role::Label, "Failed");
+    let target = fx.work.join("seed");
+    let note = format!("A partial clone was left in {}.", target.display());
+    let log = h.state().process_log().unwrap();
+    assert!(log.contains(&note), "{log}");
+    click(&mut h, Role::Button, "OK");
+    // It stays on the disk, and the dialog goes on saying so.
+    assert!(target.join(".git").is_dir());
+    assert!(clone_info(&h).ends_with("(Directory already exists)"));
+    assert!(
+        h.query_all_by_role(Role::Label)
+            .filter_map(|n| n.accesskit_node().value())
+            .any(|v| v.starts_with(&note))
+    );
+}
+
+/// A server that takes git's connection and never answers. The first channel says that a
+/// client connected, the second that one hung up.
+fn silent_server() -> (u16, Receiver<()>, Receiver<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (connected_tx, connected) = std::sync::mpsc::channel();
+    let (closed_tx, closed) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let closed_tx = closed_tx.clone();
+            let _ = connected_tx.send(());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut stream, &mut std::io::sink());
+                let _ = closed_tx.send(());
+            });
+        }
+    });
+    (port, connected, closed)
+}
+
+#[test]
+fn aborting_a_clone_or_closing_the_application_stops_git() {
+    let fx = CloneFixture::new("clone-abort");
+    let (port, connected, closed) = silent_server();
+    let url = format!("http://127.0.0.1:{port}/slow.git");
+    let mut h = fx.dashboard();
+    open_clone_dialog(&mut h);
+    fill(&mut h, "Repository to clone:", &url);
+    fill(&mut h, "Destination:", fx.work());
+
+    click(&mut h, Role::Button, "Clone");
+    wait_until(&mut h, "git to connect", |_| connected.try_recv().is_ok());
+    assert!(h.state().is_clone_busy());
+    assert!(button_disabled(&h, "OK"));
+    click(&mut h, Role::Button, "Abort");
+    wait_until(&mut h, "git to end", |app| !app.is_clone_busy());
+    wait_until(&mut h, "git to hang up", |_| closed.try_recv().is_ok());
+    wait_for_label(&mut h, Role::Label, "Aborted");
+    // Whatever git had no time to remove is named.
+    let log = h.state().process_log().unwrap();
+    assert_eq!(
+        log.contains("A partial clone was left"),
+        fx.work.join("slow").exists(),
+        "{log}"
+    );
+    click(&mut h, Role::Button, "OK");
+    assert!(clone_dialog_is_open(&h));
+    assert_eq!(value_of(&h, "Repository to clone:"), url);
+
+    fill(&mut h, "Subdirectory to create:", "again");
+    click(&mut h, Role::Button, "Clone");
+    wait_until(&mut h, "git to connect", |_| connected.try_recv().is_ok());
+    eframe::App::on_exit(h.state_mut(), None);
+    closed
+        .recv_timeout(Duration::from_secs(10))
+        .expect("git is stopped with the application");
+}
+
+#[test]
+fn the_branches_of_the_source_are_listed_on_demand() {
+    let fx = CloneFixture::new("clone-branches");
+    std::fs::write(fx.conf.join("remote.txt"), CLOSE_ON_SUCCESS).unwrap();
+    let mut h = fx.dashboard();
+    open_clone_dialog(&mut h);
+    assert_eq!(value_of(&h, "Branch:"), "(default: remote HEAD)");
+    fill(&mut h, "Repository to clone:", &fx.source);
+    fill(&mut h, "Destination:", fx.work());
+    click(&mut h, Role::Button, "Branches");
+    wait_for_label(&mut h, Role::ListBoxOption, "topic");
+    for option in ["main", "(none: don't checkout after clone)"] {
+        h.get_by_role_and_label(Role::ListBoxOption, option);
+    }
+    click(&mut h, Role::ListBoxOption, "topic");
+    assert_eq!(value_of(&h, "Branch:"), "topic");
+    click(&mut h, Role::Button, "Clone");
+    wait_for_label(&mut h, Role::Label, "Open");
+    click(&mut h, Role::Button, "Yes");
+    wait_until(&mut h, "the history to load", loaded);
+    assert_eq!(head_branch(&fx.work.join("sample")), "topic");
+}
+
+#[test]
+fn a_clone_asks_for_the_password_and_never_keeps_one() {
+    let fx = CloneFixture::new("clone-password");
+    std::fs::write(fx.conf.join("remote.txt"), CLOSE_ON_SUCCESS).unwrap();
+    run(&fx.root.join("sample.git"), &["update-server-info"]);
+    let port = serve_with_password(fx.root.clone());
+    let plain = format!("http://127.0.0.1:{port}/sample.git");
+    let secret = format!("http://alice:s3cret@127.0.0.1:{port}/sample.git");
+    let remembered = format!("http://alice@127.0.0.1:{port}/sample.git");
+    let mut h = fx.dashboard();
+    h.state_mut()
+        .set_askpass_program(env!("CARGO_BIN_EXE_gitextrust").into());
+
+    // git and ssh ask over the process window.
+    open_clone_dialog(&mut h);
+    fill(&mut h, "Repository to clone:", &plain);
+    fill(&mut h, "Destination:", fx.work());
+    click(&mut h, Role::Button, "Clone");
+    let user = format!("Username for 'http://127.0.0.1:{port}':");
+    let password = format!("Password for 'http://alice@127.0.0.1:{port}':");
+    wait_for_label(&mut h, Role::TextInput, &user);
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, &user)
+        .type_text("alice");
+    h.step();
+    h.key_press(Key::Enter);
+    h.step();
+    wait_for_label(&mut h, Role::PasswordInput, &password);
+    h.step();
+    h.get_by_role_and_label(Role::PasswordInput, &password)
+        .type_text("s3cret");
+    h.step();
+    h.key_press(Key::Enter);
+    h.step();
+    wait_for_label(&mut h, Role::Label, "Open");
+    click(&mut h, Role::Button, "No");
+
+    // A password typed with the URL is neither shown nor saved.
+    open_clone_dialog(&mut h);
+    fill(&mut h, "Repository to clone:", &secret);
+    fill(&mut h, "Subdirectory to create:", "typed");
+    click(&mut h, Role::Button, "Clone");
+    wait_for_label(&mut h, Role::Label, "Open");
+    click(&mut h, Role::Button, "No");
+    assert!(fx.work.join("typed/a.txt").is_file());
+    let saved: String = std::fs::read_dir(&fx.conf)
+        .unwrap()
+        .map(|e| read(e.unwrap().path()))
+        .collect();
+    assert!(!saved.contains("s3cret"), "{saved}");
+    assert!(saved.contains(&format!("source={remembered}\n")), "{saved}");
+
+    // Nor is one that comes with the clipboard.
+    open_clone_dialog(&mut h);
+    h.event(egui::Event::Paste(secret));
+    h.step();
+    h.step();
+    assert_eq!(value_of(&h, "Repository to clone:"), remembered);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Themes
+// ---------------------------------------------------------------------------------------------
+
+/// Run until nothing repaints any more, however long a loading thread takes.
+fn settle(h: &mut Harness<'_, GitExtApp>) {
+    let start = Instant::now();
+    while h.try_run().is_err() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the UI keeps repainting"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether the main window is drawn with the dark theme.
+fn is_dark(h: &Harness<'_, GitExtApp>) -> bool {
+    h.ctx.global_style().visuals.dark_mode
+}
+
+/// Pick a theme in the View menu.
+fn pick_theme(h: &mut Harness<'_, GitExtApp>, label: &str) {
+    // Through accesskit: an embedded child window may lie over the menu bar.
+    h.get_by_label("View").click_accesskit();
+    settle(h);
+    settle(h);
+    h.get_by_role_and_label(Role::RadioButton, label).click();
+    settle(h);
+    settle(h);
+}
+
+/// Every painted shape, groups taken apart.
+fn painted(h: &Harness<'_, GitExtApp>) -> Vec<egui::Shape> {
+    fn add(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| add(s, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &h.output().shapes {
+        add(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn brightness(c: egui::Color32) -> f32 {
+    (0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())) / 255.0
+}
+
+/// In a dark window no area is filled light and no text is near black.
+fn assert_dark_everywhere(h: &Harness<'_, GitExtApp>, what: &str) {
+    for shape in painted(h) {
+        match shape {
+            // With a brush it is an image (an icon) and the fill its tint; small ones are graph
+            // nodes and lines.
+            egui::Shape::Rect(r)
+                if r.brush.is_none()
+                    && r.fill.a() == 255
+                    && r.rect.width().min(r.rect.height()) > 12.0 =>
+            {
+                assert!(brightness(r.fill) < 0.5, "{what}: {r:?} is left light");
+            }
+            egui::Shape::Text(t) => {
+                for section in &t.galley.job.sections {
+                    let mut color = section.format.color;
+                    if color == egui::Color32::PLACEHOLDER {
+                        color = t.fallback_color;
+                    }
+                    let color = t.override_text_color.unwrap_or(color);
+                    let text = t.galley.text();
+                    assert!(
+                        color.a() == 0 || brightness(color) > 0.3,
+                        "{what}: {color:?} text {text:?} is unreadable"
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether something is filled with `color` inside `area`.
+fn filled(h: &Harness<'_, GitExtApp>, area: egui::Rect, color: egui::Color32) -> bool {
+    painted(h).iter().any(|shape| {
+        matches!(shape, egui::Shape::Rect(r) if r.fill == color && area.contains_rect(r.rect))
+    })
+}
+
+#[test]
+fn dark_theme_switches_the_main_and_an_open_window_and_is_remembered() {
+    let conf = temp_dir("theme-conf");
+    let (history, dir) = open_history_fixture("theme");
+    drop(history);
+    let mut h = open_configured(&conf, &dir);
+    let light = gitext_ui::theme::Palette::of(gitext_ui::theme::Theme::Light);
+    let dark = gitext_ui::theme::Palette::of(gitext_ui::theme::Theme::Dark);
+    assert!(!is_dark(&h));
+
+    click(&mut h, Role::Tab, "File tree");
+    click(&mut h, Role::Button, "Expand docs");
+    pick_from_menu(&mut h, Role::TreeItem, JOURNAL, "Blame");
+    wait_in_window(&mut h, Role::ListItem, "BRAVO");
+    settle(&mut h);
+    let window = h.get_by_role(Role::Window).rect();
+    assert!(filled(&h, window, light.window_bg));
+    let marked = |h: &Harness<'_, GitExtApp>, p: &gitext_ui::Palette| {
+        p.blame_age.iter().any(|&age| filled(h, window, age))
+    };
+    assert!(marked(&h, light));
+
+    pick_theme(&mut h, "Dark theme");
+    settle(&mut h);
+    assert!(is_dark(&h));
+    assert_eq!(h.state().window_titles().len(), 1, "the window stayed open");
+    assert!(filled(&h, window, dark.window_bg));
+    assert!(marked(&h, dark) && !marked(&h, light));
+    assert_dark_everywhere(&h, "the blame window over the main window");
+    assert_eq!(
+        std::fs::read_to_string(conf.join("theme.txt")).unwrap(),
+        "theme=dark\n"
+    );
+
+    // The other pages and windows.
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    for tab in ["Diff", "Commit", "File tree"] {
+        click(&mut h, Role::Tab, tab);
+        settle(&mut h);
+        assert_dark_everywhere(&h, tab);
+    }
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+    wait_for(&mut h, "the commit dialog", |h| {
+        h.query_by_role_and_label(Role::MultilineTextInput, "Commit message")
+            .is_some()
+    });
+    settle(&mut h);
+    assert_dark_everywhere(&h, "the commit dialog");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    settle(&mut h);
+    settle(&mut h);
+    assert_dark_everywhere(&h, "the create branch dialog");
+
+    // The next start is dark too, the start page included.
+    drop(h);
+    let mut h = harness(GitExtApp::with_options(options(Some(&conf), None)));
+    settle(&mut h);
+    assert!(is_dark(&h));
+    assert_dark_everywhere(&h, "the start page");
+
+    pick_theme(&mut h, "Light theme");
+    settle(&mut h);
+    assert!(!is_dark(&h));
+    assert!(filled(&h, h.ctx.content_rect(), light.window_bg));
+    assert_eq!(
+        std::fs::read_to_string(conf.join("theme.txt")).unwrap(),
+        "theme=light\n"
+    );
+    let _ = std::fs::remove_dir_all(conf);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The window loses the focus and gets it back.
+fn refocus(h: &mut Harness<'_, GitExtApp>) {
+    h.input_mut().focused = false;
+    h.step();
+    h.input_mut().focused = true;
+    h.step();
+}
+
+/// [`refocus`] until the theme is dark, or light: a focus change while the desktop is still being
+/// asked does not ask again.
+fn refocus_until_dark(h: &mut Harness<'_, GitExtApp>, what: &str, dark: bool) {
+    let start = Instant::now();
+    while is_dark(h) != dark {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "timed out waiting for {what}"
+        );
+        refocus(h);
+        std::thread::sleep(Duration::from_millis(20));
+        h.step();
+    }
+}
+
+#[test]
+fn the_system_theme_follows_the_desktop_and_is_light_when_it_does_not_answer() {
+    let conf = temp_dir("system-theme-conf");
+    // Anything unknown in the file means "System".
+    std::fs::write(conf.join("theme.txt"), "theme=purple\n").unwrap();
+    let script = conf.join("desktop.sh");
+    let desktop = |answer: &str| std::fs::write(&script, answer).unwrap();
+    desktop("echo '(<<uint32 1>>,)'");
+    let reader = vec!["sh".to_owned(), script.to_str().unwrap().to_owned()];
+    let app = GitExtApp::with_options(AppOptions {
+        scheme_reader: SchemeReader::new(vec![reader], Duration::from_millis(500)),
+        ..options(Some(&conf), None)
+    });
+    let mut h = harness(app);
+    wait_for(&mut h, "the dark desktop", is_dark);
+
+    pick_theme(&mut h, "System theme");
+    assert!(is_dark(&h));
+
+    // Read again when the window gets the focus: light, then no answer of two kinds.
+    for (answer, what) in [
+        ("echo '(<<uint32 2>>,)'", "a light desktop"),
+        ("exit 1", "a failed read"),
+        ("exec sleep 30", "a desktop that does not answer"),
+    ] {
+        desktop(answer);
+        refocus_until_dark(&mut h, what, false);
+        desktop("echo '(<<uint32 1>>,)'");
+        refocus_until_dark(&mut h, "the dark desktop again", true);
+    }
+
+    // A chosen theme does not follow the desktop.
+    pick_theme(&mut h, "Light theme");
+    refocus(&mut h);
+    std::thread::sleep(Duration::from_millis(200));
+    h.step();
+    assert!(!is_dark(&h));
+    pick_theme(&mut h, "System theme");
+    wait_for(&mut h, "the desktop's theme at once", is_dark);
+    let _ = std::fs::remove_dir_all(conf);
 }

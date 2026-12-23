@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use gitext_app::appearance::SchemeReader;
 use gitext_app::config::ConfigDir;
 use gitext_app::{AppOptions, bench};
 
@@ -50,6 +51,7 @@ fn main() -> ExitCode {
         config_dir: ConfigDir::from_env(),
         initial_path,
         quiet_initial: quiet,
+        scheme_reader: SchemeReader::portal(),
     };
     match gitext_app::run(options) {
         Ok(()) => ExitCode::SUCCESS,

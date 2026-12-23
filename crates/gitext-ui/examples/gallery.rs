@@ -239,7 +239,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             fonts::install(&cc.egui_ctx);
-            theme::apply(&cc.egui_ctx);
+            theme::apply(&cc.egui_ctx, theme::Theme::Light);
             Ok(Box::new(Gallery {
                 selected: 1,
                 fill_labels: false,

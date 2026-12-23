@@ -23,14 +23,10 @@ use gitext_git::{RepoInfo, discover};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
-/// Frame of a GE dialog window (the OS window border).
-const DIALOG_BORDER: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
-/// Caption strip background and height.
-const CAPTION_BG: Color32 = Color32::WHITE;
+/// Height of the caption strip.
 const CAPTION_HEIGHT: f32 = 30.0;
-/// Width of the caption close button and its hover fill (the Windows close red).
+/// Width of the caption close button.
 const CLOSE_WIDTH: f32 = 46.0;
-const CLOSE_HOVER_BG: Color32 = Color32::from_rgb(0xE8, 0x11, 0x23);
 /// Padding between the dialog frame and its content.
 const DIALOG_PADDING: i8 = 12;
 /// `FormOpenDirectory.axaml`: `Width="615"`, the go-up button is 26 wide and "Browse..." 135.
@@ -111,12 +107,12 @@ pub(crate) fn dialog<T>(
 ) -> (T, bool) {
     let frame = Frame::NONE
         .fill(palette().control_bg)
-        .stroke(Stroke::new(1.0, DIALOG_BORDER))
+        .stroke(Stroke::new(1.0, palette().dialog_border))
         .shadow(Shadow {
             offset: [0, 4],
             blur: 18,
             spread: 0,
-            color: Color32::from_black_alpha(70),
+            color: palette().dialog_shadow,
         });
     let mut close_button = false;
     let modal = Modal::new(Id::unique(id))
@@ -142,7 +138,7 @@ fn caption(ui: &mut Ui, title: &str, close_id: Id) -> bool {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), CAPTION_HEIGHT), Sense::hover());
     let p = palette();
-    ui.painter().rect_filled(rect, 0.0, CAPTION_BG);
+    ui.painter().rect_filled(rect, 0.0, p.dialog_caption_bg);
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
@@ -169,9 +165,9 @@ fn caption(ui: &mut Ui, title: &str, close_id: Id) -> bool {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
     let hovered = resp.hovered();
     if hovered {
-        ui.painter().rect_filled(close_rect, 0.0, CLOSE_HOVER_BG);
+        ui.painter().rect_filled(close_rect, 0.0, p.close_hover_bg);
     }
-    let color = if hovered { Color32::WHITE } else { p.text };
+    let color = if hovered { p.close_hover_fg } else { p.text };
     let c = close_rect.center();
     let stroke = Stroke::new(1.0, color);
     ui.painter()
@@ -206,7 +202,7 @@ fn text_of(dir: &Path) -> String {
 pub struct OpenDialog {
     text: String,
     error: Option<String>,
-    listing: Option<(String, Vec<DirEntry>)>,
+    folders: FolderBrowser,
     focus_field: bool,
     /// Folders offered by the drop-down of the "Directory:" combo.
     recent: Vec<String>,
@@ -224,7 +220,7 @@ impl OpenDialog {
         Self {
             text,
             error: None,
-            listing: None,
+            folders: FolderBrowser::default(),
             focus_field: true,
             recent: vec![text_of(start)],
             browsing: false,
@@ -247,15 +243,6 @@ impl OpenDialog {
     /// The current path text.
     pub fn text(&self) -> &str {
         &self.text
-    }
-
-    fn entries(&mut self) -> &[DirEntry] {
-        let stale = self.listing.as_ref().is_none_or(|(t, _)| *t != self.text);
-        if stale {
-            let (dir, prefix) = split_typed(&self.text);
-            self.listing = Some((self.text.clone(), list_dirs(&dir, &prefix)));
-        }
-        self.listing.as_ref().map_or(&[], |(_, e)| e.as_slice())
     }
 
     fn try_choose(&mut self) -> Option<RepoInfo> {
@@ -347,7 +334,10 @@ impl OpenDialog {
         });
         if self.browsing {
             ui.add_space(4.0);
-            self.folder_browser(ui);
+            if let Some(chosen) = self.folders.show(ui, &self.text, "open_dialog_list", 240.0) {
+                self.text = chosen;
+                self.error = None;
+            }
         }
         if let Some(err) = &self.error {
             ui.add_space(4.0);
@@ -428,19 +418,44 @@ impl OpenDialog {
             self.error = None;
         }
     }
+}
 
-    /// The folder list of the typed path; clicking a folder descends into it.
-    fn folder_browser(&mut self, ui: &mut Ui) {
+/// The folder list under a path field (GE opens the desktop's folder picker here, which this
+/// program does not have). Clicking a folder descends into it.
+#[derive(Default)]
+pub(crate) struct FolderBrowser {
+    /// The folders of the last listed path.
+    listing: Option<(String, Vec<DirEntry>)>,
+}
+
+impl FolderBrowser {
+    fn entries(&mut self, text: &str) -> &[DirEntry] {
+        let stale = self.listing.as_ref().is_none_or(|(t, _)| t != text);
+        if stale {
+            let (dir, prefix) = split_typed(text);
+            self.listing = Some((text.to_owned(), list_dirs(&dir, &prefix)));
+        }
+        self.listing.as_ref().map_or(&[], |(_, e)| e.as_slice())
+    }
+
+    /// Draw the folders of the path typed so far (`text`). Returns the path of a clicked one.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        text: &str,
+        id: &'static str,
+        height: f32,
+    ) -> Option<String> {
         let mut go_to: Option<String> = None;
-        let (dir, _) = split_typed(&self.text);
-        let entries = self.entries().to_vec();
+        let (dir, _) = split_typed(text);
+        let entries = self.entries(text).to_vec();
         Frame::NONE
             .fill(palette().panel_bg)
             .stroke(Stroke::new(1.0, palette().control_border))
             .show(ui, |ui| {
                 let area = ScrollArea::vertical()
-                    .id_salt("open_dialog_list")
-                    .max_height(240.0)
+                    .id_salt(id)
+                    .max_height(height)
                     .auto_shrink([false, false]);
                 gitext_ui::widgets::scroll_area(ui, area, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -461,10 +476,7 @@ impl OpenDialog {
                     }
                 });
             });
-        if let Some(t) = go_to {
-            self.text = t;
-            self.error = None;
-        }
+        go_to
     }
 }
 
@@ -581,7 +593,7 @@ fn focus_before(ctx: &Context, dialog: &str) -> Id {
 
 /// Give the default button of the box `dialog` the keyboard, so that Enter presses it (and Tab
 /// moves on from it).
-fn default_focus(ui: &Ui, button: &egui::Response, dialog: &str) {
+pub(crate) fn default_focus(ui: &Ui, button: &egui::Response, dialog: &str) {
     // The first pass of a new window only measures it, and takes no focus.
     if ui.is_sizing_pass() || !button.enabled() || !nothing_focused(ui) {
         return;

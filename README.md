@@ -5,7 +5,7 @@
 
 <p align="center">
   A native Rust rewrite of <a href="https://github.com/gitextensions/gitextensions">Git Extensions</a> for Linux.<br>
-  <b>Early stage: browse, diff, commit, branch, fetch, pull and push. Some everyday commands are still missing.</b>
+  <b>Early stage: clone, browse, diff, commit, branch, fetch, pull and push. Some everyday commands are still missing.</b>
 </p>
 
 <p align="center">
@@ -28,7 +28,7 @@ repository operation.
   newer.
 - **Quick on big histories:** a 23,000-commit log is read and laid out in about 0.16 s
   (`gitextrust --bench-load`, on the author's desktop).
-- **Familiar:** follows the light theme and layout of Git Extensions 6.x.
+- **Familiar:** follows the layout and the light and dark themes of Git Extensions 6.x.
 
 This is an independent project. It is not affiliated with or endorsed by the Git Extensions project.
 
@@ -46,13 +46,36 @@ and toolbar buttons say "not implemented yet" in their tooltips. Still missing, 
 
 - merge, rebase (other than pull with rebase), cherry-pick, revert and reset of a branch
 - stashes, and creating or deleting tags
-- cloning or creating a repository, and managing remotes
+- creating a repository, and managing remotes
 - pushing multiple branches at once
 - a mergetool: solve conflicts in an editor or with `git mergetool`, then stage the files
 - submodule and worktree management
 - a settings dialog
 
 ## What works today
+
+### Clone
+
+- **Clone repository...** on the start page and in the Start menu opens the dialog of Git
+  Extensions: source (URL or local path, with the history of earlier ones), destination, name of
+  the new folder, branch (listed from the source when you open the box), personal or bare
+  repository, submodules and full or shallow history.
+- A URL on the clipboard is filled in; with a repository open, its remote and parent folder are
+  proposed otherwise.
+- Progress and log of `git clone` in a window you can abort, with password questions on top. A
+  failed clone leaves the dialog as it was and tells you about anything left on the disk. The app
+  never deletes a folder itself.
+- Afterwards the new repository is added to the recent ones and you are asked whether to open it. A
+  bare clone cannot be opened yet.
+- A password in a URL is taken out before the URL is remembered. git itself stores such a URL,
+  password included, in the new repository's `.git/config`.
+
+### Dark mode
+
+The View menu offers **System**, **Light** and **Dark**. It switches every open window at once and is
+remembered. "System", the default, follows the desktop's colour-scheme preference (the XDG desktop
+portal, asked with `gdbus` or `busctl`) and looks again when a window gets the focus; without an
+answer it is light.
 
 ### Browsing
 

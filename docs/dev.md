@@ -25,7 +25,7 @@ Always use these, never call `cargo` directly.
 | Script | What it does |
 | --- | --- |
 | `scripts/cargo.sh <args>` | Sets up the zig environment and runs cargo in a memory-capped scope. |
-| `scripts/check.sh` | `fmt --check`, `clippy -D warnings`, a check that the clipboard backends are linked, `test`, for the whole workspace. Run before every commit. |
+| `scripts/check.sh` | A check for colours outside `theme.rs` (see Colours below), `fmt --check`, `clippy -D warnings`, a check that the clipboard backends are linked, `test`, for the whole workspace. Run before every commit. |
 | `scripts/release.sh` | Portable release build (`cargo zigbuild`, glibc 2.28), then checks the binary with `elf_needed.py`. |
 | `scripts/elf_needed.py BIN` | Lists `DT_NEEDED` and the highest `GLIBC_` version; fails if a non-glibc library is needed or the version exceeds 2.28. Run with `python3 -I`. |
 | `scripts/third-party-licenses.py` | Regenerates `THIRD-PARTY-LICENSES.md` and the crate list in `NOTICE.md`. Run with `python3 -I` after every dependency change (`Cargo.toml` or `Cargo.lock`) and commit the result. |
@@ -85,6 +85,25 @@ scripts/remove-worktree.sh <name>   # after the branch is merged into main
 Worktrees are sparse-checked-out **without `reference/`** (the C# tree), using a per-worktree
 sparse setting (`extensions.worktreeConfig`), so the main checkout still has it. Read the C# source
 in `/home/claude/work/gitextensions` instead.
+
+## Colours and themes
+
+The app has a light and a dark theme (View menu), switched at runtime. Every new window and dialog
+must work in both:
+
+- Colour values are written only in `crates/gitext-ui/src/theme.rs`. Draw with a field of
+  `gitext_ui::palette()` or with egui's visuals (plain widgets need nothing). A new colour is a new
+  `Palette` field with a value in `LIGHT` and in `DARK`, and its source in the comment.
+- Text on a new background goes into `text_pairs` in the tests of `theme.rs`, which asks for a
+  contrast of 4.5:1 (3:1 for disabled text).
+- Do not keep colours, or galleys and layout jobs that carry them, beyond the frame. Keep what they
+  stand for (as the blame view keeps the age of a line).
+- Icons come from `icons::image`/`icons::texture` each frame, with `theme::icon_tint(enabled)`. A
+  new monochrome or dark icon is listed in `Icon::adapts_to_dark`.
+
+`scripts/check.sh` fails on `Color32::...` constants and constructors and on `rgb(..)` elsewhere
+(`TRANSPARENT` and `PLACEHOLDER` are allowed). A line that really needs one says why in a
+`// theme-exempt: <reason>` comment.
 
 ## UI tests
 

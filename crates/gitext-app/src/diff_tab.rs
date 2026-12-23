@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Color32, EventFilter, FontId, Id, Key, Modifiers, Rect, Response, RichText, Role, Sense, Ui,
-    WidgetInfo, pos2, vec2,
+    EventFilter, FontId, Id, Key, Modifiers, Rect, Response, RichText, Role, Sense, Ui, WidgetInfo,
+    pos2, vec2,
 };
 use gitext_git::{
     ChangeStatus, ChangedFile, CommandCache, DiffSpec, FileDiff, GitRunner, LineKind, ObjectId,
@@ -37,8 +37,6 @@ const ICON_X: f32 = 3.0;
 const TEXT_X: f32 = ICON_X + metrics::ICON_SIZE + 4.0;
 /// Height of the filter box (`cboFilterComboBox`).
 const FILTER_HEIGHT: f32 = 23.0;
-/// The grey of the directory and old name on a selected row (GE uses `Color.Silver`).
-const SELECTED_DECORATION: Color32 = Color32::from_rgb(0xC0, 0xC0, 0xC0);
 
 /// The files of a commit in the order they are listed.
 pub(crate) type FileList = Vec<ChangedFile>;
@@ -438,7 +436,7 @@ pub(crate) fn file_row(
     let (mut text, mut decoration) = (p.text, p.text_muted);
     if selected {
         let bg = if focused {
-            (text, decoration) = (p.grid_row_selected_text, SELECTED_DECORATION);
+            (text, decoration) = (p.grid_row_selected_text, p.file_selected_decoration);
             p.grid_row_selected
         } else {
             p.tree_selection_inactive_bg

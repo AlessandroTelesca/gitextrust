@@ -1,6 +1,7 @@
-//! Git Extensions 6.x light theme for egui.
+//! Git Extensions 6.x light and dark themes for egui.
 //!
-//! Every value is taken from the C# Avalonia port. Paths are relative to
+//! Every [`LIGHT`] value is taken from the C# Avalonia port; [`DARK`] is taken from it and from GE's
+//! `dark.css` where they have a value, and says so where it is derived. Paths are relative to
 //! `src/app/GitUI.Avalonia/` unless they start with `src/` or `tests/`, and the line numbers refer to
 //! the checkout this crate was ported from:
 //!
@@ -10,14 +11,22 @@
 //! * `CommandsDialogs/FormBrowse.axaml` (toolbar, menu and layout metrics).
 //! * `UserControls/RevisionGrid/*` (row height, ref label geometry).
 //!
-//! [`apply`] configures an [`egui::Context`]; [`palette`] gives the named colours the app needs
-//! outside of egui's own widgets.
+//! [`apply`] configures an [`egui::Context`] for a theme; [`palette`] gives the named colours of
+//! the active theme that the app needs outside of egui's own widgets.
+//!
+//! **This file is the only place with colour values** (`scripts/check.sh` enforces it). Draw with a
+//! [`Palette`] field or with egui's visuals, and do not keep a colour beyond the frame: the theme
+//! can change while a window is open.
+
+use std::cell::Cell;
 
 use egui::{
-    Color32, Context, CornerRadius, FontFamily, FontId, Margin, Shadow, Stroke, Style, TextStyle,
-    Theme, ThemePreference, Vec2,
+    Color32, Context, CornerRadius, FontFamily, FontId, Id, Margin, Popup, Shadow, Stroke, Style,
+    TextStyle, ThemePreference, Ui, Vec2,
     style::{ScrollFadeStyle, ScrollStyle, WidgetVisuals},
 };
+
+pub use egui::Theme;
 
 /// Build a [`Color32`] from `0xRRGGBB`.
 const fn rgb(hex: u32) -> Color32 {
@@ -127,11 +136,21 @@ pub mod metrics {
     pub const SCROLL_BAR_WIDTH: f32 = 17.0;
 }
 
-/// Named colours of the light theme.
+/// Number of graph lane colours ([`Palette::lanes`]).
+pub const LANE_COLOR_COUNT: usize = 7;
+
+/// Number of blame age colours ([`Palette::blame_age`]).
+pub const BLAME_AGE_COUNT: usize = 7;
+
+/// Named colours of a theme. The line references of the field comments are those of the light
+/// values; [`DARK`] has its own.
 ///
 /// All fields are plain [`Color32`]s so the struct can be copied around cheaply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
+    /// Whether this is the dark palette: egui's `dark_mode`, and the adaptation of dark icons.
+    pub dark: bool,
+
     // --- surfaces and text
     /// Window and panel background (`GitExtensionsWindowBackgroundBrush`, axaml:374).
     pub window_bg: Color32,
@@ -156,6 +175,24 @@ pub struct Palette {
     /// Tooltip background (`Info`, axaml:439) and text (axaml:440).
     pub tooltip_bg: Color32,
     pub tooltip_text: Color32,
+    /// Text on [`Self::tooltip_bg`] that says the input cannot work (the clone dialog's info line).
+    pub tooltip_error: Color32,
+    /// Background of text boxes and other fields to type in.
+    pub input_bg: Color32,
+    /// egui's warning and error text (`ui.visuals()`).
+    pub warn_fg: Color32,
+    pub error_fg: Color32,
+    /// Shadow of popups, menus and egui windows.
+    pub popup_shadow: Color32,
+
+    // --- dialogs
+    /// Frame of a dialog window and the strip with its title.
+    pub dialog_border: Color32,
+    pub dialog_caption_bg: Color32,
+    pub dialog_shadow: Color32,
+    /// The close button of the caption under the pointer (the Windows close red).
+    pub close_hover_bg: Color32,
+    pub close_hover_fg: Color32,
 
     // --- buttons
     pub button_bg: Color32,
@@ -183,6 +220,11 @@ pub struct Palette {
     pub toolbar_checked_bg: Color32,
     /// Toolbar separator line (`GitExtensionsToolStripSeparatorDarkBrush`, axaml:406).
     pub toolbar_separator: Color32,
+    /// The header of the open top-level menu: vertical gradient and border
+    /// (`GitExtensionsNativeMenuOpenBackgroundBrush` / `...OpenBorderBrush`, axaml:446-450).
+    pub menu_open_top: Color32,
+    pub menu_open_bottom: Color32,
+    pub menu_open_border: Color32,
 
     // --- scrollbars
     /// Scroll bar track (`GitExtensionsNativeScrollBarBackgroundBrush`, axaml:433).
@@ -216,6 +258,20 @@ pub struct Palette {
     pub tree_selection_inactive_bg: Color32,
     /// Its border (`GitExtensionsNativeTreeInactiveSelectionBorderBrush`, axaml:369).
     pub tree_selection_inactive_border: Color32,
+    /// Fluent chevron colour (approximation of the Fluent tree chevron foreground).
+    pub tree_chevron: Color32,
+    /// Background of search matches (`GitExtensionsNativeTreeSearchBackgroundBrush`).
+    pub tree_search_bg: Color32,
+    /// Border of the tree's search box: `SearchBoxBorderDefaultColor` (`Color.LightGray`),
+    /// `...HoveredColor` (`SystemColors.Highlight`), `...FocusedColor` (`SystemColors.HotTrack`).
+    pub search_border: Color32,
+    pub search_border_hover: Color32,
+    pub search_border_focus: Color32,
+    /// The painted "Collapse all" icon (GE's `CollapseAll.png`).
+    pub collapse_all_fg: Color32,
+    /// The grey of the directory and old name of a file on a selected row (`Color.Silver`,
+    /// `GitExtensionsFileStatusSelectionDecorationBrush`, axaml:477).
+    pub file_selected_decoration: Color32,
 
     // --- revision grid
     /// Selected row while the grid has focus (`GitExtensionsDataGridViewSelectionBackgroundBrush`,
@@ -244,6 +300,10 @@ pub struct Palette {
     pub text_selection_bg: Color32,
 
     // --- graph
+    /// The lane colours in slot order (`GraphBranch1`..`GraphBranch7` of `invariant.css:55-61`;
+    /// `GraphBranch8` is intentionally unset and so unused, as in
+    /// `UserControls/RevisionGrid/Graph/RevisionGraphLaneColor.cs:33-43`).
+    pub lanes: [Color32; LANE_COLOR_COUNT],
     /// Lane colour of commits that are not relatives of the selected commit (`GraphNonRelativeBranch`).
     pub graph_non_relative: Color32,
 
@@ -297,6 +357,8 @@ pub struct Palette {
     /// Line number of the current and of selected lines
     /// (`GitExtensionsDiffLineNumberSelectedBrush`, axaml:517).
     pub line_number_selected_fg: Color32,
+    /// Line numbers in the gutter of an added or removed line.
+    pub line_number_changed_fg: Color32,
 
     // --- blame
     /// Author/date text of the annotation margin (`GitExtensionsBlameAuthorBrush`, axaml:532).
@@ -304,6 +366,9 @@ pub struct Palette {
     /// All lines of the commit under the pointer (`GitExtensionsBlameHighlightBrush`, axaml:531;
     /// `UserControls/BlameControl.axaml.cs:437-490`).
     pub blame_highlight_bg: Color32,
+    /// Age markers of blame lines, oldest first (`GitExtensionsBlameAge0Brush`..`6`,
+    /// axaml:533-539; `UserControls/BlameControl.axaml.cs:734-747`).
+    pub blame_age: [Color32; BLAME_AGE_COUNT],
 
     /// File status colours (axaml:173-176).
     pub status_added: Color32,
@@ -316,38 +381,36 @@ pub struct Palette {
     /// its foreground, `GitExtensionsVisualParity.axaml:489-490`).
     pub merge_conflicts_bg: Color32,
     pub merge_conflicts_fg: Color32,
-}
 
-/// The graph lane colours in slot order (`GraphBranch1`..`GraphBranch7` of `invariant.css:55-61`;
-/// `GraphBranch8` is intentionally unset and so unused, as in
-/// `UserControls/RevisionGrid/Graph/RevisionGraphLaneColor.cs:33-43`).
-pub const LANE_COLORS: [Color32; 7] = [
-    rgb(0xF064A0),
-    rgb(0x78B4E6),
-    rgb(0x24C221),
-    rgb(0xA078F0),
-    rgb(0xDD3228),
-    rgb(0x1AC6A6),
-    rgb(0xE7B00F),
-];
+    // --- dashboard (`CommandsDialogs/BrowseDialog/DashboardControl/Dashboard.axaml:12-24`,
+    // `DashboardTheme.cs:17-36` in `src/app/GitUI/`)
+    pub dash_logo_bg: Color32,
+    pub dash_logo_fg: Color32,
+    pub dash_start_bg: Color32,
+    pub dash_contribute_bg: Color32,
+    pub dash_link_text: Color32,
+    /// The link hover colour (`AccentedText`).
+    pub dash_link_hover: Color32,
+    /// Section captions (`SecondaryHeadingText`).
+    pub dash_caption: Color32,
+    /// `DashboardGroupHeadingBrush` (`UserRepositoriesList.axaml:22`).
+    pub dash_heading: Color32,
+    /// A recent repository under the pointer (`DashboardRepositoryHoverBrush`,
+    /// `UserRepositoriesList.axaml:12`).
+    pub dash_row_hover_bg: Color32,
+    /// The native search input of the Dashboard (`GitExtensionsNativeSearchInputTheme`,
+    /// `GitExtensionsVisualParity.axaml:167-230`): a rim, an inner rim and an underline.
+    pub dash_search_rim: Color32,
+    pub dash_search_inner_rim: Color32,
+    pub dash_search_underline: Color32,
+    pub dash_search_underline_focus: Color32,
+}
 
 /// Lane colour for a colour slot as produced by the graph crate. Slots wrap around the palette,
 /// like `RevisionGraphLaneColor.GetColorForLane` (`Math.Abs(seed) % count`).
 pub fn lane_color(slot: usize) -> Color32 {
-    LANE_COLORS[slot % LANE_COLORS.len()]
+    palette().lane(slot)
 }
-
-/// Age markers of blame lines, oldest first (`GitExtensionsBlameAge0Brush`..`6`, axaml:533-539;
-/// `UserControls/BlameControl.axaml.cs:734-747`).
-pub const BLAME_AGE_COLORS: [Color32; 7] = [
-    rgb(0xF7FCF5),
-    rgb(0xC7E9C0),
-    rgb(0xA1D99B),
-    rgb(0x74C476),
-    rgb(0x41AB5D),
-    rgb(0x238B45),
-    rgb(0x00441B),
-];
 
 /// What a ref label stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -379,12 +442,25 @@ impl Palette {
 
     /// Lane colour for a graph colour slot, wrapping around.
     pub fn lane(&self, slot: usize) -> Color32 {
-        lane_color(slot)
+        self.lanes[slot % LANE_COLOR_COUNT]
+    }
+
+    /// Text colour of a ref label. GE draws an unfilled label's text a quarter darker than its
+    /// colour (`RevisionGridRefRenderer.cs:697`); on the dark background that falls below 4.5:1,
+    /// so the dark theme keeps the colour itself.
+    pub fn ref_label_text(&self, kind: RefKind, filled: bool) -> Color32 {
+        let base = self.ref_color(kind);
+        if filled || self.dark {
+            base
+        } else {
+            lerp(base, Color32::BLACK, 0.25)
+        }
     }
 }
 
 /// The light palette.
 pub const LIGHT: Palette = Palette {
+    dark: false,
     window_bg: rgb(0xFFFFFF),
     panel_bg: rgb(0xFFFFFF),
     control_bg: rgb(0xF0F0F0),
@@ -397,6 +473,17 @@ pub const LIGHT: Palette = Palette {
     control_border: rgb(0xA0A0A0),
     tooltip_bg: rgb(0xFFFFE1),
     tooltip_text: rgb(0x000000),
+    tooltip_error: rgb(0xD00000), // derived: GE's red #FF0000 is 3.9:1
+    input_bg: rgb(0xFFFFFF),
+    warn_fg: rgb(0xA8A800),
+    error_fg: rgb(0xFF0000),
+    popup_shadow: Color32::from_black_alpha(48),
+
+    dialog_border: rgb(0x808080),
+    dialog_caption_bg: rgb(0xFFFFFF),
+    dialog_shadow: Color32::from_black_alpha(70),
+    close_hover_bg: rgb(0xE81123),
+    close_hover_fg: rgb(0xFFFFFF),
 
     button_bg: rgb(0xFDFDFD),
     button_border: rgb(0xD0D0D0),
@@ -417,6 +504,9 @@ pub const LIGHT: Palette = Palette {
     toolbar_pressed_bg: rgb(0xCCE8FF),
     toolbar_checked_bg: rgb(0xCCE8FF),
     toolbar_separator: rgb(0xBDBDBD),
+    menu_open_top: rgb(0xFCFCFC),
+    menu_open_bottom: rgb(0xF8F8F8),
+    menu_open_border: rgb(0x808080),
 
     scrollbar_track: rgb(0xF0F0F0),
     scrollbar_thumb: rgb(0xCDCDCD),
@@ -432,6 +522,13 @@ pub const LIGHT: Palette = Palette {
     tree_selection_border: rgb(0x0078D4),
     tree_selection_inactive_bg: rgb(0xD9D9D9),
     tree_selection_inactive_border: rgb(0x949494),
+    tree_chevron: rgb(0x6B6B6B),
+    tree_search_bg: rgb(0xFFFFE1),
+    search_border: rgb(0xD3D3D3),
+    search_border_hover: rgb(0x0078D7),
+    search_border_focus: rgb(0x0066CC),
+    collapse_all_fg: rgb(0x424242),
+    file_selected_decoration: rgb(0xC0C0C0),
 
     grid_row_selected: rgb(0x0078D7),
     grid_row_selected_text: rgb(0xFFFFFF),
@@ -444,6 +541,15 @@ pub const LIGHT: Palette = Palette {
     grid_body_text_non_relative: rgb(0x989898),
     text_selection_bg: rgb(0xC3C3FF),
 
+    lanes: [
+        rgb(0xF064A0),
+        rgb(0x78B4E6),
+        rgb(0x24C221),
+        rgb(0xA078F0),
+        rgb(0xDD3228),
+        rgb(0x1AC6A6),
+        rgb(0xE7B00F),
+    ],
     graph_non_relative: rgb(0xD3D3D3),
 
     ref_local_branch: rgb(0x008000),
@@ -466,19 +572,245 @@ pub const LIGHT: Palette = Palette {
     gutter_bg: rgb(0xEBEBEB),
     line_number_fg: rgb(0x666666),
     line_number_selected_fg: rgb(0x000000),
+    line_number_changed_fg: rgb(0x666666),
     blame_author_fg: rgb(0x666666),
     blame_highlight_bg: rgb(0xE3E3E3),
+    blame_age: [
+        rgb(0xF7FCF5),
+        rgb(0xC7E9C0),
+        rgb(0xA1D99B),
+        rgb(0x74C476),
+        rgb(0x41AB5D),
+        rgb(0x238B45),
+        rgb(0x00441B),
+    ],
     status_added: rgb(0x00A800),
     status_modified: rgb(0xA8A800),
     status_removed: rgb(0xFF0000),
     status_renamed: rgb(0xBD7CFF),
     merge_conflicts_bg: rgb(0xE66363),
     merge_conflicts_fg: rgb(0x000000),
+    dash_logo_bg: rgb(0x137AD4),
+    dash_logo_fg: rgb(0xFFFFFF),
+    dash_start_bg: rgb(0xDBEBF8),
+    dash_contribute_bg: rgb(0xE6F1FA),
+    dash_link_text: rgb(0x1E1E1E),
+    dash_link_hover: rgb(0xB8860B),
+    dash_caption: rgb(0x696969),
+    dash_heading: rgb(0x003399),
+    dash_row_hover_bg: rgb(0xDBEBF8),
+    dash_search_rim: rgb(0xECECEC),
+    dash_search_inner_rim: rgb(0xFFFFFF),
+    dash_search_underline: rgb(0x838383),
+    dash_search_underline_focus: rgb(0x0067C0),
 };
 
-/// The palette in use (always [`LIGHT`]; this port has no dark theme).
-pub const fn palette() -> &'static Palette {
-    &LIGHT
+/// The dark palette.
+///
+/// Sources, named at each value: `axaml` is the `Dark` dictionary of
+/// `Styles/GitExtensionsVisualParity.axaml:541-757` (by brush name without `GitExtensions` and
+/// `Brush`), `css` is `src/app/GitUI/Themes/dark.css` (GE's runtime value of an application
+/// colour, so it wins over the axaml fallback). `derived` marks values GE has none for, or whose
+/// GE value is below the contrast the tests ask for.
+pub const DARK: Palette = Palette {
+    dark: true,
+    window_bg: rgb(0x323232),  // axaml WindowBackground
+    panel_bg: rgb(0x323232),   // css PanelBackground
+    control_bg: rgb(0x202020), // axaml ControlBackground (`Control`)
+    text: rgb(0xF0F0F0),       // axaml WindowText
+    // derived: `GrayText` #969696 is 4.3:1 on the window and 3.6:1 on an inactive selection.
+    text_muted: rgb(0xADADAD),
+    text_on_selection: rgb(0xFFFFFF), // axaml FileStatusSelectionForeground
+    // `DashboardTheme.cs:31` (dark `secondaryText`, LightSkyBlue). axaml XhtmlLinkForeground is
+    // white, which does not read as a link.
+    link: rgb(0x87CEFA),
+    accent: rgb(0x2864B4),                       // axaml HighlightBackground
+    border: rgb(0x4C4C4C),                       // axaml SectionBorder
+    control_border: rgb(0x4A4A4A),               // axaml ControlBorder
+    tooltip_bg: rgb(0x50503C),                   // axaml ToolTipBackground
+    tooltip_text: rgb(0xC8C8C8),                 // derived: ToolTipForeground #BEBEBE is 4.4:1
+    tooltip_error: rgb(0xFFB4B4),                // derived: error_fg #FF7070 is 3.1:1
+    input_bg: rgb(0x2E2E2E),                     // axaml TextInputBackground
+    warn_fg: rgb(0xE5E510),                      // css AnsiTerminalYellowForeNormal
+    error_fg: rgb(0xFF7070),                     // derived: red #FF0000 is 3.2:1
+    popup_shadow: Color32::from_black_alpha(96), // derived
+
+    dialog_border: rgb(0x6B6B6B),     // axaml MenuRenderedBorder
+    dialog_caption_bg: rgb(0x2E2E2E), // derived, as a dark window caption
+    dialog_shadow: Color32::from_black_alpha(140), // derived
+    close_hover_bg: rgb(0xE81123),
+    close_hover_fg: rgb(0xFFFFFF),
+
+    button_bg: rgb(0x333333),              // axaml NativeButtonBackground
+    button_border: rgb(0x9B9B9B),          // axaml NativeButtonBorder
+    button_hover_bg: rgb(0x454545),        // axaml NativeButtonPointerOverBackground
+    button_hover_border: rgb(0x919191),    // axaml NativeButtonPointerOverBorder
+    button_pressed_bg: rgb(0x666666),      // axaml NativeButtonPressedBackground
+    button_pressed_border: rgb(0xA0A0A0),  // axaml NativeButtonPressedBorder
+    button_disabled_bg: rgb(0x333333),     // axaml NativeButtonDisabledBackground
+    button_disabled_border: rgb(0x373737), // axaml NativeButtonDisabledBorder
+    // axaml DisabledForeground; NativeButtonDisabledForeground #CCCCCC looks enabled in menus.
+    button_disabled_text: rgb(0x969696),
+
+    menu_popup_bg: rgb(0x2F2F2F),        // axaml MenuRenderedBackground
+    menu_popup_border: rgb(0x6B6B6B),    // axaml MenuRenderedBorder
+    menu_selected_bg: rgb(0x2F4159),     // axaml NativeMenuSelectedBackground
+    menu_selected_border: rgb(0x2864B4), // axaml NativeMenuSelectedBorder
+    toolbar_hover_bg: rgb(0x2F4159),     // axaml NativeToolStripButtonSelected
+    toolbar_hover_border: rgb(0x2864B4), // axaml NativeToolStripButtonBorder
+    toolbar_pressed_bg: rgb(0x2D4B73),   // axaml NativeToolStripButtonPressed
+    toolbar_checked_bg: rgb(0x2E3F56),   // axaml MenuCheckBackground
+    toolbar_separator: rgb(0x404040),    // axaml ToolStripSeparatorDark
+    menu_open_top: rgb(0x2E2E2E),        // axaml NativeMenuOpenBackground
+    menu_open_bottom: rgb(0x292929),     // axaml NativeMenuOpenBackground
+    menu_open_border: rgb(0x6B6B6B),     // axaml NativeMenuOpenBorder
+
+    scrollbar_track: rgb(0x171717), // axaml NativeScrollBarBackground
+    scrollbar_thumb: rgb(0x4D4D4D), // derived, the Windows dark scroll bar
+    scrollbar_thumb_hover: rgb(0x6E6E6E), // derived
+    scrollbar_thumb_active: rgb(0x959595), // axaml NativeScrollBarThumb
+
+    tab_unselected_bg: rgb(0x202020), // axaml BrowseTabUnselectedBackground
+    tab_selected_bg: rgb(0x323232),   // axaml BrowseTabSelectedBackground
+    tab_border: rgb(0x3B3B3B),        // axaml NativeTabBorder
+    // The window colour 4 % darker, as the light value (`AvaloniaThemeResources.cs:127`).
+    commit_message_bg: rgb(0x282828),
+
+    tree_selection_bg: rgb(0x626262), // axaml NativeTreeSelectionBackground
+    tree_selection_border: rgb(0x60CDFF), // axaml NativeTreeSelectionBorder
+    // axaml NativeListSelectionBackground; the tree's inactive #333333 is invisible on #323232.
+    tree_selection_inactive_bg: rgb(0x28445B),
+    tree_selection_inactive_border: rgb(0x426778), // axaml NativeTreeSelectionCorner
+    tree_chevron: rgb(0xA0A0A0),                   // derived
+    tree_search_bg: rgb(0x50503C),                 // axaml NativeTreeSearchBackground
+    search_border: rgb(0x4A4A4A),                  // axaml ControlBorder
+    search_border_hover: rgb(0x2864B4),            // `Highlight` of dark.css
+    search_border_focus: rgb(0x2D5FAF),            // `HotTrack` of dark.css
+    // `CollapseAll.png` under GE's lightness adaptation.
+    collapse_all_fg: rgb(0xBFBFBF),
+    // derived: FileStatusSelectionDecoration #969696 is 2:1 on the selection.
+    file_selected_decoration: rgb(0xE4E4E4),
+
+    grid_row_selected: rgb(0x2864B4), // axaml DataGridViewSelectionBackground
+    grid_row_selected_text: rgb(0xFFFFFF), // axaml RevisionSelectedSubject
+    // derived: RevisionSelectedBody #AAAA96 is 2.5:1.
+    grid_row_selected_body_text: rgb(0xE6E6D2),
+    // axaml NativeListSelectionBackground. css InactiveSelectionHighlight #436689 leaves the
+    // remote branch, tag and grayed text below 4.5:1.
+    grid_row_selected_inactive: rgb(0x28445B),
+    grid_row_alt: rgb(0x373737),           // axaml RevisionAlternatingRow
+    grid_row_authored: rgb(0x393920),      // css AuthoredHighlight
+    grid_row_hover: rgb(0x2F4159),         // axaml ToolStripPointerOverBackground
+    grid_text_non_relative: rgb(0xC0C0C0), // axaml RevisionNonRelativeSubject
+    // derived: RevisionNonRelativeBody #828282 is 3.1:1.
+    grid_body_text_non_relative: rgb(0xA0A0A0),
+    text_selection_bg: rgb(0x00009B), // css Selection
+
+    // css GraphBranch1..7
+    lanes: [
+        rgb(0xDB5B93),
+        rgb(0x6FA7D4),
+        rgb(0x1DA31B),
+        rgb(0x8A67CF),
+        rgb(0xC02A22),
+        rgb(0x17AA8F),
+        rgb(0xCA9B0D),
+    ],
+    graph_non_relative: rgb(0x707070), // css GraphNonRelativeBranch
+
+    ref_local_branch: rgb(0x7FE28A),  // css Branch
+    ref_remote_branch: rgb(0xFD9797), // css RemoteBranch
+    ref_tag: rgb(0x40BAF7),           // css Tag
+    ref_other: rgb(0xCFB3B3),         // css OtherTag
+    ref_label_bg: rgb(0x202020),      // axaml RefLabelBackground
+
+    diff_added_bg: rgb(0x076641),      // css AnsiTerminalGreenBackNormal
+    diff_added_dim_bg: rgb(0x274439),  // axaml DiffAddedDim
+    diff_added_word_bg: rgb(0x0D7A4E), // css AnsiTerminalGreenBackBold
+    diff_added_fg: rgb(0x0DBC79),      // css AnsiTerminalGreenForeNormal
+    diff_removed_bg: rgb(0x6E1919),    // css AnsiTerminalRedBackNormal
+    diff_removed_dim_bg: rgb(0x453030), // axaml DiffRemovedDim
+    diff_removed_word_bg: rgb(0x8A2C2C), // css AnsiTerminalRedBackBold
+    // derived: AnsiTerminalRedForeNormal #CD3131 is 2.5:1.
+    diff_removed_fg: rgb(0xFF7B7B),
+    // Deviates from `DiffSection` #5F5E5E (dark.css:66), which shows as a grey block in the gutter
+    // at each hunk header, where the light theme's section is all but invisible.
+    diff_section_bg: rgb(0x3A3A3A),
+    diff_hunk_header_fg: rgb(0x11A8CD), // css AnsiTerminalCyanForeNormal
+    diff_hunk_header_bg: rgb(0x323232), // axaml DiffEditorBackground
+    gutter_bg: rgb(0x252526),           // axaml DiffLineNumberBackground
+    line_number_fg: rgb(0xAAAAAA),      // axaml DiffLineNumber
+    line_number_selected_fg: rgb(0xFFFFFF), // axaml DiffLineNumberSelected
+    // derived: #AAAAAA is 3:1 on the added background.
+    line_number_changed_fg: rgb(0xD4D4D4),
+    blame_author_fg: rgb(0xB8B8B8),    // axaml BlameAuthor
+    blame_highlight_bg: rgb(0x414141), // axaml BlameHighlight
+    // axaml BlameAge0..6
+    blame_age: [
+        rgb(0x263A2C),
+        rgb(0x315B3C),
+        rgb(0x347A47),
+        rgb(0x2F9952),
+        rgb(0x29B35B),
+        rgb(0x46CA70),
+        rgb(0x78E391),
+    ],
+    status_added: rgb(0x0DBC79),       // derived, as diff_added_fg
+    status_modified: rgb(0xE5E510),    // derived, css AnsiTerminalYellowForeNormal
+    status_removed: rgb(0xFF7070),     // derived
+    status_renamed: rgb(0xBD7CFF),     // as the light value
+    merge_conflicts_bg: rgb(0x701212), // axaml MergeConflictsBackground
+    merge_conflicts_fg: rgb(0xFFFFFF), // axaml MergeConflictsForeground
+
+    dash_logo_bg: rgb(0x252525), // `Dashboard.axaml:20`
+    dash_logo_fg: rgb(0xFFFFFF),
+    dash_start_bg: rgb(0x303030),      // `Dashboard.axaml:21`
+    dash_contribute_bg: rgb(0x383838), // `Dashboard.axaml:22`
+    dash_link_text: rgb(0xF0F0F0),     // `DashboardTheme.cs:30` (`WindowText`)
+    dash_link_hover: rgb(0xDAA520),    // `DashboardTheme.cs:32` (Goldenrod)
+    // derived: `GrayText` #969696 is 4:1.
+    dash_caption: rgb(0xADADAD),
+    // derived: the heading blue #003399 is not themed by GE and unreadable; LightSkyBlue as links.
+    dash_heading: rgb(0x87CEFA),
+    dash_row_hover_bg: rgb(0x202020), // `UserRepositoriesList.axaml:16`
+    // derived: GE leaves the native search box light in a dark theme.
+    dash_search_rim: rgb(0x4A4A4A),
+    dash_search_inner_rim: rgb(0x2E2E2E),
+    dash_search_underline: rgb(0x969696),
+    dash_search_underline_focus: rgb(0x60CDFF),
+};
+
+thread_local! {
+    /// The theme of the pass being drawn. Per thread, not global: all viewports of an app are
+    /// drawn on one thread, and tests that run in parallel do not disturb each other.
+    static ACTIVE: Cell<Theme> = const { Cell::new(Theme::Light) };
+}
+
+/// The palette of the active theme: that of the last [`apply`] or egui pass on this thread.
+pub fn palette() -> &'static Palette {
+    Palette::of(ACTIVE.get())
+}
+
+impl Palette {
+    /// The palette of `theme`.
+    pub const fn of(theme: Theme) -> &'static Palette {
+        match theme {
+            Theme::Light => &LIGHT,
+            Theme::Dark => &DARK,
+        }
+    }
+}
+
+/// The tint of an icon: none, or faded when it is disabled.
+pub fn icon_tint(enabled: bool) -> Color32 {
+    if enabled {
+        Color32::WHITE
+    } else if palette().dark {
+        // At the light theme's alpha a disabled icon all but vanishes on the dark background.
+        Color32::from_white_alpha(150)
+    } else {
+        Color32::from_white_alpha(90)
+    }
 }
 
 /// Linear interpolation in sRGB, `amount` 0 gives `from`, 1 gives `to`. Matches
@@ -504,19 +836,59 @@ fn widget(bg: Color32, stroke: Color32, fg: Color32, expansion: f32) -> WidgetVi
     }
 }
 
-/// Install the Git Extensions look into the egui context: forces the light theme and overwrites
-/// its [`Style`] (visuals, spacing, text styles, scrollbars, menus).
+/// Install the Git Extensions look into the egui context and switch it to `theme`: overwrites
+/// both of egui's [`Style`]s (visuals, spacing, text styles, scrollbars, menus) and sets the theme
+/// preference, which all viewports share and which the window decorations follow.
 ///
-/// Call once at start-up (after [`crate::fonts::install`]); calling again is harmless.
-pub fn apply(ctx: &Context) {
-    ctx.set_theme(ThemePreference::Light);
-    ctx.style_mut_of(Theme::Light, style_light);
+/// Call at start-up (after [`crate::fonts::install`]) and to switch. Windows that are already open
+/// take the theme with their next frame, so request a repaint of each.
+pub fn apply(ctx: &Context, theme: Theme) {
+    for of in [Theme::Light, Theme::Dark] {
+        ctx.style_mut_of(of, |style| style_palette(style, Palette::of(of)));
+    }
+    ctx.set_theme(ThemePreference::from(theme));
+    ACTIVE.set(theme);
+    let registered = Id::unique("gitext_ui::theme");
+    if !ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<bool>(registered), true)) {
+        // Every pass of every viewport draws with the palette of its own context.
+        ctx.on_begin_pass(
+            "gitext_ui::theme",
+            std::sync::Arc::new(|ui| {
+                ACTIVE.set(ui.ctx().theme());
+                style_focus(ui);
+            }),
+        );
+    }
 }
 
-/// Mutate a [`Style`] into the Git Extensions light look.
-pub fn style_light(style: &mut Style) {
-    let p = palette();
+/// egui draws a focused widget like a pressed one (`widgets.active`). On the dark theme the
+/// pressed fill makes the focused default button of a dialog look held down, so while no mouse
+/// button is down `active` is the idle look with an accent border
+/// (`Button.gitextensions-native-dialog-action:focus`, axaml:2293). Menus keep egui's look: there
+/// the fill of `active` is what shows the focused item.
+fn style_focus(ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    if ctx.theme() != Theme::Dark {
+        return;
+    }
+    let p = &DARK;
+    let pressed = ctx.input(|i| i.pointer.any_down()) || Popup::is_any_open(&ctx);
+    let active = if pressed {
+        widget(p.button_pressed_bg, p.button_pressed_border, p.text, 0.0)
+    } else {
+        widget(p.button_bg, p.accent, p.text, 0.0)
+    };
+    if ctx.style_of(Theme::Dark).visuals.widgets.active != active {
+        ctx.style_mut_of(Theme::Dark, |style| style.visuals.widgets.active = active);
+    }
+    // The root `Ui` of this pass already has its style.
+    if ui.visuals().widgets.active != active {
+        ui.visuals_mut().widgets.active = active;
+    }
+}
 
+/// Mutate a [`Style`] into the Git Extensions look with the colours `p`.
+fn style_palette(style: &mut Style, p: &Palette) {
     // Text styles: GE uses one size for everything except tiny labels.
     let ui = metrics::UI_FONT_SIZE;
     style.text_styles = [
@@ -582,16 +954,16 @@ pub fn style_light(style: &mut Style) {
     style.animation_time = 0.05;
 
     let v = &mut style.visuals;
-    v.dark_mode = false;
+    v.dark_mode = p.dark;
     v.override_text_color = None;
     v.weak_text_color = Some(p.text_muted);
     v.hyperlink_color = p.link;
     v.faint_bg_color = p.grid_row_alt;
-    v.extreme_bg_color = p.window_bg; // text edits, scroll area backgrounds
-    v.text_edit_bg_color = Some(p.window_bg);
+    v.extreme_bg_color = p.input_bg; // text edits, scroll area backgrounds
+    v.text_edit_bg_color = Some(p.input_bg);
     v.code.bg_color = p.control_bg;
-    v.warn_fg_color = rgb(0xA8A800);
-    v.error_fg_color = rgb(0xFF0000);
+    v.warn_fg_color = p.warn_fg;
+    v.error_fg_color = p.error_fg;
     v.panel_fill = p.window_bg;
     v.window_fill = p.window_bg;
     v.window_stroke = Stroke::new(1.0, p.menu_popup_border);
@@ -601,7 +973,7 @@ pub fn style_light(style: &mut Style) {
         offset: [2, 3],
         blur: 6,
         spread: 0,
-        color: Color32::from_black_alpha(48),
+        color: p.popup_shadow,
     };
     v.popup_shadow = v.window_shadow;
     v.window_highlight_topmost = false;
@@ -631,15 +1003,11 @@ mod tests {
 
     #[test]
     fn lane_colors_wrap_around() {
-        let n = LANE_COLORS.len();
-        assert_eq!(
-            n, 7,
-            "GraphBranch8 has no colour so the palette has 7 slots"
-        );
-        for slot in 0..3 * n {
-            assert_eq!(lane_color(slot), LANE_COLORS[slot % n]);
+        for p in [&LIGHT, &DARK] {
+            for slot in 0..3 * LANE_COLOR_COUNT {
+                assert_eq!(p.lane(slot), p.lanes[slot % LANE_COLOR_COUNT]);
+            }
         }
-        assert_eq!(palette().lane(n), palette().lane(0));
         assert_eq!(lane_color(1), rgb(0x78B4E6));
     }
 
@@ -681,7 +1049,7 @@ mod tests {
     #[test]
     fn scroll_bars_are_always_visible_and_do_not_fade() {
         let ctx = Context::default();
-        apply(&ctx);
+        apply(&ctx, Theme::Light);
         let scroll = ctx.global_style().spacing.scroll;
         assert!(!scroll.floating);
         assert_eq!(scroll.bar_width, 17.0);
@@ -701,10 +1069,99 @@ mod tests {
         assert_ne!(palette().scrollbar_thumb, palette().window_bg);
     }
 
+    /// One frame of `ctx`, returning the background of the palette it drew with.
+    fn drawn_with(ctx: &Context) -> Color32 {
+        let mut bg = Color32::TRANSPARENT;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| bg = palette().window_bg);
+        out.textures_delta.clear();
+        bg
+    }
+
+    #[test]
+    fn apply_switches_every_pass_of_its_context_and_no_other() {
+        let dark = Context::default();
+        let light = Context::default();
+        apply(&dark, Theme::Dark);
+        assert_eq!(palette(), &DARK);
+        apply(&light, Theme::Light);
+        assert_eq!(palette(), &LIGHT);
+        // The pass picks the palette of its context, whatever was drawn before.
+        assert_eq!(drawn_with(&dark), DARK.window_bg);
+        assert_eq!(drawn_with(&light), LIGHT.window_bg);
+        let style = dark.global_style();
+        assert!(style.visuals.dark_mode);
+        assert_eq!(style.visuals.panel_fill, DARK.window_bg);
+        assert_eq!(style.visuals.text_edit_bg_color, Some(DARK.input_bg));
+        apply(&dark, Theme::Light);
+        assert!(!dark.global_style().visuals.dark_mode);
+        assert_eq!(drawn_with(&dark), LIGHT.window_bg);
+    }
+
+    /// A frame with a focused button after `events`: the fill and border it was painted with.
+    fn focused_button(ctx: &Context, events: Vec<egui::Event>) -> (Color32, Color32) {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            let button = ui.button("OK");
+            button.request_focus();
+            rect = button.rect;
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if rect.expand(1.0).contains_rect(r.rect) => {
+                    Some((r.fill, r.stroke.color))
+                }
+                _ => None,
+            })
+            .expect("the button has a frame")
+    }
+
+    #[test]
+    fn focused_button_looks_pressed_only_while_pressed_on_the_dark_theme() {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: egui::pos2(500.0, 500.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for theme in [Theme::Dark, Theme::Light] {
+            let ctx = Context::default();
+            apply(&ctx, theme);
+            focused_button(&ctx, vec![]);
+            let p = Palette::of(theme);
+            let pressed = (p.button_pressed_bg, p.button_pressed_border);
+            let focused = if theme == Theme::Dark {
+                (p.button_bg, p.accent)
+            } else {
+                pressed
+            };
+            assert_eq!(focused_button(&ctx, vec![]), focused, "{theme:?}");
+            focused_button(&ctx, vec![press(true)]);
+            // The button lost the focus to the click elsewhere and takes it again.
+            assert_eq!(focused_button(&ctx, vec![]), pressed, "{theme:?}");
+            focused_button(&ctx, vec![press(false)]);
+            assert_eq!(focused_button(&ctx, vec![]), focused, "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn another_thread_keeps_its_own_palette() {
+        apply(&Context::default(), Theme::Dark);
+        std::thread::spawn(|| assert_eq!(palette(), &LIGHT))
+            .join()
+            .unwrap();
+        assert_eq!(palette(), &DARK);
+    }
+
     #[test]
     fn apply_sets_light_ge_style() {
         let ctx = Context::default();
-        apply(&ctx);
+        apply(&ctx, Theme::Light);
         let style = ctx.global_style();
         assert!(!style.visuals.dark_mode);
         assert_eq!(style.visuals.panel_fill, palette().window_bg);
@@ -714,5 +1171,171 @@ mod tests {
             style.text_styles[&TextStyle::Body].size,
             metrics::UI_FONT_SIZE
         );
+    }
+
+    /// The WCAG 2 contrast ratio of two opaque colours.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        fn luminance(c: Color32) -> f32 {
+            let linear = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.040_45 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+        }
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Every text/background pair the app draws (and those the palette declares): name, text,
+    /// background and the least contrast.
+    fn text_pairs(p: &Palette) -> Vec<(String, Color32, Color32, f32)> {
+        macro_rules! pairs {
+            ($min:literal: $($fg:ident on $($bg:ident)+;)+) => {
+                [$($((
+                    format!("{} on {}", stringify!($fg), stringify!($bg)),
+                    p.$fg,
+                    p.$bg,
+                    $min as f32,
+                ),)+)+]
+            };
+        }
+        let mut all = Vec::from(pairs! { 4.5:
+            text on window_bg panel_bg control_bg input_bg commit_message_bg tab_selected_bg
+                tab_unselected_bg menu_popup_bg menu_selected_bg menu_open_top menu_open_bottom
+                toolbar_hover_bg toolbar_pressed_bg toolbar_checked_bg button_bg button_hover_bg
+                button_pressed_bg tree_selection_bg tree_selection_inactive_bg tree_search_bg
+                grid_row_alt grid_row_authored grid_row_hover grid_row_selected_inactive
+                text_selection_bg diff_added_bg diff_added_dim_bg diff_added_word_bg
+                diff_removed_bg diff_removed_dim_bg diff_removed_word_bg blame_highlight_bg
+                dialog_caption_bg;
+            text_muted on window_bg panel_bg control_bg input_bg grid_row_alt dash_start_bg
+                dash_contribute_bg tree_selection_inactive_bg;
+            text_on_selection on accent;
+            link on window_bg panel_bg control_bg;
+            tooltip_text on tooltip_bg;
+            tooltip_error on tooltip_bg;
+            warn_fg on window_bg;
+            error_fg on window_bg control_bg;
+            close_hover_fg on close_hover_bg;
+            file_selected_decoration on grid_row_selected;
+            grid_row_selected_text on grid_row_selected;
+            grid_row_selected_body_text on grid_row_selected;
+            grid_text_non_relative on panel_bg grid_row_alt grid_row_selected_inactive;
+            grid_body_text_non_relative on panel_bg grid_row_alt;
+            diff_added_fg on window_bg;
+            diff_removed_fg on window_bg;
+            diff_hunk_header_fg on diff_hunk_header_bg;
+            line_number_fg on gutter_bg;
+            line_number_selected_fg on gutter_bg diff_added_bg diff_removed_bg;
+            line_number_changed_fg on diff_added_bg diff_removed_bg;
+            blame_author_fg on window_bg blame_highlight_bg;
+            status_added on window_bg;
+            status_modified on window_bg;
+            status_removed on window_bg;
+            status_renamed on window_bg;
+            merge_conflicts_fg on merge_conflicts_bg;
+            dash_logo_fg on dash_logo_bg;
+            dash_link_text on dash_start_bg dash_contribute_bg dash_row_hover_bg;
+            dash_link_hover on dash_start_bg dash_contribute_bg;
+            dash_caption on dash_contribute_bg;
+            dash_heading on window_bg;
+        });
+        // Disabled text may be fainter.
+        all.extend(pairs! { 3.0:
+            button_disabled_text on window_bg control_bg menu_popup_bg button_disabled_bg;
+        });
+        // Ref labels: on every row background, and in their own capsule. A selected row of the
+        // focused grid has the label colour behind the text.
+        for kind in [
+            RefKind::LocalBranch,
+            RefKind::RemoteBranch,
+            RefKind::Tag,
+            RefKind::Other,
+        ] {
+            let text = p.ref_label_text(kind, false);
+            for (row, bg) in [
+                ("panel_bg", p.panel_bg),
+                ("grid_row_alt", p.grid_row_alt),
+                ("grid_row_authored", p.grid_row_authored),
+                ("grid_row_hover", p.grid_row_hover),
+                ("grid_row_selected_inactive", p.grid_row_selected_inactive),
+                ("ref_label_bg", p.ref_label_bg),
+            ] {
+                all.push((format!("{kind:?} label on {row}"), text, bg, 4.5));
+            }
+            // The gradient of a filled capsule, as `widgets::paint_capsule` mixes it.
+            let base = p.ref_color(kind);
+            let top = lerp(base, p.ref_label_bg, 0.92);
+            for (end, bg) in [("top", top), ("bottom", lerp(top, p.ref_label_bg, 0.9))] {
+                let text = p.ref_label_text(kind, true);
+                all.push((format!("{kind:?} filled label {end}"), text, bg, 4.5));
+            }
+        }
+        all
+    }
+
+    /// Pairs of GE's light theme below the limit. The values are GE's and stay.
+    const LIGHT_EXEMPT: &[&str] = &[
+        "text_muted on dash_start_bg",
+        "text_muted on tree_selection_inactive_bg",
+        "text_on_selection on accent",
+        "file_selected_decoration on grid_row_selected",
+        "grid_row_selected_text on grid_row_selected",
+        "grid_row_selected_body_text on grid_row_selected",
+        "grid_text_non_relative on grid_row_selected_inactive",
+        "grid_body_text_non_relative on panel_bg",
+        "grid_body_text_non_relative on grid_row_alt",
+        "error_fg on window_bg",
+        "error_fg on control_bg",
+        "warn_fg on window_bg",
+        "diff_added_fg on window_bg",
+        "diff_hunk_header_fg on diff_hunk_header_bg",
+        "line_number_changed_fg on diff_removed_bg",
+        "blame_author_fg on blame_highlight_bg",
+        "status_added on window_bg",
+        "status_modified on window_bg",
+        "status_removed on window_bg",
+        "status_renamed on window_bg",
+        "dash_logo_fg on dash_logo_bg",
+        "dash_link_hover on dash_start_bg",
+        "dash_link_hover on dash_contribute_bg",
+        "button_disabled_text on window_bg",
+        "button_disabled_text on control_bg",
+        "button_disabled_text on menu_popup_bg",
+        "button_disabled_text on button_disabled_bg",
+        "Other filled label top",
+        "Other filled label bottom",
+    ];
+
+    fn too_faint(p: &Palette) -> Vec<String> {
+        text_pairs(p)
+            .into_iter()
+            .filter(|&(_, fg, bg, min)| contrast(fg, bg) < min)
+            .map(|(name, fg, bg, min)| {
+                format!("{name}: {:.2} < {min} ({fg:?} on {bg:?})", contrast(fg, bg))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dark_text_has_enough_contrast() {
+        assert_eq!(too_faint(&DARK), Vec::<String>::new());
+    }
+
+    #[test]
+    fn light_text_has_enough_contrast_but_for_ge_values() {
+        let failed = too_faint(&LIGHT);
+        let mut names: Vec<&str> = failed
+            .iter()
+            .map(|f| f.split(':').next().unwrap())
+            .collect();
+        names.sort_unstable();
+        let mut exempt = LIGHT_EXEMPT.to_vec();
+        exempt.sort_unstable();
+        assert_eq!(names, exempt, "{failed:#?}");
     }
 }

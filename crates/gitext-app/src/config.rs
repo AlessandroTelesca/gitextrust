@@ -1,13 +1,14 @@
 //! Persistent user settings: the recent repositories list, the window geometry, the settings of
-//! the revision grid and the answers of the checkout, pull and push dialogs.
+//! the revision grid, the theme and the answers of the checkout, pull, push and clone dialogs.
 //!
 //! Files live in `$XDG_CONFIG_HOME/gitextrust/` (default `~/.config/gitextrust/`). The directory
 //! is injectable ([`ConfigDir::new`]) so tests never touch the real home.
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gitext_git::LocalChanges;
+use gitext_git::{LocalChanges, redact_passwords};
 
 /// How many recent repositories are remembered.
 pub const MAX_RECENT: usize = 20;
@@ -355,6 +356,124 @@ impl RemotePrefs {
     }
 }
 
+/// How many cloned sources are remembered.
+pub const MAX_CLONE_SOURCES: usize = 20;
+
+/// What the clone dialog remembers (`clone.txt`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClonePrefs {
+    /// The sources of the successful clones, newest first: GE's history of remote repositories.
+    /// Never with a password ([`ClonePrefs::add_source`] takes it out).
+    pub sources: Vec<String>,
+    /// The destination folder of the last successful clone (GE's `DefaultCloneDestinationPath`,
+    /// which is a setting there).
+    pub destination: Option<String>,
+    /// `CloneInitializeAllSubmodules`.
+    pub submodules: bool,
+}
+
+impl Default for ClonePrefs {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            destination: None,
+            submodules: true,
+        }
+    }
+}
+
+/// `url` without the password of a `scheme://user:password@host` in it: what may be kept and
+/// shown. The user name stays.
+pub fn strip_password(url: &str) -> String {
+    match redact_passwords(url) {
+        Cow::Borrowed(url) => url.to_owned(),
+        Cow::Owned(redacted) => redacted.replace(":***@", "@"),
+    }
+}
+
+impl ClonePrefs {
+    const FILE: &'static str = "clone.txt";
+
+    /// Read the saved settings; anything absent or unknown keeps its default.
+    pub fn load(dir: &ConfigDir) -> Self {
+        let mut prefs = Self::default();
+        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("source", url)) if !url.is_empty() => {
+                    if prefs.sources.len() < MAX_CLONE_SOURCES {
+                        prefs.sources.push(strip_password(url));
+                    }
+                }
+                Some(("destination", folder)) if !folder.is_empty() => {
+                    prefs.destination = Some(folder.to_owned());
+                }
+                Some(("submodules", value)) => prefs.submodules = value != "no",
+                _ => {}
+            }
+        }
+        prefs
+    }
+
+    /// Move (or add) `url` to the front of the sources, without its password.
+    pub fn add_source(&mut self, url: &str) {
+        let url = strip_password(url);
+        self.sources.retain(|s| *s != url);
+        self.sources.insert(0, url);
+        self.sources.truncate(MAX_CLONE_SOURCES);
+    }
+
+    /// Save the settings (errors are ignored).
+    pub fn save(&self, dir: &ConfigDir) {
+        // A value with a line break cannot be stored one per line.
+        let one_line = |s: &&String| !s.contains(['\n', '\r']);
+        let mut text = String::new();
+        for url in self.sources.iter().filter(one_line) {
+            text.push_str(&format!("source={url}\n"));
+        }
+        if let Some(folder) = self.destination.as_ref().filter(one_line) {
+            text.push_str(&format!("destination={folder}\n"));
+        }
+        let yes = if self.submodules { "yes" } else { "no" };
+        text.push_str(&format!("submodules={yes}\n"));
+        let _ = dir.write(Self::FILE, &text);
+    }
+}
+
+/// The theme chosen in the View menu (`theme.txt`: `theme=system|light|dark`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeChoice {
+    /// The desktop's colour-scheme preference.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    const FILE: &'static str = "theme.txt";
+
+    /// Read the saved choice; anything absent or unknown is [`ThemeChoice::System`].
+    pub fn load(dir: &ConfigDir) -> Self {
+        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
+        match text.trim() {
+            "theme=light" => Self::Light,
+            "theme=dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    /// Save the choice (errors are ignored).
+    pub fn save(self, dir: &ConfigDir) {
+        let name = match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        };
+        let _ = dir.write(Self::FILE, &format!("theme={name}\n"));
+    }
+}
+
 /// Window size and position, remembered between runs (`window.txt`: `w h [x y]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowGeometry {
@@ -472,6 +591,31 @@ mod tests {
     }
 
     #[test]
+    fn clone_preferences_never_keep_a_password() {
+        let dir = temp("clone");
+        let cfg = ConfigDir::new(&dir);
+        assert_eq!(ClonePrefs::load(&cfg), ClonePrefs::default());
+        let mut prefs = ClonePrefs::default();
+        for i in 0..25 {
+            prefs.add_source(&format!("/repo/{i}"));
+        }
+        prefs.add_source("https://ada:s3cr@t@example.com/a.git");
+        prefs.add_source("/repo/24");
+        prefs.add_source("https://ada:other@example.com/a.git");
+        prefs.destination = Some("/home/ada/src".to_owned());
+        prefs.submodules = false;
+        assert_eq!(prefs.sources.len(), MAX_CLONE_SOURCES);
+        assert_eq!(prefs.sources[0], "https://ada@example.com/a.git");
+        assert_eq!(prefs.sources[1], "/repo/24");
+        prefs.save(&cfg);
+        let text = fs::read_to_string(dir.join("clone.txt")).unwrap();
+        assert!(!text.contains("s3cr") && !text.contains("other"), "{text}");
+        assert_eq!(ClonePrefs::load(&cfg), prefs);
+        assert_eq!(strip_password("git@host:a.git"), "git@host:a.git");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn grid_preferences_gray_non_relative_text_only_when_asked() {
         let dir = temp("grid");
         let cfg = ConfigDir::new(&dir);
@@ -481,6 +625,20 @@ mod tests {
         let prefs = GridPrefs::load(&cfg);
         assert!(prefs.draw_non_relatives_text_gray);
         assert!(prefs.show_artificial_commits);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn theme_choice_round_trips_and_defaults_to_system() {
+        let dir = temp("theme");
+        let cfg = ConfigDir::new(&dir);
+        assert_eq!(ThemeChoice::load(&cfg), ThemeChoice::System);
+        for choice in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System] {
+            choice.save(&cfg);
+            assert_eq!(ThemeChoice::load(&cfg), choice);
+        }
+        cfg.write(ThemeChoice::FILE, "theme=solarized\n").unwrap();
+        assert_eq!(ThemeChoice::load(&cfg), ThemeChoice::System);
         let _ = fs::remove_dir_all(dir);
     }
 
