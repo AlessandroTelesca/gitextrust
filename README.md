@@ -45,7 +45,6 @@ follow it, so you will also see entries for things that do nothing yet: menu ent
 and toolbar buttons say "not implemented yet" in their tooltips. Still missing, among others:
 
 - merge, rebase (other than pull with rebase), cherry-pick, revert and reset of a branch
-- stashes, and creating or deleting tags
 - creating a repository, and managing remotes
 - pushing multiple branches at once
 - a mergetool: solve conflicts in an editor or with `git mergetool`, then stage the files
@@ -89,8 +88,8 @@ answer it is light.
   `~/.config/gitextrust/grid.txt` hides the two rows.
 - **Commit details:** author, committer, dates, hash, full message, and clickable parent and child
   links.
-- **Side panel** with a tree of branches, remotes and tags, with ahead/behind counts beside branches.
-  Selecting a ref jumps to its commit, and the search box finds refs by name.
+- **Side panel** with a tree of branches, remotes, tags and stashes, with ahead/behind counts beside
+  branches. Selecting a ref jumps to its commit, and the search box finds refs and stashes by name.
 - **Opening repositories** from the command line (`gitextrust [PATH]`), the Open dialog (Ctrl+O), or
   the list of recent repositories, which you can search on the start page. F5 refreshes.
 
@@ -117,6 +116,26 @@ answer it is light.
 - Checkout of a local branch, of a remote branch with tracking, or of a commit as a detached head.
   Local changes can be kept, merged, stashed (with an offer to apply them again) or reset.
 - A warning before deleting a branch that is not merged.
+
+### Stashes
+
+- **Stash window** (toolbar stash button, Commands menu, side panel): the changes of the working
+  directory or of any stash with their diffs; stash everything, the selected files or only what is
+  staged, with a message, untracked files or the index kept; apply and drop.
+- The arrow of the toolbar button: stash (Ctrl+Alt+Up), stash staged (Ctrl+Shift+Alt+Up, git 2.35),
+  pop (Ctrl+Alt+Down) and apply the latest. Stashes in the side panel can be applied, popped, opened
+  and dropped.
+- An apply or pop that ends in conflicts names the files and keeps the stash. A drop asks first.
+- With "Stash selected changes" git also records what is already staged in other files.
+- `show_count=yes` in `~/.config/gitextrust/stash.txt` shows the number of stashes on the toolbar.
+
+### Tags
+
+- **Create** (Ctrl+T, the grid's menu, Commands): lightweight, annotated or signed with GPG or an SSH
+  key, moving an existing tag if forced, and pushing it to the remote.
+- **Delete** one or several, from the remote as well if you like.
+- From a tag in the side panel: check it out, branch from it, push it, show its details or delete it.
+  The messages of annotated tags show below the commit message.
 
 ### Fetch, pull and push
 
