@@ -138,13 +138,24 @@ fn clone_args(options: &CloneOptions, source: &OsStr) -> Result<Vec<OsString>> {
 /// The destinations being cloned into right now.
 static CLONING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// `path` with symlinks and `..` resolved, as far as it exists.
+fn real_path(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    match (path.parent(), path.components().next_back()) {
+        (Some(parent), Some(last)) => real_path(parent).join(last),
+        _ => path.to_owned(),
+    }
+}
+
 /// Keeps a second clone away from a destination: both would find it free, and the one git turns
 /// away would take what the other made for its own leftovers.
 struct Claim(PathBuf);
 
 impl Claim {
     fn new(destination: &Path) -> Result<Claim> {
-        let path: PathBuf = destination.components().collect();
+        let path = real_path(destination);
         let mut cloning = CLONING.lock().unwrap_or_else(PoisonError::into_inner);
         if cloning.contains(&path) {
             return Err(invalid(format!(

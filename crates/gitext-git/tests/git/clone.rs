@@ -425,3 +425,48 @@ fn a_second_clone_into_the_same_directory_reports_nothing_of_the_first() {
         |_| {}
     )));
 }
+
+#[test]
+fn another_spelling_of_the_destination_is_the_same_destination() {
+    let setup = Setup::new();
+    let dir = tempfile::tempdir().unwrap();
+    let (waiting, release) = (dir.path().join("waiting"), dir.path().join("release"));
+    let gate = script(
+        dir.path(),
+        &format!(
+            "case \" $* \" in *\" clone \"*) : >'{}'; i=0\n\
+             while [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done;; esac\n\
+             exec git \"$@\"",
+            waiting.display(),
+            release.display()
+        ),
+    );
+    let into = setup.into.path();
+    std::fs::create_dir(into.join("real")).unwrap();
+    std::fs::create_dir(into.join("real/sub")).unwrap();
+    std::os::unix::fs::symlink(into.join("real"), into.join("link")).unwrap();
+    let options = setup.options("real/same");
+    let slow = setup.runner().with_program(gate);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            clone_repository(&slow, &options, &RemoteContext::default(), |_| {}).unwrap()
+        });
+        let start = Instant::now();
+        while !waiting.exists() {
+            assert!(start.elapsed() < Duration::from_secs(20), "not started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for spelling in ["link/same", "real/sub/../same", "link/sub/../same"] {
+            let other = setup.options(spelling);
+            let second =
+                clone_repository(&setup.runner(), &other, &RemoteContext::default(), |_| {});
+            assert!(
+                matches!(&second, Err(GitError::Io(e)) if e.to_string().contains("already")),
+                "{spelling}: {second:?}"
+            );
+        }
+        std::fs::write(&release, "").unwrap();
+        let first = first.join().unwrap();
+        assert!(first.result.unwrap().success());
+    });
+}
