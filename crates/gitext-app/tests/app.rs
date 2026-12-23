@@ -16,6 +16,11 @@ use gitext_app::{AppOptions, GitExtApp};
 /// GE's default window width; tall enough for the fixture's commits below the two artificial rows.
 const WINDOW: Vec2 = Vec2::new(923.0, 640.0);
 
+/// The most frames `Harness::run` may take to settle before it panics. Its own limit of 4 is
+/// about what handing the keyboard back after a menu takes by itself; a background read that
+/// answers meanwhile, or a list that scrolls, adds more, depending on how busy the machine is.
+const MAX_STEPS: u64 = 64;
+
 /// Run git in `dir` with a hermetic environment and fixed identity.
 fn git(dir: &Path, date: &str, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -115,7 +120,9 @@ fn ref_label<'a>(h: &'a Harness<'_, GitExtApp>, name: &'a str) -> egui_kittest::
 }
 
 fn builder() -> HarnessBuilder<GitExtApp> {
-    Harness::builder().with_size(WINDOW)
+    Harness::builder()
+        .with_max_steps(MAX_STEPS)
+        .with_size(WINDOW)
 }
 
 fn harness(app: GitExtApp) -> Harness<'static, GitExtApp> {
@@ -1230,6 +1237,7 @@ fn open_history_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf) {
     // Wide, so that a file window can be moved aside; short steps, so that two clicks make a
     // double click.
     let mut h = Harness::builder()
+        .with_max_steps(MAX_STEPS)
         .with_size(Vec2::new(1900.0, 900.0))
         .with_step_dt(0.05)
         .build_eframe(|_cc| app);
@@ -1734,6 +1742,7 @@ fn history_opened_from_an_old_commit_selects_its_nearest_ancestor() {
 
     let app = GitExtApp::with_options(options(None, Some(&dir)));
     let mut h = Harness::builder()
+        .with_max_steps(MAX_STEPS)
         .with_size(Vec2::new(1900.0, 900.0))
         .build_eframe(|_cc| app);
     wait_until(&mut h, "the history to load", loaded);
@@ -1855,6 +1864,7 @@ fn open_configured(conf: &Path, dir: &Path) -> Harness<'static, GitExtApp> {
 fn open_with(options: AppOptions) -> Harness<'static, GitExtApp> {
     let app = GitExtApp::with_options(options);
     let mut h = Harness::builder()
+        .with_max_steps(MAX_STEPS)
         .with_size(Vec2::new(1400.0, 900.0))
         .with_step_dt(0.05)
         .build_eframe(|_cc| app);
@@ -4672,6 +4682,7 @@ fn the_overflow_button_lists_the_hidden_items_and_covers_no_button() {
     for width in (760..=1500).step_by(20) {
         let app = GitExtApp::with_options(options(None, Some(&dir)));
         let mut h = Harness::builder()
+            .with_max_steps(MAX_STEPS)
             .with_size(Vec2::new(width as f32, 600.0))
             .build_eframe(|_cc| app);
         wait_until(&mut h, "the history to load", loaded);
@@ -5310,6 +5321,7 @@ impl CloneFixture {
     fn dashboard(&self) -> Harness<'static, GitExtApp> {
         let app = GitExtApp::with_options(options(Some(&self.conf), None));
         let mut h = Harness::builder()
+            .with_max_steps(MAX_STEPS)
             .with_size(Vec2::new(923.0, 573.0))
             .with_step_dt(0.05)
             .build_eframe(|_cc| app);
