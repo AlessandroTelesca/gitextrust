@@ -1,0 +1,417 @@
+//! The Stash window (GE's `FormStash`): which changes are shown, their files, the message and the
+//! buttons on the left, the patch of the focused file on the right. [`crate::stash_window`] has the
+//! state.
+
+use egui::{
+    EventFilter, Frame, Key, Margin, Modifiers, Panel, Role, Sense, TextEdit, Ui, UiBuilder, vec2,
+};
+use gitext_git::Stash;
+use gitext_ui::theme::{metrics, palette};
+use gitext_ui::{Icon, widgets};
+
+use crate::browse::{Loader, note, split_panes};
+use crate::dialogs;
+use crate::diff_tab::{FileRow, ROW_HEIGHT, file_row, patch_view};
+use crate::stash_window::{FileId, Group, StashWindow};
+
+const WORK_TREE_ITEM: &str = "Current working directory changes";
+
+/// A stash as GE lists it.
+pub(crate) fn stash_label(stash: &Stash) -> String {
+    format!("@{{{}}}: {}", stash.index, stash.subject)
+}
+
+/// Draw the window. `keys`: it takes the keyboard.
+pub(crate) fn show(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader, keys: bool) {
+    if w.stale {
+        loader.abandon();
+        w.contents.clear();
+        w.stale = false;
+    }
+    // What the buttons show has to be what the repository has, and only one action runs.
+    let idle = !w.is_modal() && !w.is_reading() && !w.is_blocked();
+    if keys && !w.is_modal() {
+        newer_or_older(ui, w);
+    }
+    split_panes(
+        ui,
+        "stash_panes",
+        w,
+        |ui, w| left(ui, w, idle, keys),
+        |ui, w| patch(ui, w, loader),
+    );
+    let outcome = w.ops.show(ui.ctx());
+    w.apply(outcome);
+    if let Some((title, text, icon)) = &w.message_box
+        && dialogs::message(ui.ctx(), title, text, *icon)
+    {
+        w.message_box = None;
+    }
+}
+
+/// Ctrl+N and Ctrl+P: GE's next and previous entry of the "Show" list.
+fn newer_or_older(ui: &mut Ui, w: &mut StashWindow) {
+    let step = ui.input_mut(|i| {
+        if i.consume_key(Modifiers::COMMAND, Key::N) {
+            Some(-1)
+        } else if i.consume_key(Modifiers::COMMAND, Key::P) {
+            Some(1)
+        } else {
+            None
+        }
+    });
+    let Some(step) = step else { return };
+    let stashes = w.stashes();
+    // 0 is the working directory, 1 the newest stash.
+    let at = w.shown_stash().map_or(0, |s| s.index.saturating_add(1)) as isize;
+    let to = (at + step).clamp(0, stashes.len() as isize) as usize;
+    let shown = to.checked_sub(1).and_then(|i| stashes.get(i)).map(|s| s.id);
+    if shown != w.shown {
+        w.show(shown);
+    }
+}
+
+fn left(ui: &mut Ui, w: &mut StashWindow, idle: bool, keys: bool) {
+    let p = palette();
+    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+    show_combo(ui, w);
+    Panel::bottom("stash_actions")
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::NONE.fill(p.control_bg).inner_margin(Margin::same(4)))
+        .show(ui, |ui| actions(ui, w, idle));
+    egui::CentralPanel::default()
+        .frame(Frame::NONE.fill(p.window_bg))
+        .show(ui, |ui| {
+            let builder = UiBuilder::new()
+                .id_salt("stash_files")
+                .accessibility_role(Role::List)
+                .accessibility_label("Files");
+            ui.scope_builder(builder, |ui| files(ui, w, keys));
+        });
+}
+
+fn show_combo(ui: &mut Ui, w: &mut StashWindow) {
+    let mut pick = None;
+    ui.horizontal(|ui| {
+        let label = ui.label("Show:");
+        let current = w
+            .shown_stash()
+            .map_or_else(|| WORK_TREE_ITEM.to_owned(), stash_label);
+        let width = (ui.available_width() - 30.0).max(60.0);
+        egui::ComboBox::from_id_salt("stash_show")
+            .width(width)
+            .truncate()
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(w.shown.is_none(), WORK_TREE_ITEM)
+                    .clicked()
+                {
+                    pick = Some(None);
+                }
+                for stash in w.stashes() {
+                    let selected = w.shown == Some(stash.id);
+                    if ui.selectable_label(selected, stash_label(stash)).clicked() {
+                        pick = Some(Some(stash.id));
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        if widgets::toolbar_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
+            w.refresh();
+        }
+    });
+    if let Some(shown) = pick
+        && shown != w.shown
+    {
+        w.show(shown);
+    }
+}
+
+/// The header above the files of a group.
+fn header(group: Group) -> &'static str {
+    match group {
+        Group::Index => "Commit index",
+        Group::WorkTree => "Working directory",
+        Group::Stashed => "Stashed changes",
+        Group::Untracked => "Untracked files",
+    }
+}
+
+/// A row of the list: a header, or the file with this index.
+enum Row {
+    Header(Group),
+    File(usize),
+}
+
+fn files(ui: &mut Ui, w: &mut StashWindow, keys: bool) {
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    if let Some(error) = w.error() {
+        note(ui, error);
+        return;
+    }
+    // Taken out while the entries are borrowed.
+    let mut scroll = std::mem::take(&mut w.scroll);
+    let Some(entries) = w.entries() else {
+        note(ui, "Loading…");
+        return;
+    };
+    if entries.is_empty() {
+        note(ui, "No changes");
+        return;
+    }
+    // A stash of tracked files only needs no header.
+    let headers = entries.iter().any(|e| e.group != Group::Stashed);
+    let mut rows = Vec::with_capacity(entries.len() + 2);
+    let mut last = None;
+    for (i, entry) in entries.iter().enumerate() {
+        if headers && last != Some(entry.group) {
+            rows.push(Row::Header(entry.group));
+            last = Some(entry.group);
+        }
+        rows.push(Row::File(i));
+    }
+
+    let area = ui.available_rect_before_wrap();
+    let list = ui.make_persistent_id("stash_file_focus");
+    ui.interact(area, list, Sense::focusable_noninteractive());
+    let focused = ui.memory(|m| m.has_focus(list));
+    let mut pick: Option<(FileId, bool, bool)> = None;
+    let mut all = false;
+    let mut reveal = None;
+    if focused && keys {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                list,
+                EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        let at = entries
+            .iter()
+            .position(|e| Some(e.id()) == w.focused)
+            .unwrap_or(0);
+        let end = entries.len() - 1;
+        let page = scroll.page(ROW_HEIGHT);
+        all = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A));
+        let shift = ui.input(|i| i.modifiers.shift);
+        let target = ui.input_mut(|i| {
+            [
+                (Key::ArrowUp, at.saturating_sub(1)),
+                (Key::ArrowDown, (at + 1).min(end)),
+                (Key::PageUp, at.saturating_sub(page)),
+                (Key::PageDown, (at + page).min(end)),
+                (Key::Home, 0),
+                (Key::End, end),
+            ]
+            .into_iter()
+            .find(|(key, _)| i.consume_key(Modifiers::NONE, *key))
+            .map(|(_, row)| row)
+        });
+        if let Some(to) = target {
+            pick = Some((entries[to].id(), shift, false));
+            reveal = rows
+                .iter()
+                .position(|r| matches!(r, Row::File(i) if *i == to));
+        }
+    }
+
+    if reveal.is_some() {
+        scroll.reveal = reveal;
+    }
+    let mut clicked = None;
+    scroll.show(ui, "stash_scroll", ROW_HEIGHT, rows.len(), |ui, range| {
+        for row in &rows[range] {
+            match row {
+                Row::Header(group) => {
+                    let size = vec2(ui.available_width(), ROW_HEIGHT);
+                    ui.allocate_ui_with_layout(
+                        size,
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_size(size);
+                            ui.add_space(3.0);
+                            ui.label(
+                                egui::RichText::new(header(*group)).color(palette().text_muted),
+                            );
+                        },
+                    );
+                }
+                Row::File(i) => {
+                    let entry = &entries[*i];
+                    let file = FileRow {
+                        path: &entry.path,
+                        old_path: entry.old_path.as_deref(),
+                        icon: entry.icon,
+                    };
+                    let id = entry.id();
+                    let selected = w.selected.contains(&id);
+                    let response =
+                        file_row(ui, list.with(entry.group as u8), &file, selected, focused);
+                    if response.clicked() {
+                        clicked = Some(id);
+                    }
+                }
+            }
+        }
+    });
+    if let Some(id) = clicked {
+        let modifiers = ui.input(|i| i.modifiers);
+        pick = Some((id, modifiers.shift, modifiers.command));
+        ui.memory_mut(|m| m.request_focus(list));
+    }
+    w.scroll = scroll;
+    if let Some((id, shift, ctrl)) = pick {
+        w.select(id, shift, ctrl);
+        ui.ctx().request_repaint();
+    }
+    if all {
+        w.select_all();
+        ui.ctx().request_repaint();
+    }
+}
+
+fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
+    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+    let work_tree = w.shown.is_none();
+    let label = ui.label("Message:");
+    let width = ui.available_width();
+    if work_tree {
+        let hint = if w.stashes().is_empty() {
+            "There are no stashes."
+        } else {
+            ""
+        };
+        ui.add(
+            TextEdit::multiline(&mut w.message)
+                .desired_rows(3)
+                .desired_width(width)
+                .hint_text(hint),
+        )
+        .labelled_by(label.id);
+    } else {
+        let mut text = w.shown_stash().map_or("", |s| &s.subject);
+        ui.add(
+            TextEdit::multiline(&mut text)
+                .desired_rows(3)
+                .desired_width(width),
+        )
+        .labelled_by(label.id);
+    }
+    let mut prefs = w.ops.prefs();
+    let keep = ui
+        .checkbox(&mut prefs.keep_index, "Keep index")
+        .on_hover_text("All changes already added to the index are left intact");
+    let untracked = ui
+        .checkbox(&mut prefs.include_untracked, "Include untracked files")
+        .on_hover_text("All untracked files are also stashed and then cleaned");
+    if keep.changed() || untracked.changed() {
+        let mut saved = w.ops.reload_prefs();
+        saved.keep_index = prefs.keep_index;
+        saved.include_untracked = prefs.include_untracked;
+        w.ops.set_prefs(saved);
+    }
+
+    let half = (ui.available_width() - 4.0) / 2.0;
+    let button = |ui: &mut Ui, text: &str, enabled: bool, tooltip: &str| {
+        let size = vec2(half, metrics::DIALOG_BUTTON_HEIGHT);
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.add_sized(size, egui::Button::new(text).truncate())
+        })
+        .inner
+        .on_hover_text(tooltip)
+        .clicked()
+    };
+    let staged = w
+        .entries()
+        .unwrap_or(&[])
+        .iter()
+        .any(|e| e.group == Group::Index);
+    let selection = work_tree && !w.selected.is_empty() && w.entries().is_some();
+    let stash = w.shown_stash().is_some();
+    ui.horizontal(|ui| {
+        if button(
+            ui,
+            "Stash all changes",
+            idle,
+            "Save local changes to a new stash, then revert local changes",
+        ) {
+            w.stash_all();
+        }
+        if button(
+            ui,
+            "Stash selected changes",
+            idle && selection,
+            "Stash changes for the selected files, then revert them to the original state",
+        ) {
+            w.stash_selected();
+        }
+    });
+    if button(
+        ui,
+        "Stash staged changes",
+        idle && work_tree && staged,
+        "Save only what is in the index to a new stash, then revert it",
+    ) {
+        w.stash_staged();
+    }
+    ui.horizontal(|ui| {
+        if button(
+            ui,
+            "Drop Selected Stash",
+            idle && stash,
+            "Remove the selected stash from the list",
+        ) {
+            w.drop_shown();
+        }
+        if button(
+            ui,
+            "Apply Selected Stash",
+            idle && stash,
+            "Apply the selected stash on top of the current working directory state",
+        ) {
+            w.apply_shown();
+        }
+    });
+    if selection && w.staged_but_not_selected() {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "git also records changes staged in other files with the selected ones.",
+                )
+                .color(palette().text_muted),
+            )
+            .wrap(),
+        );
+    }
+}
+
+fn patch(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader) {
+    let key = w.entries().and_then(|entries| {
+        let entry = entries.iter().find(|e| Some(e.id()) == w.focused)?;
+        Some(entry.diff_key())
+    });
+    let Some(key) = key else {
+        note(ui, "");
+        return;
+    };
+    let builder = UiBuilder::new()
+        .id_salt("stash_diff_area")
+        .accessibility_role(Role::Group)
+        .accessibility_label("Selected diff");
+    ui.scope_builder(builder, |ui| {
+        patch_view(
+            ui,
+            "stash_diff",
+            loader,
+            &mut w.contents,
+            &mut w.forced,
+            &mut w.view,
+            key,
+        );
+    });
+}

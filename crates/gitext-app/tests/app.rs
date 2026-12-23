@@ -2528,13 +2528,19 @@ fn conflicted_files_show_the_banner_and_are_not_resolved_without_asking() {
     open_commit_dialog(&mut h);
     wait_files(&mut h, &["a.txt", "b.txt"], &["a.txt"]);
 
+    // The banner opens the conflicts dialog over the commit dialog.
     click(&mut h, Role::Button, BANNER);
-    let listed = "These files have unresolved merge conflicts:\n\na.txt\nb.txt\n\nThere is no \
-                  dialog to resolve them yet. Resolve them in an editor or with \"git \
-                  mergetool\", then stage them.";
-    wait_for_label(&mut h, Role::Label, listed);
-    click(&mut h, Role::Button, "OK");
+    wait_for_label(&mut h, Role::Label, "Unresolved merge conflicts");
+    // The commit dialog under it lists the file too; this is the conflicts dialog's line.
+    wait_for(&mut h, "the sides", |h| {
+        h.query_by_label("ours (main): a.txt").is_some()
+    });
+    // Escape closes the conflicts dialog and leaves the commit dialog.
     h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!has(&h, Role::Label, "Unresolved merge conflicts"));
+    h.get_by_role_and_label(Role::List, UNSTAGED);
 
     // Resetting from the staged list says what else is lost.
     click_file(&mut h, STAGED, "a.txt");
@@ -3626,7 +3632,7 @@ fn pulling_merges_or_rebases_and_stops_at_fast_forward_only() {
 }
 
 #[test]
-fn a_conflicting_pull_offers_the_commit_dialog() {
+fn a_conflicting_pull_offers_the_conflicts_dialog() {
     let (mut h, dir) = open_branch_fixture("rm-conflict");
     let other = Other::new("rm-conflict");
     other.push("clash.txt", "theirs\n", "Theirs");
@@ -3635,7 +3641,7 @@ fn a_conflicting_pull_offers_the_commit_dialog() {
     wait_for_label(&mut h, Role::Label, "Merge conflicts");
     assert!(h.state().process_log().unwrap().contains("CONFLICT"));
     click(&mut h, Role::Button, "Yes");
-    wait_for_label(&mut h, Role::Button, "There are unresolved merge conflicts");
+    wait_for_label(&mut h, Role::ListItem, "clash.txt");
     assert!(h.state().process_log().is_none());
     clean_up("rm-conflict", dir);
 }
@@ -4069,7 +4075,7 @@ fn a_rejected_push_is_not_repeated_after_a_pull_with_conflicts() {
     wait_for_label(&mut h, Role::Label, "Merge conflicts");
     assert!(!h.state().is_remote_busy());
     click(&mut h, Role::Button, "Yes");
-    wait_for_label(&mut h, Role::Button, "There are unresolved merge conflicts");
+    wait_for_label(&mut h, Role::Label, "Unresolved merge conflicts");
     assert!(h.state().process_log().is_none());
     assert_eq!(rev(&origin, "refs/heads/main"), theirs);
     clean_up("fx-no-push", dir);
@@ -5100,7 +5106,7 @@ fn the_menu_of_an_artificial_row_commits_and_resets() {
             .accesskit_node()
             .is_disabled()
     };
-    assert!(disabled(&h, "Stash"));
+    assert!(!disabled(&h, "Stash"));
     assert!(!has(&h, Role::MenuItem, "Create new branch here..."));
     click(&mut h, Role::MenuItem, "Commit...");
     wait_files(
@@ -5966,4 +5972,1361 @@ fn the_system_theme_follows_the_desktop_and_is_light_when_it_does_not_answer() {
     pick_theme(&mut h, "System theme");
     wait_for(&mut h, "the desktop's theme at once", is_dark);
     let _ = std::fs::remove_dir_all(conf);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Merge, cherry-pick, revert, reset and conflicts
+// ---------------------------------------------------------------------------------------------
+
+/// Change the first line of `a.txt` and commit.
+fn edit_a(dir: &Path, first: &str, subject: &str) {
+    commit_file(dir, "a.txt", &format!("{first}\ntwo\nthree\n"), subject);
+}
+
+/// The app on `dir`; process windows close on success.
+fn open_ops(dir: &Path) -> Harness<'static, GitExtApp> {
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("remote.txt"), CLOSE_ON_SUCCESS).unwrap();
+    open_configured(&conf, dir)
+}
+
+/// `main` has "Main change"; `topic`, from "Base", changes `a.txt` and adds `t.txt`.
+fn make_topic_repo(name: &str) -> PathBuf {
+    let dir = make_commit_repo(name);
+    run(&dir, &["checkout", "-q", "-b", "topic"]);
+    edit_a(&dir, "TOPIC", "Topic change");
+    commit_file(&dir, "t.txt", "t\n", "Topic file");
+    run(&dir, &["checkout", "-q", "main"]);
+    commit_file(&dir, "m.txt", "m\n", "Main change");
+    dir
+}
+
+/// `main` ("Ours") and `other` ("Theirs") change the same line of `a.txt`.
+fn make_clash_repo(name: &str) -> PathBuf {
+    let dir = make_commit_repo(name);
+    run(&dir, &["checkout", "-q", "-b", "other"]);
+    edit_a(&dir, "theirs", "Theirs");
+    run(&dir, &["checkout", "-q", "main"]);
+    edit_a(&dir, "ours", "Ours");
+    dir
+}
+
+/// git that is expected to stop at a conflict.
+fn run_conflicting(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "git {args:?} must conflict");
+}
+
+/// Wait until no operation command runs, the history is read and `done` holds.
+fn wait_op(h: &mut Harness<'_, GitExtApp>, what: &str, done: impl Fn() -> bool) {
+    wait_until(h, what, |app| {
+        !app.is_operation_busy() && loaded(app) && done()
+    });
+    h.run();
+}
+
+fn read_file_of(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+/// Whether git keeps `name` (`MERGE_HEAD`, `CHERRY_PICK_HEAD`, ...).
+fn git_keeps(dir: &Path, name: &str) -> bool {
+    dir.join(".git").join(name).exists()
+}
+
+fn head_subject(dir: &Path) -> String {
+    run(dir, &["log", "-1", "--format=%s"])
+}
+
+fn parents(dir: &Path) -> usize {
+    run(dir, &["log", "-1", "--format=%P"])
+        .split_whitespace()
+        .count()
+}
+
+/// The label that contains `part`, once there is one.
+fn label_with(h: &mut Harness<'_, GitExtApp>, part: &str) -> String {
+    let find = |h: &Harness<'_, GitExtApp>| {
+        h.query_all(egui_kittest::kittest::by().role(Role::Label))
+            .filter_map(|n| n.accesskit_node().value().or(n.accesskit_node().label()))
+            .find(|text| text.contains(part))
+    };
+    wait_for(h, part, |h| find(h).is_some());
+    find(h).unwrap()
+}
+
+/// Open the menu of the grid row `subject` and click `item`.
+fn pick_on_row(h: &mut Harness<'_, GitExtApp>, subject: &str, item: &str) {
+    right_click(h, (Role::ListItem, subject));
+    click(h, Role::MenuItem, item);
+}
+
+#[test]
+fn merging_from_the_menu_and_hotkey_makes_the_merge_commit() {
+    let dir = make_topic_repo("op-merge");
+    let before = rev(&dir, "HEAD");
+    let mut h = open_ops(&dir);
+    click(&mut h, Role::Button, "Commands");
+    click(&mut h, Role::MenuItem, "Merge branches...");
+    wait_for_label(&mut h, Role::TextInput, "Merge branch");
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!has(&h, Role::TextInput, "Merge branch"), "closed");
+    assert_eq!(rev(&dir, "HEAD"), before);
+
+    press(&mut h, Modifiers::COMMAND, Key::M);
+    replace_text(&mut h, "Merge branch", "topic");
+    click(
+        &mut h,
+        Role::RadioButton,
+        "Always create a new merge commit",
+    );
+    click(&mut h, Role::Button, "Merge");
+    wait_op(&mut h, "the merge", || parents(&dir) == 2);
+    assert_eq!(head_subject(&dir), "Merge branch 'topic'");
+    assert_eq!(rev(&dir, "HEAD^1"), before);
+    assert!(!has(&h, Role::TextInput, "Merge branch"), "dialog closed");
+    assert!(h.state().process_log().is_none());
+    row(&h, "Merge branch 'topic'");
+    assert!(dialog_closed(&h), "no commit dialog");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_merge_without_commit_is_finished_in_the_commit_dialog() {
+    let dir = make_topic_repo("op-merge-nocommit");
+    let before = rev(&dir, "HEAD");
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Topic file", "Merge into current branch...");
+    wait_for_label(&mut h, Role::TextInput, "Merge branch");
+    assert_eq!(value_of(&h, "Merge branch"), "topic");
+    click(&mut h, Role::CheckBox, "Do not commit");
+    click(&mut h, Role::Button, "Merge");
+    wait_for_label(&mut h, Role::CheckBox, "Amend commit");
+    wait_for(&mut h, "the files", |h| !files(h, STAGED).is_empty());
+    assert_eq!(rev(&dir, "HEAD"), before);
+    assert!(git_keeps(&dir, "MERGE_HEAD"));
+    // git's message, and nothing to amend while the merge is in progress.
+    assert_eq!(message(&h), "Merge branch 'topic'");
+    assert!(
+        h.get_by_role_and_label(Role::CheckBox, "Amend commit")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert_eq!(
+        label_with(&mut h, "in progress"),
+        "Merge is currently in progress."
+    );
+    dialog_button(&h, "Commit").click();
+    wait_for(&mut h, "the commit", dialog_closed);
+    wait_op(&mut h, "the merge commit", || parents(&dir) == 2);
+    assert!(!git_keeps(&dir, "MERGE_HEAD"));
+    wait_for(&mut h, "the bar to go", |h| !has(h, Role::Button, "Abort"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_conflicted_merge_is_solved_in_the_conflicts_dialog_and_committed() {
+    const EDITED: &str = "'a.txt' was changed since git wrote the conflict. Your changes to it \
+                          are lost if you go on.";
+    let dir = make_clash_repo("op-conflict");
+    let mut h = open_ops(&dir);
+    right_click(&mut h, tree_item("refs/heads/other"));
+    click(&mut h, Role::MenuItem, "Merge into current branch...");
+    wait_for_label(&mut h, Role::TextInput, "Merge branch");
+    click(&mut h, Role::Button, "Merge");
+    wait_for_label(&mut h, Role::Label, "Merge conflicts");
+    click(&mut h, Role::Button, "Yes");
+    wait_for_label(&mut h, Role::ListItem, "a.txt");
+    h.run();
+    h.get_by_label("ours (main): a.txt");
+    h.get_by_label("theirs (other): a.txt");
+    h.get_by_label("base: a.txt");
+
+    // Saving a version does not touch the conflict.
+    click(&mut h, Role::Button, "Save version as...");
+    wait_for_label(&mut h, Role::TextInput, "File, relative to the work tree");
+    click(&mut h, Role::Button, "Save");
+    wait_op(&mut h, "the copy", || dir.join("a.txt.ours").exists());
+    assert_eq!(read_file_of(&dir, "a.txt.ours"), "ours\ntwo\nthree\n");
+
+    // A partly resolved file is only overwritten, or marked as solved, with a yes.
+    std::fs::write(
+        dir.join("a.txt"),
+        "half done\n<<<<<<< HEAD\nours\n=======\n",
+    )
+    .unwrap();
+    click(&mut h, Role::Button, "Choose ours (main)");
+    wait_for_label(&mut h, Role::Label, EDITED);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(!has(&h, Role::Label, EDITED), "Cancel is the default");
+    assert!(read_file_of(&dir, "a.txt").starts_with("half done"));
+    click(&mut h, Role::Button, "Mark as solved");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "'a.txt' still contains conflict markers. Mark it as solved anyway?",
+    );
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(run(&dir, &["ls-files", "-u"]).contains("a.txt"));
+
+    // Escape closes the dialog and changes nothing; the bar leads back.
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!has(&h, Role::ListItem, "a.txt"));
+    assert!(git_keeps(&dir, "MERGE_HEAD"));
+    assert_eq!(
+        label_with(&mut h, "in progress"),
+        "Merge is currently in progress with merge conflicts."
+    );
+    assert!(!has(&h, Role::Button, "Continue"));
+    click(&mut h, Role::Button, "Resolve...");
+    wait_for_label(&mut h, Role::ListItem, "a.txt");
+
+    click(&mut h, Role::Button, "Choose theirs (other)");
+    wait_for_label(&mut h, Role::Label, EDITED);
+    click(&mut h, Role::Button, "Yes");
+    label_with(&mut h, "All merge conflicts are resolved, you can commit.");
+    click(&mut h, Role::Button, "Yes");
+    wait_for_label(&mut h, Role::CheckBox, "Amend commit");
+    wait_for(&mut h, "the message", |h| {
+        message(h) == "Merge branch 'other'"
+    });
+    dialog_button(&h, "Commit").click();
+    wait_for(&mut h, "the commit", dialog_closed);
+    wait_op(&mut h, "the merge commit", || parents(&dir) == 2);
+    assert_eq!(read_file_of(&dir, "a.txt"), "theirs\ntwo\nthree\n");
+    assert!(!dir.join(".git/gitextrust-check").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_merge_tool_solves_the_conflict_and_the_bar_continues_the_merge() {
+    let dir = make_clash_repo("op-mergetool");
+    for (key, value) in [
+        ("merge.tool", "fake"),
+        ("mergetool.fake.cmd", "printf 'merged\\n' > \"$MERGED\""),
+        ("mergetool.fake.trustExitCode", "true"),
+        ("mergetool.keepBackup", "false"),
+    ] {
+        run(&dir, &["config", key, value]);
+    }
+    // Started elsewhere.
+    run_conflicting(&dir, &["merge", "other"]);
+    let mut h = open_ops(&dir);
+    click(&mut h, Role::Button, "Resolve...");
+    wait_for_label(&mut h, Role::ListItem, "a.txt");
+    click(&mut h, Role::Button, "Open in fake");
+    label_with(&mut h, "All merge conflicts are resolved, you can commit.");
+    assert_eq!(read_file_of(&dir, "a.txt"), "merged\n");
+    assert_eq!(run(&dir, &["ls-files", "-u"]), "");
+    click(&mut h, Role::Button, "No");
+    h.run();
+    assert!(git_keeps(&dir, "MERGE_HEAD"));
+    assert_eq!(
+        label_with(&mut h, "in progress"),
+        "Merge is currently in progress."
+    );
+    click(&mut h, Role::Button, "Continue");
+    wait_for_label(&mut h, Role::CheckBox, "Amend commit");
+    wait_for(&mut h, "the message", |h| {
+        message(h) == "Merge branch 'other'"
+    });
+    dialog_button(&h, "Commit").click();
+    wait_for(&mut h, "the commit", dialog_closed);
+    wait_op(&mut h, "the merge commit", || parents(&dir) == 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_cherry_pick_with_conflicts_is_aborted_skipped_and_continued() {
+    let dir = make_clash_repo("op-pick-conflict");
+    let ours = rev(&dir, "HEAD");
+    let mut h = open_ops(&dir);
+    let pick = |h: &mut Harness<'_, GitExtApp>, solve: &str| {
+        pick_on_row(h, "Theirs", "Cherry pick this commit...");
+        click(h, Role::Button, "Cherry pick");
+        wait_for_label(h, Role::Label, "Merge conflicts");
+        click(h, Role::Button, solve);
+        h.run();
+    };
+    let close_window = |h: &mut Harness<'_, GitExtApp>| {
+        click(h, Role::Button, "OK");
+        h.run();
+        assert_eq!(
+            label_with(h, "in progress"),
+            "Cherry pick is currently in progress with merge conflicts."
+        );
+    };
+
+    pick(&mut h, "No");
+    close_window(&mut h);
+    // Abort asks; Escape and Enter leave everything as it is.
+    for key in [Key::Escape, Key::Enter] {
+        click(&mut h, Role::Button, "Abort");
+        wait_for_label(&mut h, Role::Button, "Abort the cherry-pick");
+        h.run();
+        h.key_press(key);
+        h.run();
+        assert!(!has(&h, Role::Button, "Abort the cherry-pick"));
+        assert!(git_keeps(&dir, "CHERRY_PICK_HEAD"));
+    }
+    click(&mut h, Role::Button, "Abort");
+    click(&mut h, Role::Button, "Abort the cherry-pick");
+    wait_op(&mut h, "the abort", || !git_keeps(&dir, "CHERRY_PICK_HEAD"));
+    assert_eq!(rev(&dir, "HEAD"), ours);
+    assert_eq!(run(&dir, &["status", "--porcelain", "-uno"]), "");
+
+    pick(&mut h, "No");
+    close_window(&mut h);
+    click(&mut h, Role::Button, "Skip");
+    click(&mut h, Role::Button, "Skip commit");
+    wait_op(&mut h, "the skip", || !git_keeps(&dir, "CHERRY_PICK_HEAD"));
+    assert_eq!(rev(&dir, "HEAD"), ours);
+    assert_eq!(run(&dir, &["status", "--porcelain", "-uno"]), "");
+
+    pick(&mut h, "Yes");
+    // A cherry-pick names the picked commit.
+    let other = run(&dir, &["rev-parse", "--short", "other"]);
+    click(&mut h, Role::Button, &format!("Choose theirs ({other})"));
+    label_with(&mut h, "Do you want to continue the cherry-pick now?");
+    click(&mut h, Role::Button, "Yes");
+    wait_op(&mut h, "the continue", || {
+        !git_keeps(&dir, "CHERRY_PICK_HEAD") && head_subject(&dir) == "Theirs"
+    });
+    assert_eq!(rev(&dir, "HEAD^"), ours);
+    assert_eq!(read_file_of(&dir, "a.txt"), "theirs\ntwo\nthree\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_rebase_from_a_terminal_shows_the_bar_and_is_aborted_and_continued() {
+    let dir = make_clash_repo("op-rebase");
+    run(&dir, &["checkout", "-q", "other"]);
+    let theirs = rev(&dir, "HEAD");
+    let mut h = open_ops(&dir);
+    assert!(!has(&h, Role::Button, "Abort"));
+
+    // Started while the window is open: coming back to it shows the bar.
+    let come_back = |h: &mut Harness<'_, GitExtApp>| {
+        h.input_mut().focused = false;
+        h.step();
+        h.input_mut().focused = true;
+        h.step();
+        wait_for_label(h, Role::Button, "Abort");
+        h.run();
+    };
+    run_conflicting(&dir, &["rebase", "main"]);
+    come_back(&mut h);
+    assert_eq!(
+        label_with(&mut h, "in progress"),
+        "Rebase is currently in progress with merge conflicts (step 1 of 1)."
+    );
+    assert!(!has(&h, Role::Button, "End and keep..."));
+    click(&mut h, Role::Button, "Abort");
+    click(&mut h, Role::Button, "Abort the rebase");
+    wait_op(&mut h, "the abort", || !git_keeps(&dir, "rebase-merge"));
+    assert_eq!(rev(&dir, "HEAD"), theirs);
+    assert_eq!(head_branch(&dir), "other");
+
+    run_conflicting(&dir, &["rebase", "main"]);
+    come_back(&mut h);
+    click(&mut h, Role::Button, "Resolve...");
+    wait_for_label(&mut h, Role::ListItem, "a.txt");
+    h.run();
+    // In a rebase "ours" is the branch rebased onto, for git; the labels say whose it is.
+    h.get_by_label("theirs (main): a.txt");
+    h.get_by_label("ours (other): a.txt");
+    click(&mut h, Role::Button, "Choose ours (other)");
+    label_with(&mut h, "Do you want to continue the rebase now?");
+    click(&mut h, Role::Button, "No");
+    h.run();
+    click(&mut h, Role::Button, "Continue");
+    wait_op(&mut h, "the end of the rebase", || {
+        !git_keeps(&dir, "rebase-merge")
+    });
+    assert_eq!(head_branch(&dir), "other");
+    assert_eq!(head_subject(&dir), "Theirs");
+    assert_eq!(rev(&dir, "HEAD^"), rev(&dir, "main"));
+    assert_eq!(read_file_of(&dir, "a.txt"), "theirs\ntwo\nthree\n");
+    wait_for(&mut h, "the bar to go", |h| !has(h, Role::Button, "Abort"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn staged_work_from_before_a_revert_is_not_thrown_away_by_abort() {
+    let dir = make_commit_repo("op-staged-before");
+    edit_a(&dir, "first", "First edit");
+    edit_a(&dir, "second", "Second edit");
+    std::fs::write(dir.join("s.txt"), "mine\n").unwrap();
+    run(&dir, &["add", "s.txt"]);
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "First edit", "Revert this commit...");
+    click(&mut h, Role::CheckBox, "Automatically create a commit");
+    click(&mut h, Role::Button, "Revert this commit");
+    wait_for_label(&mut h, Role::Label, "Merge conflicts");
+    click(&mut h, Role::Button, "No");
+    click(&mut h, Role::Button, "OK");
+    h.run();
+    let kept = || git_keeps(&dir, "REVERT_HEAD") && staged_names(&dir).contains(&"A\ts.txt".into());
+    assert!(kept());
+
+    click(&mut h, Role::Button, "Abort");
+    let text = label_with(&mut h, "staged changes before this revert");
+    assert!(text.contains("\n  s.txt"), "{text}");
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(kept(), "Cancel is the default");
+    assert!(!has(&h, Role::Button, "End and keep everything"));
+
+    click(&mut h, Role::Button, "Abort");
+    click(&mut h, Role::Button, "Abort and discard…");
+    let text = label_with(&mut h, "are lost for good");
+    assert!(text.contains("\n  s.txt"), "{text}");
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(kept(), "Cancel is the default here too");
+
+    click(&mut h, Role::Button, "Abort");
+    click(&mut h, Role::Button, "End and keep everything");
+    wait_op(&mut h, "the end", || !git_keeps(&dir, "REVERT_HEAD"));
+    assert!(staged_names(&dir).contains(&"A\ts.txt".into()));
+    assert_eq!(read_file_of(&dir, "s.txt"), "mine\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn commits_are_cherry_picked_and_reverted_from_the_grid() {
+    let dir = make_topic_repo("op-pick");
+    run(&dir, &["branch", "old", "main~1"]);
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Topic file", "Cherry pick this commit...");
+    click(
+        &mut h,
+        Role::CheckBox,
+        "Add commit reference to commit message",
+    );
+    click(&mut h, Role::Button, "Cherry pick");
+    wait_op(&mut h, "the pick", || head_subject(&dir) == "Topic file");
+    assert!(run(&dir, &["log", "-1", "--format=%B"]).contains("cherry picked from commit"));
+    assert_eq!(read_file_of(&dir, "t.txt"), "t\n");
+    wait_for(&mut h, "the dialog to close", |h| {
+        !has(h, Role::Button, "Cherry pick")
+    });
+
+    pick_on_row(&mut h, "Main change", "Revert this commit...");
+    wait_for_label(&mut h, Role::Button, "Revert this commit");
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(head_subject(&dir), "Topic file");
+    pick_on_row(&mut h, "Main change", "Revert this commit...");
+    click(&mut h, Role::Button, "Revert this commit");
+    wait_op(&mut h, "the revert", || {
+        head_subject(&dir) == "Revert \"Main change\""
+    });
+    assert!(!dir.join("m.txt").exists());
+
+    // Without a commit: the commit dialog has it, prefilled.
+    pick_on_row(&mut h, "Topic change", "Cherry pick this commit...");
+    click(&mut h, Role::CheckBox, "Automatically create a commit");
+    click(&mut h, Role::Button, "Cherry pick");
+    wait_for_label(&mut h, Role::CheckBox, "Amend commit");
+    wait_for(&mut h, "the files", |h| files(h, STAGED) == ["a.txt"]);
+    assert!(message(&h).starts_with("Topic change"), "{}", message(&h));
+    assert_eq!(head_subject(&dir), "Revert \"Main change\"");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_merge_commit_is_cherry_picked_against_the_chosen_parent() {
+    let dir = make_topic_repo("op-pick-merge");
+    run(&dir, &["branch", "old", "main~1"]);
+    run(
+        &dir,
+        &["merge", "-q", "--no-ff", "-m", "The merge", "topic"],
+    );
+    run(&dir, &["checkout", "-q", "old"]);
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "The merge", "Cherry pick this commit...");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "This commit is a merge, select parent:",
+    );
+    click(&mut h, Role::Button, "Cherry pick");
+    wait_op(&mut h, "the pick", || head_subject(&dir) == "The merge");
+    // Against the first parent: what `topic` brought.
+    assert_eq!(
+        run(&dir, &["diff", "--name-only", "HEAD^", "HEAD"]),
+        "a.txt\nt.txt"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_hard_reset_says_what_is_lost_and_cancel_is_the_safe_choice() {
+    const HARD: &str = "Hard: reset working directory and index (discard ALL local changes, even \
+                        uncommitted changes)";
+    let dir = make_topic_repo("op-reset");
+    run(&dir, &["rm", "-q", "gone.txt"]);
+    run(&dir, &["commit", "-q", "-m", "Remove gone"]);
+    std::fs::write(dir.join("a.txt"), "uncommitted\n").unwrap();
+    std::fs::write(dir.join("gone.txt"), "untracked\n").unwrap();
+    let before = rev(&dir, "HEAD");
+    let base = rev(&dir, "main~2");
+    let unchanged =
+        || rev(&dir, "HEAD") == before && read_file_of(&dir, "a.txt") == "uncommitted\n";
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Base", "Reset current branch to here...");
+    wait_for_label(&mut h, Role::Label, "Reset branch 'main' to revision:");
+    click(&mut h, Role::RadioButton, HARD);
+    click(&mut h, Role::Button, "OK");
+    let text = label_with(&mut h, "discard ALL local changes, are you sure?");
+    for part in [
+        "Uncommitted changes that are lost:\n  a.txt",
+        "Untracked files that are overwritten:\n  gone.txt",
+        "Commits that no branch or tag keeps any more:",
+        " Main change",
+        " Remove gone",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(unchanged(), "Cancel is the default");
+    click(&mut h, Role::Button, "OK");
+    wait_for_label(&mut h, Role::Button, "Reset hard");
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(unchanged());
+    // Escape on the dialog itself does nothing either.
+    h.key_press(Key::Escape);
+    h.run();
+    assert!(!has(&h, Role::RadioButton, HARD));
+    assert!(unchanged());
+
+    pick_on_row(&mut h, "Base", "Reset current branch to here...");
+    click(&mut h, Role::RadioButton, HARD);
+    click(&mut h, Role::Button, "OK");
+    click(&mut h, Role::Button, "Reset hard");
+    let text = close_message(&mut h);
+    assert!(text.contains(&format!("It was at {before}")), "{text}");
+    wait_op(&mut h, "the reset", || rev(&dir, "HEAD") == base);
+    assert_eq!(read_file_of(&dir, "a.txt"), "one\ntwo\nthree\n");
+
+    // The default mode is Soft: from the left panel, back to `topic`, nothing is lost.
+    right_click(&mut h, tree_item("refs/heads/topic"));
+    click(&mut h, Role::MenuItem, "Reset current branch to here...");
+    wait_for_label(&mut h, Role::Label, "Reset branch 'main' to revision:");
+    click(&mut h, Role::Button, "OK");
+    close_message(&mut h);
+    wait_op(&mut h, "the soft reset", || {
+        rev(&dir, "HEAD") == rev(&dir, "topic")
+    });
+    assert_eq!(read_file_of(&dir, "a.txt"), "one\ntwo\nthree\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn another_branch_is_only_moved_back_after_a_question() {
+    let dir = make_topic_repo("op-reset-other");
+    run(&dir, &["branch", "behind", "main~1"]);
+    let topic = rev(&dir, "topic");
+    let base = rev(&dir, "main~1");
+    let main = rev(&dir, "main");
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Base", "Reset another branch to here...");
+    replace_text(&mut h, "Reset local branch:", "nonsense");
+    click(&mut h, Role::Button, "OK");
+    wait_for_label(
+        &mut h,
+        Role::Label,
+        "The entered value 'nonsense' is not the name of an existing local branch.",
+    );
+    replace_text(&mut h, "Reset local branch:", "topic");
+    for key in [Key::Escape, Key::Enter] {
+        click(&mut h, Role::Button, "OK");
+        wait_for_label(&mut h, Role::Button, "Reset anyway");
+        h.run();
+        h.key_press(key);
+        h.run();
+        assert!(!has(&h, Role::Button, "Reset anyway"));
+        assert_eq!(rev(&dir, "topic"), topic);
+    }
+    click(&mut h, Role::Button, "OK");
+    click(&mut h, Role::Button, "Reset anyway");
+    let text = close_message(&mut h);
+    assert!(
+        text.contains(&format!("git branch --force topic {topic}")),
+        "{text}"
+    );
+    wait_op(&mut h, "the move", || rev(&dir, "topic") == base);
+    assert_eq!(head_branch(&dir), "main");
+
+    // Forwards needs no question; "Checkout branch after reset" goes on to the checkout.
+    pick_on_row(&mut h, "Main change", "Reset another branch to here...");
+    replace_text(&mut h, "Reset local branch:", "behind");
+    click(&mut h, Role::CheckBox, "Checkout branch after reset");
+    click(&mut h, Role::Button, "OK");
+    close_message(&mut h);
+    wait_idle(&mut h, "the checkout", || head_branch(&dir) == "behind");
+    assert_eq!(rev(&dir, "behind"), main);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_file_deleted_on_one_side_is_deleted_or_kept_without_a_needless_question() {
+    let dir = make_commit_repo("op-modify-delete");
+    run(&dir, &["checkout", "-q", "-b", "other"]);
+    commit_file(&dir, "gone.txt", "changed\n", "Theirs keeps");
+    commit_file(&dir, "a.txt", "theirs\ntwo\nthree\n", "Theirs edits");
+    run(&dir, &["checkout", "-q", "main"]);
+    run(&dir, &["rm", "-q", "gone.txt"]);
+    run(&dir, &["rm", "-q", "a.txt"]);
+    run(&dir, &["commit", "-q", "-m", "Ours deletes"]);
+    run_conflicting(&dir, &["merge", "other"]);
+    let mut h = open_ops(&dir);
+    click(&mut h, Role::Button, "Resolve...");
+    wait_for_label(&mut h, Role::ListItem, "a.txt");
+    h.run();
+    h.get_by_label("ours (main): deleted");
+    // The file is the one git left there: it is deleted, or kept, without a question.
+    click(&mut h, Role::Button, "Delete file");
+    wait_for(&mut h, "one file left", |h| {
+        !has(h, Role::ListItem, "a.txt")
+    });
+    h.run();
+    assert!(!dir.join("a.txt").exists());
+    click(&mut h, Role::Button, "Keep modified, theirs (other)");
+    label_with(&mut h, "All merge conflicts are resolved, you can commit.");
+    assert_eq!(read_file_of(&dir, "gone.txt"), "changed\n");
+    assert_eq!(run(&dir, &["ls-files", "-u"]), "");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// Stashes and tags.
+
+/// The messages of the stash list, newest first.
+fn stashes(dir: &Path) -> Vec<String> {
+    run(dir, &["stash", "list", "--format=%gs"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn text_of(dir: &Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).unwrap()
+}
+
+fn write(dir: &Path, file: &str, text: &str) {
+    std::fs::write(dir.join(file), text).unwrap();
+}
+
+/// Pick `item` in the Commands menu of the menu bar.
+fn command_menu(h: &mut Harness<'_, GitExtApp>, item: &str) {
+    click(h, Role::Button, "Commands");
+    click(h, Role::MenuItem, item);
+}
+
+/// Pick `item` in the menu of the toolbar's stash button.
+fn stash_menu(h: &mut Harness<'_, GitExtApp>, item: &str) {
+    click(h, Role::Button, "Stash options");
+    click(h, Role::MenuItem, item);
+}
+
+fn wait_stashes(h: &mut Harness<'_, GitExtApp>, dir: &Path, count: usize) {
+    let what = format!("{count} stashes");
+    wait_for(h, &what, |h| {
+        !h.state().is_stash_busy() && stashes(dir).len() == count
+    });
+}
+
+/// Wait for a message box, check that it says `part` and close it.
+fn expect_message(h: &mut Harness<'_, GitExtApp>, part: &str) {
+    wait_until(h, part, |app| app.message_text().is_some());
+    let text = h.state().message_text().unwrap().to_owned();
+    assert!(text.contains(part), "{text}");
+    click(h, Role::Button, "OK");
+    settle(h);
+}
+
+/// A file of the Stash window's list.
+fn stash_file(h: &mut Harness<'_, GitExtApp>, name: &str) {
+    wait_for(h, name, |h| {
+        h.query_by_role_and_label(Role::List, "Files")
+            .is_some_and(|list| {
+                list.query_all_by_role_and_label(Role::ListItem, name)
+                    .next()
+                    .is_some()
+            })
+    });
+    h.get_by_role_and_label(Role::List, "Files")
+        .get_by_role_and_label(Role::ListItem, name)
+        .click();
+    h.step();
+    h.step();
+}
+
+/// Click a button of the Stash window once it is enabled.
+fn stash_button(h: &mut Harness<'_, GitExtApp>, label: &str) {
+    wait_for(h, label, |h| {
+        has(h, Role::Button, label) && !button_disabled(h, label)
+    });
+    click(h, Role::Button, label);
+}
+
+/// The repository of [`make_commit_repo`] with `a.txt` changed and an untracked `new.txt`.
+fn make_stash_repo(name: &str) -> (PathBuf, PathBuf) {
+    let dir = make_commit_repo(name);
+    write(&dir, "a.txt", "changed\n");
+    write(&dir, "new.txt", "new\n");
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    (dir, conf)
+}
+
+const BASE_A: &str = "one\ntwo\nthree\n";
+
+#[test]
+fn the_toolbar_and_the_hotkeys_stash_pop_and_apply() {
+    let (dir, conf) = make_stash_repo("st-toolbar");
+    let mut h = open_configured(&conf, &dir);
+    stash_menu(&mut h, "Stash");
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    assert!(
+        dir.join("new.txt").exists(),
+        "untracked files stay unless asked for"
+    );
+
+    stash_menu(&mut h, "Stash apply latest");
+    wait_for(&mut h, "the stash applied", |_| {
+        text_of(&dir, "a.txt") == "changed\n"
+    });
+    wait_stashes(&mut h, &dir, 1);
+
+    run(&dir, &["checkout", "-q", "--", "a.txt"]);
+    stash_menu(&mut h, "Stash pop");
+    wait_stashes(&mut h, &dir, 0);
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    let alt = Modifiers::COMMAND | Modifiers::ALT;
+    h.key_press_modifiers(alt, Key::ArrowUp);
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    h.key_press_modifiers(alt, Key::ArrowDown);
+    wait_stashes(&mut h, &dir, 0);
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    // Only the index: what is not staged stays.
+    run(&dir, &["add", "a.txt"]);
+    write(&dir, "gone.txt", "kept\n");
+    h.key_press_modifiers(alt | Modifiers::SHIFT, Key::ArrowUp);
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    assert_eq!(text_of(&dir, "gone.txt"), "kept\n");
+    // None of these keys pushed or pulled.
+    settle(&mut h);
+    assert!(h.state().process_log().is_none() && h.state().message_text().is_none());
+
+    stash_menu(&mut h, "Stash pop");
+    wait_stashes(&mut h, &dir, 0);
+    stash_menu(&mut h, "Stash pop");
+    expect_message(&mut h, "There are no stashes.");
+    run(&dir, &["checkout", "-q", "HEAD", "--", "."]);
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+    stash_menu(&mut h, "Stash");
+    expect_message(&mut h, "No local changes");
+    assert!(stashes(&dir).is_empty());
+
+    // Escape leaves the menu without doing anything.
+    write(&dir, "a.txt", "changed\n");
+    click(&mut h, Role::Button, "Stash options");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(!has(&h, Role::MenuItem, "Stash pop"));
+    assert!(stashes(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_stash_window_stashes_shows_applies_and_drops() {
+    let (dir, conf) = make_stash_repo("st-window");
+    let mut h = open_configured(&conf, &dir);
+    command_menu(&mut h, "Manage stashes...");
+    wait_for_label(&mut h, Role::Button, "Stash all changes");
+    assert_eq!(h.state().window_titles(), ["Stash"]);
+    stash_file(&mut h, "new.txt");
+    wait_for(&mut h, "the new file's patch", |h| {
+        diff_line(h, "+new").is_some()
+    });
+    click(&mut h, Role::CheckBox, "Include untracked files");
+    stash_button(&mut h, "Stash all changes");
+    wait_stashes(&mut h, &dir, 1);
+    assert!(!dir.join("new.txt").exists());
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    let saved = std::fs::read_to_string(conf.join("stash.txt")).unwrap();
+    assert!(saved.contains("include_untracked=yes"), "{saved}");
+
+    // The stash, its tracked and its untracked file.
+    wait_for_label(&mut h, Role::ComboBox, "Show:");
+    let item = format!("@{{0}}: {}", stashes(&dir)[0]);
+    click(&mut h, Role::ComboBox, "Show:");
+    h.get_by_label(&item).click();
+    settle(&mut h);
+    stash_file(&mut h, "a.txt");
+    wait_for(&mut h, "the tracked file's patch", |h| {
+        diff_line(h, "+changed").is_some()
+    });
+    stash_file(&mut h, "new.txt");
+    wait_for(&mut h, "the untracked file's patch", |h| {
+        diff_line(h, "+new").is_some()
+    });
+
+    stash_button(&mut h, "Apply Selected Stash");
+    wait_for(&mut h, "the stash applied", |_| {
+        dir.join("new.txt").exists()
+    });
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    // Back on the working directory: show the stash again and drop it.
+    wait_for(&mut h, "the working directory", |h| {
+        has(h, Role::Button, "Drop Selected Stash") && button_disabled(h, "Drop Selected Stash")
+    });
+    click(&mut h, Role::ComboBox, "Show:");
+    h.get_by_label(&item).click();
+    settle(&mut h);
+    stash_button(&mut h, "Drop Selected Stash");
+    wait_for_label(&mut h, Role::Button, "No");
+    click(&mut h, Role::Button, "No");
+    settle(&mut h);
+    assert_eq!(stashes(&dir).len(), 1, "No keeps the stash");
+    stash_button(&mut h, "Drop Selected Stash");
+    wait_for_label(&mut h, Role::Button, "No");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(stashes(&dir).len(), 1, "Escape keeps the stash");
+    assert_eq!(h.state().window_titles(), ["Stash"], "the window stays");
+    stash_button(&mut h, "Drop Selected Stash");
+    click(&mut h, Role::Button, "Yes");
+    wait_stashes(&mut h, &dir, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn selected_and_staged_files_are_stashed_from_the_window() {
+    let (dir, conf) = make_stash_repo("st-selected");
+    write(&dir, "gone.txt", "changed too\n");
+    write(&dir, "other.txt", "other\n");
+    let mut h = open_configured(&conf, &dir);
+    click(&mut h, Role::Button, "Manage stashes");
+    // An untracked file alone; the other one stays.
+    stash_file(&mut h, "new.txt");
+    stash_button(&mut h, "Stash selected changes");
+    wait_stashes(&mut h, &dir, 1);
+    assert!(!dir.join("new.txt").exists());
+    assert_eq!(text_of(&dir, "other.txt"), "other\n");
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    stash_file(&mut h, "a.txt");
+    stash_button(&mut h, "Stash selected changes");
+    wait_stashes(&mut h, &dir, 2);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    assert_eq!(text_of(&dir, "gone.txt"), "changed too\n");
+
+    run(&dir, &["add", "gone.txt"]);
+    write(&dir, "a.txt", "not staged\n");
+    h.state_mut().reload_windows();
+    replace_text_in_window_message(&mut h, "only the index");
+    stash_button(&mut h, "Stash staged changes");
+    wait_stashes(&mut h, &dir, 3);
+    assert_eq!(text_of(&dir, "gone.txt"), "bye\n");
+    assert_eq!(text_of(&dir, "a.txt"), "not staged\n");
+    assert!(stashes(&dir)[0].ends_with("only the index"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn replace_text_in_window_message(h: &mut Harness<'_, GitExtApp>, text: &str) {
+    wait_for_label(h, Role::MultilineTextInput, "Message:");
+    h.get_by_role_and_label(Role::MultilineTextInput, "Message:")
+        .click();
+    h.step();
+    h.get_by_role_and_label(Role::MultilineTextInput, "Message:")
+        .type_text(text);
+    h.run();
+}
+
+/// Show the stashes of the side panel and give the label of the newest.
+fn show_stash_nodes(h: &mut Harness<'_, GitExtApp>, dir: &Path) -> String {
+    let label = format!("@{{0}}: {}", stashes(dir)[0]);
+    double_click(h, (Role::TreeItem, "Stashes"));
+    wait_for_label(h, Role::TreeItem, &label);
+    label
+}
+
+/// `a.txt` is changed in a stash and, differently, in the commit on top of it.
+fn make_stash_clash(name: &str) -> (PathBuf, PathBuf) {
+    let (dir, conf) = make_stash_repo(name);
+    run(&dir, &["stash", "push", "-q"]);
+    write(&dir, "a.txt", "committed\n");
+    run(&dir, &["commit", "-q", "-am", "Conflicting"]);
+    (dir, conf)
+}
+
+/// The question after a stash ran into conflicts in `a.txt`.
+fn expect_stash_conflicts(h: &mut Harness<'_, GitExtApp>) {
+    let text = label_with(h, "Solve the merge conflicts now?");
+    assert!(text.contains("a.txt") && text.contains("kept"), "{text}");
+}
+
+#[test]
+fn the_conflicts_of_a_pop_are_solved_in_the_dialog_and_the_stash_stays() {
+    let (dir, conf) = make_stash_clash("st-conflict");
+    let mut h = open_configured(&conf, &dir);
+    stash_menu(&mut h, "Stash pop");
+    expect_stash_conflicts(&mut h);
+    assert_eq!(stashes(&dir).len(), 1);
+    assert!(text_of(&dir, "a.txt").contains("<<<<<<<"));
+    click(&mut h, Role::Button, "Yes");
+    wait_for(&mut h, "the conflicts dialog", |h| {
+        h.query_all_by_label_contains("Choose theirs")
+            .next()
+            .is_some()
+    });
+    // Nothing of the stash starts while it is up.
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::ALT, Key::ArrowUp);
+    h.step();
+    assert!(!h.state().is_stash_busy());
+    h.get_by_label_contains("Choose theirs").click();
+    wait_for(&mut h, "the question whether to commit", |h| {
+        has(h, Role::Button, "No")
+    });
+    click(&mut h, Role::Button, "No");
+    settle(&mut h);
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+    assert_eq!(run(&dir, &["ls-files", "-u"]), "");
+    assert_eq!(stashes(&dir).len(), 1, "the stash is kept");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_conflicts_of_an_apply_in_the_stash_window_are_offered_in_the_main_one() {
+    let (dir, conf) = make_stash_clash("st-window-conflict");
+    let mut h = open_configured(&conf, &dir);
+    click(&mut h, Role::Button, "Manage stashes");
+    stash_button(&mut h, "Apply Selected Stash");
+    expect_stash_conflicts(&mut h);
+    click(&mut h, Role::Button, "No");
+    settle(&mut h);
+    assert_eq!(stashes(&dir).len(), 1);
+    assert!(text_of(&dir, "a.txt").contains("<<<<<<<"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_side_panel_applies_pops_opens_and_drops_stashes() {
+    let (dir, conf) = make_stash_repo("st-tree");
+    run(&dir, &["stash", "push", "-q", "-m", "first"]);
+    let mut h = open_configured(&conf, &dir);
+    let label = show_stash_nodes(&mut h, &dir);
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Apply stash");
+    wait_for(&mut h, "the stash applied", |_| {
+        text_of(&dir, "a.txt") == "changed\n"
+    });
+    wait_stashes(&mut h, &dir, 1);
+    run(&dir, &["checkout", "-q", "--", "a.txt"]);
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Pop stash");
+    wait_stashes(&mut h, &dir, 0);
+    wait_for(&mut h, "the node gone", |h| !has(h, Role::TreeItem, &label));
+
+    pick_from_menu(&mut h, Role::TreeItem, "Stashes", "Stash");
+    wait_stashes(&mut h, &dir, 1);
+    let label = format!("@{{0}}: {}", stashes(&dir)[0]);
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Open stash");
+    wait_for(&mut h, "the window on the stash", |h| {
+        h.state().window_titles() == ["Stash"]
+            && has(h, Role::Button, "Drop Selected Stash")
+            && !button_disabled(h, "Drop Selected Stash")
+    });
+    h.key_press(Key::Escape);
+    wait_for(&mut h, "the window closed", |h| {
+        h.state().window_titles().is_empty()
+    });
+
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Drop stash...");
+    click(&mut h, Role::CheckBox, "Don't show again");
+    click(&mut h, Role::Button, "Yes");
+    wait_stashes(&mut h, &dir, 0);
+    let saved = std::fs::read_to_string(conf.join("stash.txt")).unwrap();
+    assert!(saved.contains("drop_without_asking=yes"), "{saved}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_stash_list_that_changed_meanwhile_is_read_again_and_nothing_is_dropped() {
+    let (dir, conf) = make_stash_repo("st-changed");
+    run(&dir, &["stash", "push", "-q", "-m", "first"]);
+    let mut h = open_configured(&conf, &dir);
+    let label = show_stash_nodes(&mut h, &dir);
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Drop stash...");
+    wait_for_label(&mut h, Role::Button, "Yes");
+    write(&dir, "a.txt", "behind your back\n");
+    run(&dir, &["stash", "push", "-q", "-m", "second"]);
+    click(&mut h, Role::Button, "Yes");
+    expect_message(&mut h, "list changed");
+    assert_eq!(stashes(&dir).len(), 2);
+    let newest = format!("@{{0}}: {}", stashes(&dir)[0]);
+    wait_for_label(&mut h, Role::TreeItem, &newest);
+
+    // The same in the window, for a pop-like action there.
+    pick_from_menu(&mut h, Role::TreeItem, &newest, "Open stash");
+    wait_for(&mut h, "the window", |h| {
+        has(h, Role::Button, "Apply Selected Stash") && !button_disabled(h, "Apply Selected Stash")
+    });
+    write(&dir, "a.txt", "once more\n");
+    run(&dir, &["stash", "push", "-q", "-m", "third"]);
+    click(&mut h, Role::Button, "Apply Selected Stash");
+    wait_for_label(&mut h, Role::Button, "OK");
+    wait_for(&mut h, "the report", |h| {
+        h.query_all_by_label_contains("list changed")
+            .next()
+            .is_some()
+    });
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A, "nothing was applied");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn tags(dir: &Path) -> Vec<String> {
+    run(dir, &["tag", "--list"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn origin_of(dir: &Path) -> PathBuf {
+    PathBuf::from(run(dir, &["remote", "get-url", "origin"]).trim())
+}
+
+/// Right click `subject` in the grid and open "Create new tag here...".
+fn create_tag_here(h: &mut Harness<'_, GitExtApp>, subject: &str) {
+    settle(h);
+    right_click(h, (Role::ListItem, subject));
+    click(h, Role::MenuItem, "Create new tag here...");
+    wait_for_label(h, Role::TextInput, "Tag name");
+}
+
+fn pick_tag_kind(h: &mut Harness<'_, GitExtApp>, kind: &str) {
+    click(h, Role::ComboBox, "Type of tag");
+    h.get_by_label(kind).click();
+    settle(h);
+}
+
+fn submit_tag(h: &mut Harness<'_, GitExtApp>, done: impl Fn() -> bool) {
+    wait_for(h, "an enabled button", |h| {
+        !button_disabled(h, "Create tag")
+    });
+    click(h, Role::Button, "Create tag");
+    wait_for(h, "the tag", |h| !h.state().is_tag_busy() && done());
+    wait_for(h, "the dialog closed", |h| {
+        !has(h, Role::TextInput, "Tag name")
+    });
+}
+
+#[test]
+fn tags_of_each_kind_are_created_checked_moved_and_pushed() {
+    let (mut h, dir) = open_branch_fixture("tag-create");
+    let license = commit_hex(&dir, "Add license");
+
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "bad name");
+    wait_for(&mut h, "the refusal", |h| {
+        h.query_all_by_label_contains("is not valid tag name")
+            .next()
+            .is_some()
+            && button_disabled(h, "Create tag")
+    });
+    replace_text(&mut h, "Tag name", "v1.0");
+    wait_for(&mut h, "the refusal", |h| {
+        h.query_all_by_label_contains("already exists")
+            .next()
+            .is_some()
+    });
+    // "Force" allows the name of a tag that is there.
+    click(&mut h, Role::CheckBox, "Force");
+    wait_for(&mut h, "an enabled button", |h| {
+        !button_disabled(h, "Create tag")
+    });
+    click(&mut h, Role::CheckBox, "Force");
+    replace_text(&mut h, "Tag name", "light");
+    submit_tag(&mut h, || tags(&dir).contains(&"light".to_owned()));
+    assert_eq!(run(&dir, &["cat-file", "-t", "light"]).trim(), "commit");
+    assert_eq!(run(&dir, &["rev-parse", "light"]).trim(), license.trim());
+
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "noted");
+    pick_tag_kind(&mut h, "Annotated tag");
+    h.get_by_role_and_label(Role::MultilineTextInput, "Message")
+        .click();
+    h.step();
+    h.get_by_role_and_label(Role::MultilineTextInput, "Message")
+        .type_text("A note on it");
+    h.run();
+    submit_tag(&mut h, || tags(&dir).contains(&"noted".to_owned()));
+    let object = run(&dir, &["cat-file", "tag", "noted"]);
+    assert!(object.contains("A note on it"), "{object}");
+
+    // Signed, with an SSH key, the configured one and a named one.
+    let key = dir.join(".git/test-key");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(&key)
+        .status()
+        .expect("ssh-keygen");
+    assert!(made.success());
+    let key = key.to_str().unwrap().to_owned();
+    run(&dir, &["config", "gpg.format", "ssh"]);
+    run(&dir, &["config", "user.signingkey", &key]);
+    let signed = |tag: &str| run(&dir, &["cat-file", "tag", tag]).contains("BEGIN SSH SIGNATURE");
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "signed");
+    pick_tag_kind(&mut h, "Sign with default GPG");
+    submit_tag(&mut h, || tags(&dir).contains(&"signed".to_owned()));
+    assert!(signed("signed"));
+    run(&dir, &["config", "--unset", "user.signingkey"]);
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "signed-with");
+    pick_tag_kind(&mut h, "Sign with specific GPG");
+    replace_text(&mut h, "Specific Key Id", &key);
+    submit_tag(&mut h, || tags(&dir).contains(&"signed-with".to_owned()));
+    assert!(signed("signed-with"));
+
+    // A revision the history does not name is left to git.
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "parent");
+    replace_text(&mut h, "Create tag at this revision", "main~1");
+    submit_tag(&mut h, || tags(&dir).contains(&"parent".to_owned()));
+    assert_eq!(
+        run(&dir, &["rev-parse", "parent"]),
+        run(&dir, &["rev-parse", "main~1"])
+    );
+
+    // Move a tag and push it.
+    let other = commit_hex(&dir, "Add lines");
+    create_tag_here(&mut h, "Add lines");
+    replace_text(&mut h, "Tag name", "light");
+    click(&mut h, Role::CheckBox, "Force");
+    click(&mut h, Role::CheckBox, "Push tag to 'origin'");
+    let origin = origin_of(&dir);
+    submit_tag(&mut h, || {
+        run(&origin, &["tag", "--list", "light"]).trim() == "light"
+    });
+    assert_eq!(run(&origin, &["rev-parse", "light"]).trim(), other.trim());
+    wait_for(&mut h, "the process window closed", |h| {
+        h.state().process_log().is_none()
+    });
+
+    // Ctrl+T and the Commands menu open the same dialog; Escape does nothing.
+    let before = tags(&dir);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    replace_text(&mut h, "Tag name", "never");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(!has(&h, Role::TextInput, "Tag name"));
+    command_menu(&mut h, "Create tag...");
+    wait_for_label(&mut h, Role::TextInput, "Tag name");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(tags(&dir), before);
+    clean_up("tag-create", dir);
+}
+
+#[test]
+fn tags_are_shown_pushed_and_deleted_from_the_side_panel_and_menus() {
+    let (mut h, dir) = open_branch_fixture("tag-tree");
+    let origin = origin_of(&dir);
+    let tag = "refs/tags/v1.0";
+
+    // The message of an annotated tag is below its commit's.
+    click(&mut h, Role::TreeItem, tag);
+    wait_for(&mut h, "the tag's message", |h| {
+        h.query_all_by_label("v1.0: Release 1.0").next().is_some()
+    });
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Show tag details...");
+    wait_for(&mut h, "the details", |h| {
+        h.query_all_by_label_contains("Commit:").next().is_some()
+    });
+    assert!(
+        h.query_all_by_label_contains("Release 1.0")
+            .next()
+            .is_some()
+    );
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Checkout tag revision...");
+    wait_for_label(&mut h, Role::Button, "Checkout");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Create branch...");
+    wait_for_label(&mut h, Role::TextInput, "Branch name");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+
+    for (item, button) in [
+        ("Merge into current branch...", "Merge"),
+        ("Reset current branch to here...", "OK"),
+    ] {
+        pick_from_menu(&mut h, Role::TreeItem, tag, item);
+        wait_for_label(&mut h, Role::Button, button);
+        h.key_press(Key::Escape);
+        settle(&mut h);
+        assert!(!has(&h, Role::Button, button), "{item}");
+    }
+
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Push tag...");
+    click(&mut h, Role::Button, "Push");
+    wait_for(&mut h, "the pushed tag", |h| {
+        !h.state().is_tag_busy() && run(&origin, &["tag", "--list"]).contains("v1.0")
+    });
+    wait_for(&mut h, "the process window closed", |h| {
+        h.state().process_log().is_none()
+    });
+
+    // Escape leaves it alone.
+    click(&mut h, Role::TreeItem, tag);
+    h.key_press(Key::Delete);
+    wait_for_label(&mut h, Role::TextInput, "Select tags");
+    assert_eq!(value_of(&h, "Select tags"), "v1.0");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(tags(&dir).contains(&"v1.0".to_owned()));
+
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Delete tag...");
+    wait_for_label(&mut h, Role::TextInput, "Select tags");
+    click(
+        &mut h,
+        Role::CheckBox,
+        "Delete tag also from the following remote:",
+    );
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "the tag gone on both sides", |h| {
+        !h.state().is_tag_busy()
+            && !tags(&dir).contains(&"v1.0".to_owned())
+            && run(&origin, &["tag", "--list"]).trim().is_empty()
+    });
+    wait_for(&mut h, "the node gone", |h| !has(h, Role::TreeItem, tag));
+
+    // Several at once, from the Commands menu; an unknown name is refused.
+    run(&dir, &["tag", "one"]);
+    run(&dir, &["tag", "two"]);
+    h.key_press(Key::F5);
+    wait_for_label(&mut h, Role::TreeItem, "refs/tags/two");
+    command_menu(&mut h, "Delete tag...");
+    replace_text(&mut h, "Select tags", "one nope");
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "the refusal", |h| {
+        h.query_all_by_label_contains("is not a tag")
+            .next()
+            .is_some()
+    });
+    replace_text(&mut h, "Select tags", "one two");
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "both gone", |h| {
+        !h.state().is_tag_busy() && tags(&dir) == ["v0.1"]
+    });
+    clean_up("tag-tree", dir);
+}
+
+#[test]
+fn the_other_menus_reach_stashes_and_tags() {
+    let (dir, conf) = make_stash_repo("st-menus");
+    run(&dir, &["stash", "push", "-q", "-m", "older"]);
+    write(&dir, "a.txt", "newer\n");
+    run(&dir, &["stash", "push", "-q", "-m", "newer"]);
+    write(&dir, "a.txt", "now\n");
+    write(&conf, "stash.txt", "show_count=yes\n");
+    let mut h = open_configured(&conf, &dir);
+
+    // "Create a stash..." opens on the working directory, "Manage stashes..." on the newest.
+    stash_menu(&mut h, "Create a stash...");
+    wait_for(&mut h, "the working directory", |h| {
+        has(h, Role::Button, "Stash all changes")
+            && !button_disabled(h, "Stash all changes")
+            && button_disabled(h, "Apply Selected Stash")
+    });
+    close_stash_window(&mut h);
+    stash_menu(&mut h, "Manage stashes...");
+    let applies = |h: &Harness<'_, GitExtApp>| !button_disabled(h, "Apply Selected Stash");
+    wait_for(&mut h, "the newest stash", applies);
+    // Ctrl+P and Ctrl+N walk the list: one older, then back past the newest.
+    let subject = stashes(&dir)[1].clone();
+    let older = format!("@{{1}}: {subject}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    wait_for(&mut h, "the older stash", |h| {
+        h.query_all_by_value(&older).next().is_some()
+    });
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    wait_for(&mut h, "the working directory", |h| !applies(h));
+    close_stash_window(&mut h);
+
+    double_click(&mut h, (Role::TreeItem, "Stashes"));
+    pick_from_menu(&mut h, Role::TreeItem, "Stashes", "Manage stashes...");
+    wait_for(&mut h, "the window", |h| {
+        h.state().window_titles() == ["Stash"]
+    });
+    wait_for_label(&mut h, Role::Button, "Stash all changes");
+    close_stash_window(&mut h);
+    run(&dir, &["add", "a.txt"]);
+    pick_from_menu(&mut h, Role::TreeItem, "Stashes", "Stash staged");
+    wait_stashes(&mut h, &dir, 3);
+
+    write(&dir, "a.txt", "from the grid\n");
+    h.key_press(Key::F5);
+    wait_for_label(&mut h, Role::ListItem, WORK_TREE_ROW);
+    pick_from_menu(&mut h, Role::ListItem, WORK_TREE_ROW, "Stash");
+    wait_stashes(&mut h, &dir, 4);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+
+    // The grid menu offers to delete the tags of its commit.
+    run(&dir, &["tag", "here"]);
+    h.key_press(Key::F5);
+    wait_for_label(&mut h, Role::TreeItem, "refs/tags/here");
+    settle(&mut h);
+    right_click(&mut h, (Role::ListItem, "Base"));
+    pick_from_submenu(&mut h, "Delete tag...", "here");
+    wait_for_label(&mut h, Role::TextInput, "Select tags");
+    assert_eq!(value_of(&h, "Select tags"), "here");
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "the tag gone", |h| {
+        !h.state().is_tag_busy() && tags(&dir).is_empty()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn close_stash_window(h: &mut Harness<'_, GitExtApp>) {
+    h.key_press(Key::Escape);
+    wait_for(h, "the window closed", |h| {
+        h.state().window_titles().is_empty()
+    });
+    settle(h);
 }
