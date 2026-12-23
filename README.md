@@ -24,7 +24,7 @@ gitextrust brings the Git Extensions browse window and its main dialogs to Linux
 written in Rust with [egui](https://github.com/emilk/egui). It runs your installed `git` for every
 repository operation.
 
-- **Small:** the portable release build is a single binary of about 15 MB that needs glibc 2.28 or
+- **Small:** the portable release build is a single binary of about 19 MB that needs glibc 2.28 or
   newer.
 - **Quick on big histories:** a 23,000-commit log is read and laid out in about 0.16 s
   (`gitextrust --bench-load`, on the author's desktop).
