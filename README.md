@@ -45,7 +45,6 @@ follow it, so you will also see entries for things that do nothing yet: menu ent
 and toolbar buttons say "not implemented yet" in their tooltips. Still missing, among others:
 
 - creating a repository
-- pushing multiple branches at once
 - submodule management
 
 ## What works today
@@ -182,6 +181,9 @@ answer it is light.
 - **Pull button** with a default action you choose (merge, rebase, fetch or fetch all), and the Pull
   (Ctrl+Down) and Push (Ctrl+Up) dialogs.
 - Push of branches and tags, setting the upstream, force with lease, and deleting remote branches.
+- "Push multiple branches": update, create, force or delete several remote branches in one go. The
+  remote is asked for its branches; force and delete only go through while a branch is still where
+  the list showed it, and deleting asks first.
 - After a rejected push, an offer to pull and push again or to force with lease.
 - A window with the progress and log of the running command, which you can abort.
 - **Passwords and passphrases** are asked for in the app and never stored; your own credential and

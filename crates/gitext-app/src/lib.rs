@@ -47,6 +47,7 @@
 //! | `op_prefs` | what those dialogs remember |
 //! | `settings_dialog` | the Settings dialog: its pages, and git's configuration by level |
 //! | `settings_ops` | what it opens with, saving it and taking it over in the windows |
+//! | `push_multiple` | the "Push multiple branches" page of the push dialog |
 //! | [`bench`] | headless load benchmark (`gitextrust --bench-load PATH`) |
 //!
 //! # State machine
@@ -87,6 +88,7 @@ mod operation_notice;
 mod ops;
 mod process_dialog;
 mod process_runner;
+mod push_multiple;
 mod quit;
 mod rebase_dialog;
 mod remote_dialogs;

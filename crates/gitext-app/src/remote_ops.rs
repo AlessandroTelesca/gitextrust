@@ -15,9 +15,10 @@ use std::thread::JoinHandle;
 
 use egui::{Context, ViewportId};
 use gitext_git::{
-    BranchInfo, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner, ProgressEvent, PullMode,
-    PullOptions, PushOptions, PushStatus, RejectReason, Remote, RemoteContext, StatusOptions,
-    TagMode, Unfinished, fetch, list_branches, list_remotes, prune_remote, pull, push,
+    BranchInfo, BranchPush, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner, ObjectId,
+    ProgressEvent, PullMode, PullOptions, PushOptions, PushResult, PushStatus, PushedRef,
+    RejectReason, Remote, RemoteContext, StatusOptions, TagMode, Unfinished, fetch, list_branches,
+    list_remotes, prune_remote, pull, push, push_branches, push_destination_heads,
     redact_passwords, status, unfinished,
 };
 use gitext_ui::Icon;
@@ -28,6 +29,7 @@ use crate::config::{ConfigDir, PullAction, RejectedAction, RemotePrefs};
 use crate::dialogs;
 use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Wake, Window};
+use crate::push_multiple::Listing;
 use crate::rebase_dialog::{self, Cut, OwnCut};
 use crate::remote_dialogs::{DialogOutcome, RemoteDialog};
 use crate::remotes_ops::RemotesCommand;
@@ -277,6 +279,8 @@ pub(crate) enum PushWhat {
     },
     /// One tag, or all of them.
     Tag(Option<String>),
+    /// The rows chosen on "Push multiple branches".
+    Multiple(Vec<BranchPush>),
 }
 
 /// What the push dialog asks for.
@@ -293,6 +297,7 @@ pub(crate) struct PushPlan {
     pub(crate) new_branch_accepted: bool,
     pub(crate) tracking_answered: bool,
     pub(crate) force_answered: bool,
+    pub(crate) delete_answered: bool,
     /// The push is repeated after a pull: a second rejection is not answered without asking.
     pub(crate) retried: bool,
 }
@@ -391,6 +396,8 @@ fn push_options(plan: &PushPlan) -> PushOptions {
             options.refspecs = vec![(full.clone(), full)];
         }
         PushWhat::Tag(None) => options.tags = true,
+        // Not pushed through these options.
+        PushWhat::Multiple(_) => {}
     }
     options
 }
@@ -422,6 +429,35 @@ fn command_line(job: &Job, ff_only: bool) -> String {
                 plan.source,
                 tag_flag(plan.tags)
             )
+        }
+        Job::Push(PushPlan {
+            what: PushWhat::Multiple(branches),
+            destination,
+            ..
+        }) => {
+            let mut leases = String::new();
+            let mut refspecs = String::new();
+            for branch in branches {
+                let full = format!("refs/heads/{}", branch.destination());
+                let mut lease = |expected: Option<&ObjectId>| {
+                    let expected = expected.map(|id| id.short(10)).unwrap_or_default();
+                    leases += &format!(" --force-with-lease={full}:{expected}");
+                };
+                match branch {
+                    BranchPush::Update { from, .. } => {
+                        refspecs += &format!(" refs/heads/{from}:{full}");
+                    }
+                    BranchPush::Overwrite { from, expected, .. } => {
+                        lease(expected.as_ref());
+                        refspecs += &format!(" refs/heads/{from}:{full}");
+                    }
+                    BranchPush::Delete { expected, .. } => {
+                        lease(Some(expected));
+                        refspecs += &format!(" :{full}");
+                    }
+                }
+            }
+            format!("git push --no-follow-tags{leases} {destination}{refspecs}")
         }
         Job::Push(plan) => {
             let options = push_options(plan);
@@ -478,6 +514,11 @@ pub(crate) struct Done {
     /// The auto stash could not be applied again and is still in the stash list.
     stash_kept: bool,
     upstream_removed: bool,
+    /// What became of each branch of a push of several.
+    report: Option<String>,
+    /// The destination of "Push multiple branches" and what was read of it, which is not a
+    /// command of the process window.
+    listing: Option<(String, Result<Listing, String>)>,
 }
 
 fn stash_count(runner: &GitRunner) -> usize {
@@ -666,6 +707,15 @@ impl JobRunner {
                 done.success = result.success();
                 done.upstream_removed = !done.success && result.upstream_was_removed();
             }
+            Job::Push(PushPlan {
+                what: PushWhat::Multiple(branches),
+                destination,
+                ..
+            }) => {
+                let result = push_branches(runner, destination, branches, context, emit)?;
+                done.success = result.success();
+                done.report = report(&result);
+            }
             Job::Push(plan) => {
                 let result = push(runner, &push_options(plan), context, emit)?;
                 done.success = result.success();
@@ -715,6 +765,36 @@ impl JobRunner {
     }
 }
 
+/// What became of each branch of a push, in words.
+fn report(result: &PushResult) -> Option<String> {
+    let line = |pushed: &PushedRef| {
+        let name = pushed.remote.strip_prefix("refs/heads/");
+        let name = name.unwrap_or(&pushed.remote);
+        let what = match pushed.status {
+            PushStatus::FastForward => format!("updated ({})", pushed.summary),
+            PushStatus::Forced => format!("overwritten ({})", pushed.summary),
+            PushStatus::New => "created".to_owned(),
+            PushStatus::Deleted => "deleted".to_owned(),
+            PushStatus::UpToDate => "already up to date".to_owned(),
+            PushStatus::Rejected(reason) => {
+                let why = match reason {
+                    RejectReason::NonFastForward | RejectReason::FetchFirst => {
+                        "the remote has commits that the local branch lacks"
+                    }
+                    RejectReason::StaleInfo => {
+                        "the branch on the remote changed after the list was read"
+                    }
+                    _ => pushed.reason.as_deref().unwrap_or(&pushed.summary),
+                };
+                format!("REJECTED: {why}")
+            }
+        };
+        format!("{name}: {what}")
+    };
+    let lines: Vec<String> = result.refs.iter().map(line).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// A question asked before, between or after commands.
 enum Question {
     FetchPrune {
@@ -732,6 +812,7 @@ enum Question {
     Tracking(PushPlan),
     ForceWithLease(PushPlan),
     ForceTags(PushPlan),
+    DeleteListed(PushPlan),
     Rejected {
         plan: PushPlan,
         merge_commit: bool,
@@ -766,6 +847,8 @@ struct Session {
     drawn: bool,
     /// Local branches to delete once this session is over.
     then_delete: Vec<String>,
+    /// The destination whose branches are being read for the push dialog.
+    reading: Option<String>,
 }
 
 /// What the app has to do after [`RemoteOps::poll`] or [`RemoteOps::show`].
@@ -919,6 +1002,7 @@ impl RemoteOps {
             question: None,
             drawn: false,
             then_delete: Vec::new(),
+            reading: None,
         };
         let (runner, work_tree, tx, wake) = (
             session.runner.clone(),
@@ -1085,6 +1169,9 @@ impl RemoteOps {
             DialogOutcome::ManageRemotes { remote, push } => {
                 // The dialog is put aside until the remotes are done with.
                 if let Some(mut session) = self.session.take() {
+                    if session.reading.is_some() {
+                        self.runner.cancel();
+                    }
                     self.parked = session
                         .dialog
                         .take()
@@ -1235,9 +1322,18 @@ impl RemoteOps {
         }
         if !plan.force_answered && plan.force == ForceMode::Force {
             session.question = Some(match plan.what {
-                PushWhat::Branch { .. } => Question::ForceWithLease(plan),
                 PushWhat::Tag(_) => Question::ForceTags(plan),
+                _ => Question::ForceWithLease(plan),
             });
+            return;
+        }
+        if !plan.delete_answered
+            && let PushWhat::Multiple(branches) = &plan.what
+            && branches
+                .iter()
+                .any(|b| matches!(b, BranchPush::Delete { .. }))
+        {
+            session.question = Some(Question::DeleteListed(plan));
             return;
         }
         self.start(Job::Push(plan), out);
@@ -1286,6 +1382,9 @@ impl RemoteOps {
                 Job::Pull { .. } | Job::Prune(_) => "Aborted",
             },
         };
+        if session.reading.take().is_some() {
+            self.runner.cancel();
+        }
         let runner = session.runner.clone();
         let current = session.data.current.clone();
         let wake = Arc::clone(&session.wake);
@@ -1307,11 +1406,74 @@ impl RemoteOps {
         }
     }
 
-    /// The command in the process window ended.
+    /// Keep the reading of a remote's branches in step with the push dialog: start the one it
+    /// waits for, give up one it no longer does.
+    fn read_heads(&mut self) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        // The runner belongs to the command.
+        if session.job.is_some() {
+            return;
+        }
+        let wanted = session.dialog.as_mut().and_then(RemoteDialog::heads_wanted);
+        if let Some((destination, false)) = &wanted
+            && session.reading.as_ref() == Some(destination)
+        {
+            return;
+        }
+        if session.reading.take().is_some() {
+            self.runner.cancel();
+        }
+        let Some((destination, _)) = wanted else {
+            return;
+        };
+        // A process window that is still open goes first.
+        if self.runner.has_window() {
+            return;
+        }
+        let remote = session.data.has_remote(&destination);
+        let (runner, work_tree) = (session.runner.clone(), session.work_tree.clone());
+        let wake = Arc::clone(&session.wake);
+        let of = destination.clone();
+        let spawned = self
+            .runner
+            .start("git-remote-heads", None, wake, move |context, emit| {
+                let read = push_destination_heads(&runner, &of, &context, emit).and_then(|heads| {
+                    // Again: a push may have moved the tracking branches.
+                    let data = RemoteData::load(&runner, &work_tree)?;
+                    Ok(Listing::new(&data, remote.then_some(of.as_str()), heads))
+                });
+                let listing = read.map_err(|e| redact_passwords(&e.to_string()).into_owned());
+                Done {
+                    listing: Some((of, listing)),
+                    ..Done::default()
+                }
+            });
+        if let Some(dialog) = &mut session.dialog {
+            dialog.heads_started();
+            match spawned {
+                Ok(()) => session.reading = Some(destination),
+                Err(e) => dialog.heads_read(&destination, Err(e)),
+            }
+        }
+    }
+
+    /// The command in the process window ended, or the reading of a remote's branches.
     fn finished(&mut self, done: Done, out: &mut Outcome) {
         let Some(session) = &mut self.session else {
             return;
         };
+        if let Some((destination, listing)) = done.listing {
+            session.reading = None;
+            if let Some(dialog) = &mut session.dialog {
+                dialog.heads_read(&destination, listing);
+            }
+            return;
+        }
+        if let Some(report) = &done.report {
+            self.runner.note(report);
+        }
         let Some(job) = session.job.take() else {
             return;
         };
@@ -1339,6 +1501,15 @@ impl RemoteOps {
             Job::Push(plan) => {
                 if done.success {
                     session.dialog = None;
+                } else if matches!(plan.what, PushWhat::Multiple(_)) {
+                    // No offer to pull, which is for one branch. Some branches may have gone
+                    // through: the rows are read again, once the process window is closed. A
+                    // push that did not reach the branches leaves them as they are.
+                    if (done.report.is_some() || done.cancelled)
+                        && let Some(dialog) = &mut session.dialog
+                    {
+                        dialog.heads_stale();
+                    }
                 } else if done.rejected {
                     // One pull and push without asking: where git pushes need not be where it
                     // pulls from (`pushurl`), and then this would go round for ever.
@@ -1491,6 +1662,7 @@ impl RemoteOps {
             self.answered(answer, &mut out);
             ctx.request_repaint();
         }
+        self.read_heads();
         self.drop_finished(&mut out);
         out
     }
@@ -1596,6 +1768,13 @@ impl RemoteOps {
                         plan.retried = false;
                         self.start(Job::Push(plan), out);
                     }
+                }
+            }
+            Some(Question::DeleteListed(mut plan)) => {
+                // "No" goes back to the dialog, with the choices as they were.
+                if yes {
+                    plan.delete_answered = true;
+                    self.advance_push(plan, out);
                 }
             }
             Some(Question::DeleteUnmerged(plan)) => {
@@ -1767,6 +1946,30 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
                     ("Cancel", true),
                 ],
                 0,
+            )
+        }
+        Question::DeleteListed(plan) => {
+            let PushWhat::Multiple(branches) = &plan.what else {
+                return Some(None);
+            };
+            let names: Vec<&str> = branches
+                .iter()
+                .filter(|b| matches!(b, BranchPush::Delete { .. }))
+                .map(BranchPush::destination)
+                .collect();
+            dialogs::choose(
+                ctx,
+                "Delete remote branches",
+                &format!(
+                    "Delete these branches on {}?\n\n{}\n\nThis cannot be undone from this \
+                     dialog. Deleting a branch can cause commits to be deleted too!",
+                    redact_passwords(&plan.destination),
+                    names.join("\n")
+                ),
+                Icon::Warning,
+                None,
+                &YES_NO,
+                1,
             )
         }
         Question::DeleteUnmerged(_) => dialogs::choose(

@@ -17,6 +17,7 @@ use crate::branch_dialogs::{
 };
 use crate::config::{PullAction, RemotePrefs};
 use crate::dialogs;
+use crate::push_multiple::{Listing, MultiPush};
 use crate::remote_ops::{
     ALL_REFS, ALL_REMOTES, DeletePlan, HEAD, PullPlan, PushPlan, PushWhat, RemoteData,
 };
@@ -63,6 +64,7 @@ pub(crate) struct PullDialog {
 enum PushTab {
     Branch,
     Tag,
+    Multiple,
 }
 
 pub(crate) struct PushDialog {
@@ -81,6 +83,10 @@ pub(crate) struct PushDialog {
     replace_tracking: bool,
     tag: String,
     force_tags: bool,
+    /// The "Push multiple branches" page.
+    multiple: MultiPush,
+    /// The URL box has the keyboard: what it holds is not yet what is asked.
+    typing_url: bool,
 }
 
 pub(crate) struct DeleteRemoteDialog {
@@ -130,6 +136,34 @@ impl RemoteDialog {
             Self::Pull(d) => d.reload(data),
             Self::Push(d) => d.reload(data),
             Self::Delete(_) => {}
+        }
+    }
+
+    /// The remote or URL whose branches the push dialog waits for, and whether reading them
+    /// has yet to start.
+    pub(crate) fn heads_wanted(&mut self) -> Option<(String, bool)> {
+        match self {
+            Self::Push(d) => d.heads_wanted(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn heads_started(&mut self) {
+        if let Self::Push(d) = self {
+            d.multiple.started();
+        }
+    }
+
+    pub(crate) fn heads_read(&mut self, destination: &str, listing: Result<Listing, String>) {
+        if let Self::Push(d) = self {
+            d.multiple.read(destination, listing);
+        }
+    }
+
+    /// The remote's branches changed: what was read of them is old.
+    pub(crate) fn heads_stale(&mut self) {
+        if let Self::Push(d) = self {
+            d.multiple.stale();
         }
     }
 
@@ -526,6 +560,8 @@ impl PushDialog {
             replace_tracking: false,
             tag: String::new(),
             force_tags: false,
+            multiple: MultiPush::default(),
+            typing_url: false,
         };
         dialog.propose();
         dialog
@@ -548,10 +584,37 @@ impl PushDialog {
             self.remote = Self::default_remote(data);
         }
         self.data = Arc::clone(data);
+        // A remote may lead elsewhere now.
+        self.multiple = MultiPush::default();
         if proposed {
             self.proposed = Default::default();
         }
         self.propose();
+    }
+
+    /// The remote's name, or the URL.
+    fn destination(&self) -> &str {
+        if self.to_url {
+            self.url.trim()
+        } else {
+            self.remote.trim()
+        }
+    }
+
+    fn heads_wanted(&mut self) -> Option<(String, bool)> {
+        if self.tab != PushTab::Multiple {
+            // As in GE, going to the page reads it anew.
+            self.multiple = MultiPush::default();
+            return None;
+        }
+        if !(self.to_url && self.typing_url) {
+            // A remote's name that is half typed is nothing to ask.
+            let known = self.to_url || self.data.has_remote(self.remote.trim());
+            let destination = if known { self.destination() } else { "" };
+            let destination = destination.to_owned();
+            self.multiple.set_destination(&destination);
+        }
+        self.multiple.wanted()
     }
 
     /// `BranchSelectedValueChanged`: the remote branch name follows the branch and the remote.
@@ -614,6 +677,7 @@ impl PushDialog {
                         )
                         .labelled_by(radio.id);
                     submit |= url.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    self.typing_url = url.has_focus();
                 });
             });
         });
@@ -633,11 +697,16 @@ impl PushDialog {
                 "Push tags",
                 "Push tags to remote repository",
             ),
-            (None, "Push multiple branches", "Not implemented yet"),
+            (
+                Some(PushTab::Multiple),
+                "Push multiple branches",
+                "Push or delete several branches at once",
+            ),
         ];
         // The page starts where the headers end.
         let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
-        let slot = dialogs::tab_bar(ui, &tabs, &mut self.tab, false, false);
+        let reading = self.tab == PushTab::Multiple && self.multiple.is_reading();
+        let slot = dialogs::tab_bar(ui, &tabs, &mut self.tab, reading, false);
         let page = Frame::NONE
             .stroke(Stroke::new(1.0, palette().control_border))
             .inner_margin(Margin::same(8))
@@ -648,6 +717,11 @@ impl PushDialog {
                 match self.tab {
                     PushTab::Branch => submit |= self.branch_tab(ui),
                     PushTab::Tag => submit |= self.tag_tab(ui),
+                    PushTab::Multiple => {
+                        // What the window leaves beside the rest of the dialog.
+                        let height = ui.ctx().content_rect().height() - 340.0;
+                        self.multiple.show(ui, height.clamp(90.0, 220.0));
+                    }
                 }
             });
         ui.spacing_mut().item_spacing.y = spacing;
@@ -671,7 +745,13 @@ impl PushDialog {
                     let button =
                         egui::Button::image_and_text(icons::image(ui.ctx(), Icon::ArrowUp), "Push")
                             .min_size(size);
-                    submit |= ui.add(button).clicked();
+                    // Rows that clash are chosen too: the push says what is wrong.
+                    let nothing = self.tab == PushTab::Multiple
+                        && self
+                            .multiple
+                            .pushes(self.destination())
+                            .is_ok_and(|p| p.is_empty());
+                    submit |= ui.add_enabled(!nothing, button).clicked();
                 });
             },
         );
@@ -851,6 +931,11 @@ impl PushDialog {
                 let tag = (tag != ALL_REFS).then(|| tag.to_owned());
                 (PushWhat::Tag(tag), force)
             }
+            PushTab::Multiple => match self.multiple.pushes(destination) {
+                Ok(branches) if branches.is_empty() => return DialogOutcome::Open,
+                Ok(branches) => (PushWhat::Multiple(branches), ForceMode::None),
+                Err(why) => return DialogOutcome::Refuse("Push", why),
+            },
         };
         DialogOutcome::Push(PushPlan {
             destination: destination.to_owned(),
@@ -861,6 +946,7 @@ impl PushDialog {
             new_branch_accepted: false,
             tracking_answered: false,
             force_answered: false,
+            delete_answered: false,
             retried: false,
         })
     }
