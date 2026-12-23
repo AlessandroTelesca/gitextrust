@@ -70,7 +70,7 @@ bundled files are modified versions.
 | `removed.png` | `Icon::Removed` | `minus.png` |
 | `star.png` | `Icon::Star` | `star.png` |
 
-**Modified or composite icons.** These 38 files have no pixel-identical Fugue icon: they are
+**Modified or composite icons.** These 39 files have no pixel-identical Fugue icon: they are
 recoloured, redrawn or combined versions made by the Avalonia/Git Extensions authors, and the original
 authors' `NOTICE.md` states that all shipped icons come from the sets in the table above (Fugue,
 FatCow, LED, Octicons, Boolean, Clean 3D), with the non-commercial ones replaced. Their individual source
@@ -80,6 +80,7 @@ is not recorded upstream. The branch icons (`branch*.png`) descend from the LED 
 | File | Variant |
 | --- | --- |
 | `open_repo.png` | `Icon::OpenRepo` |
+| `clone_repo.png` | `Icon::CloneRepoGit` (upstream `CloneRepoGit.png`) |
 | `refresh.png` | `Icon::Refresh` |
 | `commit_clean.png` | `Icon::CommitClean` |
 | `commit_dirty.png` | `Icon::CommitDirty` |

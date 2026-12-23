@@ -531,7 +531,18 @@ fn start_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
         }
     });
     menu_separator(ui);
-    menu_item(ui, None, "Clone repository...", None, false);
+    if menu_item(
+        ui,
+        Some(Icon::CloneRepoGit),
+        "Clone repository...",
+        None,
+        true,
+    )
+    .clicked()
+    {
+        actions.push(Action::Clone);
+        ui.close();
+    }
     menu_separator(ui);
     if menu_item(ui, None, "Exit", Some("Ctrl+Q"), true).clicked() {
         actions.push(Action::Exit);
@@ -1634,7 +1645,7 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
         p.dash_logo_fg,
     );
 
-    // Start: create / open / clone (only Open works yet).
+    // Start: create / open / clone (creating does not work yet).
     ui.scope_builder(
         UiBuilder::new()
             .max_rect(start.shrink(20.0))
@@ -1644,7 +1655,9 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
             if dashboard_link(ui, Some(Icon::OpenRepo), "Open repository...", true).clicked() {
                 actions.push(Action::OpenDialog);
             }
-            dashboard_link(ui, Some(Icon::Remote), "Clone repository...", false);
+            if dashboard_link(ui, Some(Icon::CloneRepoGit), "Clone repository...", true).clicked() {
+                actions.push(Action::Clone);
+            }
         },
     );
     // Contribute: links to the project.

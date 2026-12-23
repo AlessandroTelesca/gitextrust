@@ -175,6 +175,8 @@ pub struct Palette {
     /// Tooltip background (`Info`, axaml:439) and text (axaml:440).
     pub tooltip_bg: Color32,
     pub tooltip_text: Color32,
+    /// Text on [`Self::tooltip_bg`] that says the input cannot work (the clone dialog's info line).
+    pub tooltip_error: Color32,
     /// Background of text boxes and other fields to type in.
     pub input_bg: Color32,
     /// egui's warning and error text (`ui.visuals()`).
@@ -471,6 +473,7 @@ pub const LIGHT: Palette = Palette {
     control_border: rgb(0xA0A0A0),
     tooltip_bg: rgb(0xFFFFE1),
     tooltip_text: rgb(0x000000),
+    tooltip_error: rgb(0xD00000), // derived: GE's red #FF0000 is 3.9:1
     input_bg: rgb(0xFFFFFF),
     warn_fg: rgb(0xA8A800),
     error_fg: rgb(0xFF0000),
@@ -626,6 +629,7 @@ pub const DARK: Palette = Palette {
     control_border: rgb(0x4A4A4A),               // axaml ControlBorder
     tooltip_bg: rgb(0x50503C),                   // axaml ToolTipBackground
     tooltip_text: rgb(0xC8C8C8),                 // derived: ToolTipForeground #BEBEBE is 4.4:1
+    tooltip_error: rgb(0xFFB4B4),                // derived: error_fg #FF7070 is 3.1:1
     input_bg: rgb(0x2E2E2E),                     // axaml TextInputBackground
     warn_fg: rgb(0xE5E510),                      // css AnsiTerminalYellowForeNormal
     error_fg: rgb(0xFF7070),                     // derived: red #FF0000 is 3.2:1
@@ -1213,6 +1217,7 @@ mod tests {
             text_on_selection on accent;
             link on window_bg panel_bg control_bg;
             tooltip_text on tooltip_bg;
+            tooltip_error on tooltip_bg;
             warn_fg on window_bg;
             error_fg on window_bg control_bg;
             close_hover_fg on close_hover_bg;

@@ -13,9 +13,12 @@
 //! | `branch_menu` | the branch entries of the context menus and of the toolbar's branch button |
 //! | `branch_dialogs` | the Create, Checkout, Delete and Rename branch dialogs |
 //! | `branch_ops` | the branch actions: their git commands and questions |
+//! | `clone_dialog` | the Clone dialog |
+//! | `clone_ops` | cloning: its git commands, questions and what follows |
 //! | `remote_dialogs` | the Pull, Push and Delete remote branch dialogs |
 //! | `remote_ops` | fetch, pull and push: their git commands and questions |
-//! | `process_dialog` | the window of a running fetch, pull or push, and the password prompt |
+//! | `process_dialog` | the window of a running fetch, pull, push or clone, and the password prompt |
+//! | `process_runner` | one git command on a thread with that window, its questions and Abort |
 //! | [`graph_paint`] | stroking `gitext-graph` rows with egui, graph column width |
 //! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
 //! | [`left_panel`] | branches / remotes / tags tree |
@@ -53,6 +56,8 @@ mod branch_dialogs;
 mod branch_menu;
 mod branch_ops;
 mod browse;
+mod clone_dialog;
+mod clone_ops;
 pub mod commit_info;
 mod commit_view;
 mod commit_window;
@@ -66,6 +71,7 @@ pub mod grid;
 mod history_window;
 pub mod left_panel;
 mod process_dialog;
+mod process_runner;
 mod remote_dialogs;
 mod remote_ops;
 pub mod repo;
@@ -85,6 +91,7 @@ use gitext_ui::{Icon, fonts, widgets};
 use appearance::{Appearance, SchemeReader};
 use artificial::{Artificial, is_artificial};
 use branch_ops::{BranchCommand, BranchOps};
+use clone_ops::CloneOps;
 use config::{ConfigDir, GridPrefs, PullAction, RecentRepos, ThemeChoice, WindowGeometry};
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
@@ -144,6 +151,7 @@ pub(crate) enum Action {
     ResetChanges(Artificial),
     Branch(BranchCommand),
     Remote(RemoteCommand),
+    Clone,
     Theme(ThemeChoice),
 }
 
@@ -173,6 +181,8 @@ pub struct GitExtApp {
     branches: BranchOps,
     /// The fetch, pull or push in progress.
     remotes: RemoteOps,
+    /// The clone dialog and its clone.
+    clone: CloneOps,
     /// The "Reset changes" question or command in progress.
     reset: ResetChanges,
     /// Whether the main window had the input focus at the last frame.
@@ -223,6 +233,7 @@ impl GitExtApp {
         let recent = RecentRepos::load(options.config_dir.clone());
         let branches = BranchOps::new(options.config_dir.clone());
         let remotes = RemoteOps::new(options.config_dir.clone());
+        let clone = CloneOps::new(options.config_dir.clone());
         let appearance = Appearance::new(options.config_dir.clone(), options.scheme_reader.clone());
         let pending_open = options
             .initial_path
@@ -245,6 +256,7 @@ impl GitExtApp {
             windows: windows::Windows::default(),
             branches,
             remotes,
+            clone,
             reset: ResetChanges::default(),
             was_focused: true,
         }
@@ -297,16 +309,23 @@ impl GitExtApp {
         self.remotes.is_busy()
     }
 
-    /// The output shown in the fetch, pull and push window, if it is open.
+    /// The output shown in the fetch, pull, push or clone window, if it is open.
     pub fn process_log(&self) -> Option<&str> {
-        self.remotes.log()
+        self.remotes.log().or_else(|| self.clone.log())
+    }
+
+    /// Whether a clone, or the listing of a repository's branches for the clone dialog, is
+    /// running.
+    pub fn is_clone_busy(&self) -> bool {
+        self.clone.is_busy()
     }
 
     /// The program git and ssh ask for passwords, instead of this one. For the headless tests,
     /// where this program is the test binary.
     #[doc(hidden)]
     pub fn set_askpass_program(&mut self, program: PathBuf) {
-        self.remotes.askpass = Some(program);
+        self.clone.set_askpass(program.clone());
+        self.remotes.runner.askpass = Some(program);
     }
 
     /// The titles of the open blame, file history and commit windows, oldest first.
@@ -393,6 +412,16 @@ impl GitExtApp {
                     if let Some(r) = &mut self.repo {
                         r.reload();
                         ctx.request_repaint();
+                    }
+                }
+                Action::Clone => {
+                    if !self.branches.is_active()
+                        && !self.remotes.is_active()
+                        && !self.reset.is_active()
+                        && self.dialog.is_none()
+                    {
+                        self.clone
+                            .open(ctx, self.repo.as_ref(), self.recent.paths());
                     }
                 }
                 Action::ClearRecent => self.recent.clear(),
@@ -501,8 +530,31 @@ impl GitExtApp {
         }
     }
 
+    fn after_clone_action(&mut self, ctx: &Context, outcome: clone_ops::Outcome) {
+        if let Some(keep) = outcome.keep_dialog_open {
+            self.remotes.set_keep_dialog_open(keep);
+            ctx.request_repaint();
+        }
+        if let Some(path) = outcome.cloned {
+            self.recent.push(&path);
+            ctx.request_repaint();
+        }
+        if let Some((title, text, icon)) = outcome.message {
+            self.dialog = Some(Dialog::Message {
+                title: title.to_owned(),
+                text,
+                icon,
+            });
+            ctx.request_repaint();
+        }
+        if let Some(path) = outcome.open {
+            self.apply(ctx, vec![Action::OpenPath(path)]);
+        }
+    }
+
     fn shortcuts(&self, ctx: &Context, actions: &mut Vec<Action>) {
         if self.dialog.is_some()
+            || self.clone.is_active()
             || self.branches.is_active()
             || self.remotes.is_active()
             || self.reset.is_active()
@@ -613,6 +665,10 @@ impl GitExtApp {
             .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
         let outcome = self.remotes.poll();
         self.after_remote_action(&ctx, outcome);
+        // Before anything draws: a text box would take the pasted clipboard.
+        self.clone.take_clipboard(&ctx);
+        let outcome = self.clone.poll();
+        self.after_clone_action(&ctx, outcome);
         self.select_head_initially(&ctx);
         let title = self.compute_title();
         if title != self.title {
@@ -651,12 +707,15 @@ impl GitExtApp {
         // when it is closed.
         if self.dialog.is_some() {
             self.remotes.hidden();
+            self.clone.hidden();
             self.show_dialog(&ctx, &mut actions);
         } else {
             let outcome = self.branches.show(&ctx, self.repo.as_ref());
             self.after_branch_action(&ctx, outcome);
             let outcome = self.remotes.show(&ctx);
             self.after_remote_action(&ctx, outcome);
+            let outcome = self.clone.show(&ctx, self.remotes.prefs.keep_dialog_open);
+            self.after_clone_action(&ctx, outcome);
             let outcome = self.reset.show(&ctx);
             if outcome.changed {
                 if let Some(r) = &mut self.repo {
@@ -735,6 +794,7 @@ impl eframe::App for GitExtApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.remotes.shutdown();
+        self.clone.shutdown();
         self.windows.save_messages();
         self.save_geometry();
     }
