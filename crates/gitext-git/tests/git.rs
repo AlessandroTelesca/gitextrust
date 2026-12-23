@@ -480,6 +480,53 @@ fn discovery_normal_subdirectory_and_non_repo() {
 }
 
 #[test]
+fn a_line_break_in_a_path_does_not_lead_to_another_repository() {
+    let holder = tempfile::tempdir().unwrap();
+    let root = holder.path().canonicalize().unwrap();
+    // Split at the line break, the first part is a repository of its own.
+    let (other, main) = (root.join("repo"), root.join("repo\nsecond"));
+    let linked = root.join("linked");
+    let git = |dir: &Path, args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command.args(["-c", "user.name=a", "-c", "user.email=a@x"]);
+        command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        assert!(
+            command
+                .current_dir(dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    for dir in [&other, &main] {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+    }
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let info = discover(&main).unwrap();
+    assert_eq!(info.work_tree, main);
+    assert_eq!(info.git_dir, main.join(".git"));
+    assert_eq!(info.common_dir, main.join(".git"));
+
+    git(
+        &main,
+        &["worktree", "add", "-q", linked.to_str().unwrap(), "-b", "w"],
+    );
+    let info = discover(&linked).unwrap();
+    assert_eq!(info.work_tree, linked);
+    assert_eq!(info.common_dir, main.join(".git"));
+    // The files of a merge are found in its git directory, whose path has the line break.
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    git(&linked, &["merge", "-q", "--no-commit", "--no-ff", "main"]);
+    let state = gitext_git::operation_state(&info.runner()).unwrap();
+    assert_eq!(
+        state.map(|s| s.operation),
+        Some(gitext_git::Operation::Merge)
+    );
+}
+
+#[test]
 fn discovery_linked_worktree_and_bare() {
     let mut r = Repo::new();
     r.commit("one");

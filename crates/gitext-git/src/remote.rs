@@ -881,11 +881,22 @@ pub(crate) fn git_paths(runner: &GitRunner, names: &[&str]) -> Result<Vec<PathBu
         args.extend(["--git-path", name]);
     }
     let out = runner.run_ok(args)?;
+    let join = |line: &[u8]| runner.cwd().join(OsStr::from_bytes(line));
+    // A line break in a path (of a linked work tree's git directory): one call per name.
+    if out.stdout.iter().filter(|&&b| b == b'\n').count() > names.len() {
+        return names
+            .iter()
+            .map(|name| {
+                let out = runner.run_ok(["rev-parse", "--git-path", name])?;
+                Ok(join(out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout)))
+            })
+            .collect();
+    }
     Ok(out
         .stdout
         .split(|&b| b == b'\n')
         .take(names.len())
-        .map(|line| runner.cwd().join(OsStr::from_bytes(line)))
+        .map(join)
         .collect())
 }
 

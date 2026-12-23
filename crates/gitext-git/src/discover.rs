@@ -53,26 +53,32 @@ pub fn discover(path: impl AsRef<Path>) -> Result<RepoInfo> {
         )));
     }
     let runner = GitRunner::new(path);
-    let out = runner.run([
-        "rev-parse",
-        "--path-format=absolute",
-        "--show-toplevel",
-        "--absolute-git-dir",
-        "--git-common-dir",
-    ])?;
+    const OPTIONS: [&str; 3] = ["--show-toplevel", "--absolute-git-dir", "--git-common-dir"];
+    let mut args = vec!["rev-parse", "--path-format=absolute"];
+    args.extend(OPTIONS);
+    let out = runner.run(args)?;
     if out.success() {
-        let mut lines = out.stdout.split(|&b| b == b'\n');
-        let mut next = || -> Result<PathBuf> {
-            lines
-                .next()
-                .filter(|l| !l.is_empty())
-                .map(|l| PathBuf::from(std::ffi::OsStr::from_bytes(l)))
+        let path = |line: &[u8]| {
+            (!line.is_empty())
+                .then(|| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
                 .ok_or_else(|| GitError::Parse("unexpected rev-parse output".into()))
         };
+        // One line each. More of them: a path has a line break, so each is asked for alone,
+        // or another directory would be taken for the repository.
+        let lines = out.stdout.iter().filter(|&&b| b == b'\n').count();
+        let [work_tree, git_dir, common_dir] = if lines == OPTIONS.len() {
+            let mut lines = out.stdout.split(|&b| b == b'\n');
+            [(); 3].map(|()| path(lines.next().unwrap_or_default()))
+        } else {
+            OPTIONS.map(|option| {
+                let out = runner.run_ok(["rev-parse", "--path-format=absolute", option])?;
+                path(out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout))
+            })
+        };
         return Ok(RepoInfo {
-            work_tree: next()?,
-            git_dir: next()?,
-            common_dir: next()?,
+            work_tree: work_tree?,
+            git_dir: git_dir?,
+            common_dir: common_dir?,
         });
     }
 

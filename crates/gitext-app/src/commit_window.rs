@@ -321,17 +321,29 @@ fn committer(runner: &GitRunner) -> String {
 
 /// Paths below the git directory, as absolute ones.
 fn git_paths<const N: usize>(runner: &GitRunner, names: [&str; N]) -> [PathBuf; N] {
-    let args = std::iter::once("rev-parse").chain(names.iter().flat_map(|n| ["--git-path", n]));
-    let out = runner
-        .run_ok(args)
-        .map(|out| out.stdout_lossy())
-        .unwrap_or_default();
+    let read = |names: &[&str]| {
+        let args = names.iter().flat_map(|n| ["--git-path", n]);
+        runner
+            .run_ok(std::iter::once("rev-parse").chain(args))
+            .map(|out| out.stdout_lossy())
+            .unwrap_or_default()
+    };
+    let out = read(&names);
+    // A line break in a path (of a linked work tree's git directory): one call per name.
+    let broken = out.lines().count() > N;
     let mut lines = out.lines();
     names.map(|name| {
-        let line = lines.next().filter(|l| !l.is_empty());
-        runner
-            .cwd()
-            .join(line.map_or_else(|| format!(".git/{name}"), str::to_owned))
+        let line = if broken {
+            let one = read(&[name]);
+            one.strip_suffix('\n').unwrap_or(&one).to_owned()
+        } else {
+            lines.next().unwrap_or_default().to_owned()
+        };
+        if line.is_empty() {
+            runner.cwd().join(format!(".git/{name}"))
+        } else {
+            runner.cwd().join(line)
+        }
     })
 }
 
