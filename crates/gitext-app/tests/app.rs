@@ -6140,6 +6140,21 @@ fn a_merge_without_commit_is_finished_in_the_commit_dialog() {
 }
 
 #[test]
+fn a_failed_first_read_closes_the_conflicts_dialog() {
+    let dir = make_clash_repo("op-conflict-broken");
+    let mut h = open_ops(&dir);
+    std::fs::write(dir.join(".git/index"), "no index").unwrap();
+    click(&mut h, Role::Button, "Commands");
+    click(&mut h, Role::MenuItem, "Solve merge conflicts...");
+    wait_for_label(&mut h, Role::Button, "OK");
+    click(&mut h, Role::Button, "OK");
+    wait_until(&mut h, "no dialog", |app| !app.is_operation_busy());
+    h.run();
+    assert!(!has(&h, Role::Label, "Reading the conflicts…"));
+    assert!(!has(&h, Role::Label, "Resolve merge conflicts"));
+}
+
+#[test]
 fn a_conflicted_merge_is_solved_in_the_conflicts_dialog_and_committed() {
     const EDITED: &str = "'a.txt' was changed since git wrote the conflict. Your changes to it \
                           are lost if you go on.";

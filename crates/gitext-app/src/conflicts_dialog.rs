@@ -509,7 +509,14 @@ impl ConflictsDialog {
             return out;
         }
         if self.data.is_none() && self.prompt.is_none() {
-            dialogs::progress(ctx, "Reading the conflicts…");
+            if self.is_busy() {
+                dialogs::progress(ctx, "Reading the conflicts…");
+            } else {
+                // The first read failed and its message is gone: there is nothing to show.
+                self.close = true;
+                out.close = true;
+                ctx.request_repaint();
+            }
             return out;
         }
         let covered = self.tool.is_some() || self.prompt.is_some() || self.save_as.is_some();
