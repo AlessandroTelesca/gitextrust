@@ -398,8 +398,10 @@ fn read_sequence(runner: &GitRunner, directory: &Path) -> Result<Option<Sequence
     }))
 }
 
-/// What the files of the git directory say.
-struct Markers {
+/// Where the files that say what is in progress lie, see [`operation_paths`]. They stay where
+/// they are for a work tree, so whoever asks often keeps them.
+#[derive(Clone, Debug)]
+pub struct OperationPaths {
     rebase_merge: PathBuf,
     rebase_apply: PathBuf,
     merge_head: PathBuf,
@@ -417,7 +419,7 @@ struct Markers {
     not_applied: PathBuf,
 }
 
-fn markers(runner: &GitRunner) -> Result<Markers> {
+fn markers(runner: &GitRunner) -> Result<OperationPaths> {
     let mut paths = git_paths(
         runner,
         &[
@@ -437,7 +439,7 @@ fn markers(runner: &GitRunner) -> Result<Markers> {
     )?
     .into_iter();
     let mut next = || paths.next().unwrap_or_default();
-    Ok(Markers {
+    Ok(OperationPaths {
         rebase_merge: next(),
         rebase_apply: next(),
         merge_head: next(),
@@ -458,7 +460,7 @@ fn markers(runner: &GitRunner) -> Result<Markers> {
 /// these as well.
 fn pseudo_ref(
     runner: &GitRunner,
-    files: &Markers,
+    files: &OperationPaths,
     file: &Path,
     name: &str,
 ) -> Result<Option<ObjectId>> {
@@ -478,7 +480,7 @@ struct Position {
     first: Option<String>,
 }
 
-fn position(files: &Markers, sequence: Option<&Sequence>) -> Option<Position> {
+fn position(files: &OperationPaths, sequence: Option<&Sequence>) -> Option<Position> {
     let written_once = match sequence {
         Some(_) => [files.sequencer.join("head"), files.sequencer.join("todo")],
         None => [files.revert_head.clone(), files.cherry_pick_head.clone()],
@@ -512,13 +514,13 @@ fn head_line(head: Option<ObjectId>) -> String {
 /// The staged-before mark is for this operation: HEAD is where it was (the user has not
 /// committed), and it is the operation the mark was made for. `*` stands for one that was about
 /// to start, should this program have died right then.
-fn marked_staged(files: &Markers, head: Option<ObjectId>, position: &Position) -> bool {
+fn marked_staged(files: &OperationPaths, head: Option<ObjectId>, position: &Position) -> bool {
     marker_lines(&files.staged).is_some_and(|(at, identity)| {
         at == head_line(head) && (identity == "*" || identity == position.identity)
     })
 }
 
-fn marked_not_applied(files: &Markers, position: &Position) -> bool {
+fn marked_not_applied(files: &OperationPaths, position: &Position) -> bool {
     marker_lines(&files.not_applied).is_some_and(|(identity, first)| {
         identity == position.identity && position.first.as_deref() == Some(first.as_str())
     })
@@ -563,7 +565,7 @@ fn head_reverts_first(runner: &GitRunner, position: &Position) -> Result<bool> {
 /// A cherry-pick that was cancelled or killed after it made its commit (in a `post-commit` hook)
 /// leaves `CHERRY_PICK_HEAD`: the step would look empty, and be recorded twice on request.
 /// `true` if that was so.
-fn forget_committed_pick(runner: &GitRunner, files: &Markers) -> Result<bool> {
+fn forget_committed_pick(runner: &GitRunner, files: &OperationPaths) -> Result<bool> {
     let head = &files.cherry_pick_head;
     if files.rebase_merge.exists() || pseudo_ref(runner, files, head, "CHERRY_PICK_HEAD")?.is_none()
     {
@@ -596,7 +598,7 @@ fn forget_committed_pick(runner: &GitRunner, files: &Markers) -> Result<bool> {
 }
 
 /// `SQUASH_MSG` of a `merge --squash` that waits to be committed.
-fn merge_squash(files: &Markers) -> bool {
+fn merge_squash(files: &OperationPaths) -> bool {
     std::fs::read(&files.squash_msg).is_ok_and(|text| text.starts_with(MERGE_SQUASH))
 }
 
@@ -643,13 +645,26 @@ fn never_started(runner: &GitRunner, dir: &Path) -> Result<bool> {
     Ok(dir.join(rebase::PREVIEW_MARK).exists() || attached || unmoved)
 }
 
+/// The paths [`operation_state_in`] reads, asked of git.
+pub fn operation_paths(runner: &GitRunner) -> Result<OperationPaths> {
+    markers(runner)
+}
+
 /// The operation in progress, or `None`. Works in linked work trees. Blocks for a few git
 /// commands (one if there is nothing in progress); call it off the UI thread.
 ///
 /// A `cherry-pick --no-commit` or `revert --no-commit` that stopped in a conflict is reported
 /// like the others, with [`OperationState::no_commit`].
 pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
-    let files = markers(runner)?;
+    operation_state_in(runner, &markers(runner)?)
+}
+
+/// [`operation_state`] with the [`operation_paths`] of the runner's work tree known: no git
+/// command if there is nothing in progress (one with the reftable format).
+pub fn operation_state_in(
+    runner: &GitRunner,
+    files: &OperationPaths,
+) -> Result<Option<OperationState>> {
     let mut state = OperationState {
         operation: Operation::Merge,
         current: None,
@@ -687,7 +702,7 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         // The prepared message goes with the commit: once the user made it, nothing is applied.
         let picked = &files.cherry_pick_head;
         let waiting = files.merge_msg.exists()
-            || pseudo_ref(runner, &files, picked, "CHERRY_PICK_HEAD")?.is_some();
+            || pseudo_ref(runner, files, picked, "CHERRY_PICK_HEAD")?.is_some();
         applying = waiting && dir.join("stopped-sha").exists() && !state.editing && !squashing;
         state.autostash = dir.join("autostash").exists();
         state.rebase = Some(rebase::progress(runner, dir)?);
@@ -738,10 +753,10 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         state.merge_heads = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
         state.current = state.merge_heads.first().copied();
         let stash = &files.merge_autostash;
-        state.autostash = pseudo_ref(runner, &files, stash, "MERGE_AUTOSTASH")?.is_some();
+        state.autostash = pseudo_ref(runner, files, stash, "MERGE_AUTOSTASH")?.is_some();
     } else {
-        let picking = pseudo_ref(runner, &files, &files.cherry_pick_head, "CHERRY_PICK_HEAD")?;
-        let reverting = pseudo_ref(runner, &files, &files.revert_head, "REVERT_HEAD")?;
+        let picking = pseudo_ref(runner, files, &files.cherry_pick_head, "CHERRY_PICK_HEAD")?;
+        let reverting = pseudo_ref(runner, files, &files.revert_head, "REVERT_HEAD")?;
         let sequence = read_sequence(runner, &files.sequencer)?;
         state.operation = match (&sequence, picking, reverting) {
             (Some(sequence), _, _) => sequence.operation,
@@ -754,11 +769,11 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         } else {
             picking
         };
-        let position = position(&files, sequence.as_ref());
+        let position = position(files, sequence.as_ref());
         if let Some(position) = &position {
             state.staged_before =
-                marked_staged(&files, head_id(runner)?, position) && !index_is_clean(runner)?;
-            state.not_applied = marked_not_applied(&files, position)
+                marked_staged(files, head_id(runner)?, position) && !index_is_clean(runner)?;
+            state.not_applied = marked_not_applied(files, position)
                 && !head_names_first(runner, state.operation, position)?
                 && list_conflicts(runner)?.is_empty();
         }

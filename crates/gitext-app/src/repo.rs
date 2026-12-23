@@ -6,14 +6,15 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gitext_git::{
-    CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, OperationState,
-    RefKind, RefsSnapshot, RepoInfo, Revision, Stash, StatusOptions, WorkTreeStatus,
-    disabled_remotes, list_branches, list_remotes, list_stashes, read_revision, status,
+    CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, OperationPaths,
+    OperationState, RefKind, RefsSnapshot, RepoInfo, Revision, Stash, StatusOptions,
+    WorkTreeStatus, disabled_remotes, list_branches, list_remotes, list_stashes, operation_paths,
+    operation_state_in, read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLOR_COUNT;
@@ -190,7 +191,30 @@ pub struct RemoteNode {
     pub web_url: Option<String>,
 }
 
-fn read_upstreams(runner: &GitRunner) -> Option<Upstreams> {
+/// Whether a remote may be deactivated (`[-remote "name"]`). [`disabled_remotes`] asks the
+/// repository's own `config` without its includes, so that file says it all; git need not be
+/// started when it has no such section.
+fn may_have_disabled_remotes(info: &RepoInfo) -> bool {
+    std::fs::read(info.common_dir.join("config")).is_ok_and(|text| {
+        text.to_ascii_lowercase()
+            .windows(7)
+            .any(|w| w == b"-remote")
+    })
+}
+
+/// Whether there can be a stash to list: `refs/stash`, loose or packed. A reftable repository
+/// has neither file, so git is asked.
+fn may_have_stash(info: &RepoInfo) -> bool {
+    let common = &info.common_dir;
+    common.join("reftable").is_dir()
+        || common.join("refs/stash").exists()
+        || std::fs::read(common.join("packed-refs")).is_ok_and(|refs| {
+            refs.split(|&b| b == b'\n')
+                .any(|line| line.ends_with(b" refs/stash"))
+        })
+}
+
+fn read_upstreams(runner: &GitRunner, info: &RepoInfo) -> Option<Upstreams> {
     let branches = list_branches(runner)
         .ok()?
         .into_iter()
@@ -215,7 +239,11 @@ fn read_upstreams(runner: &GitRunner) -> Option<Upstreams> {
                 .then(|| strip_password(&r.fetch_url)),
         })
         .collect();
-    let disabled = disabled_remotes(runner).unwrap_or_default();
+    let disabled = if may_have_disabled_remotes(info) {
+        disabled_remotes(runner).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     remote_nodes.extend(disabled.into_iter().map(|name| RemoteNode {
         name,
         disabled: true,
@@ -246,18 +274,47 @@ fn autostash_waits(runner: &GitRunner, info: &RepoInfo) -> bool {
         && gitext_git::pending_autostash(runner).is_ok_and(|id| id.is_some())
 }
 
-fn read_work_state(runner: &GitRunner, info: &RepoInfo) -> WorkState {
-    let config = |key: &str| {
-        runner
-            .run(["config", "--get", key])
-            .map(|out| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
-            .unwrap_or_default()
-    };
-    let operation = gitext_git::operation_state(runner).ok().flatten();
+/// `user.name` and `user.email`, with one call.
+fn read_user(runner: &GitRunner) -> (String, String) {
+    let out = runner.run(["config", "-z", "--get-regexp", r"^user\.(name|email)$"]);
+    let out = out.map(|out| out.stdout).unwrap_or_default();
+    let mut user = (String::new(), String::new());
+    // `key LF value NUL`, the one that counts last.
+    for record in String::from_utf8_lossy(&out).split('\0') {
+        let (key, value) = record.split_once('\n').unwrap_or((record, ""));
+        match key {
+            "user.name" => value.trim_end().clone_into(&mut user.0),
+            "user.email" => value.trim_end().clone_into(&mut user.1),
+            _ => {}
+        }
+    }
+    user
+}
+
+/// The operation in progress. Where git keeps the files that tell is asked once.
+fn read_operation(runner: &GitRunner, paths: &OnceLock<OperationPaths>) -> Option<OperationState> {
+    if paths.get().is_none()
+        && let Ok(found) = operation_paths(runner)
+    {
+        let _ = paths.set(found);
+    }
+    operation_state_in(runner, paths.get()?).ok().flatten()
+}
+
+fn read_work_state(
+    runner: &GitRunner,
+    info: &RepoInfo,
+    paths: &OnceLock<OperationPaths>,
+) -> WorkState {
+    let operation = read_operation(runner, paths);
     WorkState {
         status: status(runner, &StatusOptions::default()).map_err(|e| e.to_string()),
-        user: (config("user.name"), config("user.email")),
-        stashes: list_stashes(runner).ok(),
+        user: read_user(runner),
+        stashes: if may_have_stash(info) {
+            list_stashes(runner).ok()
+        } else {
+            Some(Vec::new())
+        },
         autostash: operation.is_none() && autostash_waits(runner, info),
         operation,
     }
@@ -361,6 +418,8 @@ pub struct RepoView {
     /// Whether this load has them already.
     artificial_added: bool,
     work: Work,
+    /// Kept for the reads of the status.
+    operation_paths: Arc<OnceLock<OperationPaths>>,
     /// The lane layout.
     pub graph: RevisionGraph<ObjectId>,
     /// Loading progress.
@@ -418,6 +477,7 @@ impl RepoView {
             show_artificial,
             artificial_added: false,
             work: Work::default(),
+            operation_paths: Arc::default(),
             graph: new_graph(),
             state: LoadState::Loading,
             selected: None,
@@ -450,10 +510,11 @@ impl RepoView {
         let (tx, rx) = mpsc::channel();
         self.upstreams_rx = rx;
         let (runner, wake) = (self.runner.clone(), Arc::clone(&self.wake));
+        let info = self.info.clone();
         let spawned = std::thread::Builder::new()
             .name("git-upstreams".into())
             .spawn(move || {
-                if let Some(upstreams) = read_upstreams(&runner) {
+                if let Some(upstreams) = read_upstreams(&runner, &info) {
                     let _ = tx.send(upstreams);
                     wake();
                 }
@@ -478,10 +539,11 @@ impl RepoView {
         let (tx, rx) = mpsc::channel();
         let (runner, wake) = (self.runner.clone(), Arc::clone(&self.wake));
         let info = self.info.clone();
+        let paths = Arc::clone(&self.operation_paths);
         let spawned = std::thread::Builder::new()
             .name("git-status".into())
             .spawn(move || {
-                let _ = tx.send(read_work_state(&runner, &info));
+                let _ = tx.send(read_work_state(&runner, &info, &paths));
                 wake();
             });
         self.work.rx = spawned.is_ok().then_some(rx);

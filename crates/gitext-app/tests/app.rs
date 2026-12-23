@@ -10382,3 +10382,35 @@ fn the_quit_question_lies_over_the_process_window_and_takes_its_escape() {
     assert!(!told_the_window(&h, &egui::ViewportCommand::CancelClose));
     clean_up("quit-fetch", dir);
 }
+
+// Whether `git stash list` is worth starting is told from the files.
+#[test]
+fn a_packed_stash_and_one_in_a_reftable_are_listed() {
+    let (dir, conf) = make_stash_repo("st-packed");
+    run(&dir, &["stash", "push", "-q"]);
+    run(&dir, &["pack-refs", "--all"]);
+    assert!(!dir.join(".git/refs/stash").exists());
+    let mut h = open_configured(&conf, &dir);
+    show_stash_nodes(&mut h, &dir);
+    let _ = std::fs::remove_dir_all(dir);
+
+    let dir = temp_dir("st-reftable");
+    // git 2.45 and newer.
+    let made = Command::new("git")
+        .args(["init", "-q", "-b", "main", "--ref-format=reftable"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    if made.status.success() {
+        run(&dir, &["config", "user.name", "Grace Hopper"]);
+        run(&dir, &["config", "user.email", "grace@example.com"]);
+        write(&dir, "a.txt", "one\n");
+        run(&dir, &["add", "a.txt"]);
+        run(&dir, &["commit", "-q", "-m", "Base"]);
+        write(&dir, "a.txt", "two\n");
+        run(&dir, &["stash", "push", "-q"]);
+        let mut h = open_app(&dir);
+        show_stash_nodes(&mut h, &dir);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

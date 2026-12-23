@@ -204,9 +204,10 @@ pub use revert::{RevertOptions, revert};
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
 pub use running::{RunningGit, running_writes};
 pub use sequencer::{
-    ContinueOptions, Operation, OperationResult, OperationState, Outcome, RebaseProgress,
-    StagedWork, abort_operation, continue_operation, operation_state, pending_autostash,
-    prepared_message, quit_operation, save_pending_autostash, skip_operation,
+    ContinueOptions, Operation, OperationPaths, OperationResult, OperationState, Outcome,
+    RebaseProgress, StagedWork, abort_operation, continue_operation, operation_paths,
+    operation_state, operation_state_in, pending_autostash, prepared_message, quit_operation,
+    save_pending_autostash, skip_operation,
 };
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
 pub use stash::{
