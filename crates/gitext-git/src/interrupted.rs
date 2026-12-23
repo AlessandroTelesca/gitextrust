@@ -1046,17 +1046,18 @@ pub(crate) fn foreign_target(
         }
     }
     let head = meta(runner, "HEAD")?.map(|m| m.subject).unwrap_or_default();
+    // Aborting takes the branch back: a commit of the user's would be left with no name.
+    let keep = "abort the rebase, after `git branch <name>` if the commit at HEAD is to be kept";
     let way = match back {
         Some(id) => format!(
-            "go back with `git reset --soft {id}`, which leaves the changes staged, and \
-             continue, or abort"
+            "To go on, run `git reset --soft {id}`, which leaves the changes staged, and \
+             continue; or {keep}"
         ),
-        None => "abort the rebase".to_owned(),
+        None => format!("To get out, {keep}"),
     };
     Ok(Some(format!(
         "{} is to be melded into the commit before it, but it cannot be told that HEAD \
-         ('{head}') is that commit: going on could rewrite a commit of your own. To keep what is \
-         there, {way}",
+         ('{head}') is that commit: going on could rewrite a commit of your own. {way}",
         named(runner, &cut.step)?
     )))
 }
