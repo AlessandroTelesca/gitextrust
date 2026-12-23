@@ -24,6 +24,8 @@ mod commit;
 mod conflicts;
 #[path = "git/history.rs"]
 mod history;
+#[path = "git/history_random.rs"]
+mod history_random;
 #[path = "git/interrupted.rs"]
 mod interrupted;
 #[path = "git/merge.rs"]
