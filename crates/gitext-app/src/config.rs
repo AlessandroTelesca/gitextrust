@@ -382,12 +382,14 @@ impl Default for ClonePrefs {
     }
 }
 
-/// `url` without the password of a `scheme://user:password@host` in it: what may be kept and
-/// shown. The user name stays.
+/// `url` without the password of a `scheme://user:password@host` in it, and without the user
+/// name of an `http(s)` URL that is an access token: what may be kept and shown. Other user
+/// names stay. What counts as a secret is [`redact_passwords`]'s to say.
 pub fn strip_password(url: &str) -> String {
     match redact_passwords(url) {
         Cow::Borrowed(url) => url.to_owned(),
-        Cow::Owned(redacted) => redacted.replace(":***@", "@"),
+        // First the password, then what is left of a hidden user.
+        Cow::Owned(redacted) => redacted.replace(":***@", "@").replace("://***@", "://"),
     }
 }
 
@@ -612,6 +614,29 @@ mod tests {
         assert!(!text.contains("s3cr") && !text.contains("other"), "{text}");
         assert_eq!(ClonePrefs::load(&cfg), prefs);
         assert_eq!(strip_password("git@host:a.git"), "git@host:a.git");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clone_preferences_never_keep_an_access_token() {
+        let dir = temp("clone-token");
+        let cfg = ConfigDir::new(&dir);
+        let mut prefs = ClonePrefs::default();
+        for url in [
+            "https://ghp_abc123@github.com/o/a.git",
+            "https://glpat-abc123:x-oauth-basic@example.com/o/b.git",
+        ] {
+            prefs.add_source(url);
+        }
+        assert_eq!(
+            prefs.sources,
+            ["https://example.com/o/b.git", "https://github.com/o/a.git"]
+        );
+        assert_eq!(strip_password("https://ada@host/r"), "https://ada@host/r");
+        // Also one an earlier build saved.
+        cfg.write(ClonePrefs::FILE, "source=https://ghp_old@host/r\n")
+            .unwrap();
+        assert_eq!(ClonePrefs::load(&cfg).sources, ["https://host/r"]);
         let _ = fs::remove_dir_all(dir);
     }
 
