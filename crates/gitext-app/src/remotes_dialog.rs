@@ -4,7 +4,7 @@
 //! Unlike GE, "Default pull behaviour" is saved by its button only, and leaving unsaved edits
 //! (another remote or branch, closing) is asked about first.
 
-use egui::{Context, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2};
+use egui::{Context, Key, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2};
 use gitext_git::{BranchUpstream, RemoteConfig};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
@@ -144,6 +144,8 @@ pub(crate) struct RemotesDialog {
     folders: FolderBrowser,
     /// The remote to show first.
     preselect: Option<String>,
+    /// The name field has yet to take the keyboard.
+    focus: bool,
 }
 
 impl RemotesDialog {
@@ -160,6 +162,7 @@ impl RemotesDialog {
             browsing: None,
             folders: FolderBrowser::default(),
             preselect,
+            focus: true,
         }
     }
 
@@ -235,6 +238,8 @@ impl RemotesDialog {
                         .find(|r| &r.name == name && r.disabled == *disabled)?;
                     Some(Fields::of(remote))
                 });
+                // After "New remote" its name is what to type.
+                self.focus = choice.is_none();
                 self.selected = choice;
                 self.original = fields.unwrap_or_default();
                 self.fields = self.original.clone();
@@ -299,9 +304,11 @@ impl RemotesDialog {
                     ui.label("Reading…");
                     return;
                 }
+                // Enter is the default button, unless a focused widget takes it itself.
+                let enter = dialogs::nothing_focused(ui) && ui.input(|i| i.key_pressed(Key::Enter));
                 match self.tab {
-                    Tab::Remotes => self.remotes_tab(ui, &mut request, &mut next),
-                    Tab::Pull => self.pull_tab(ui, &mut request, &mut next),
+                    Tab::Remotes => self.remotes_tab(ui, enter, &mut request, &mut next),
+                    Tab::Pull => self.pull_tab(ui, enter, &mut request, &mut next),
                 }
             });
         if let Some(next) = next {
@@ -367,6 +374,7 @@ impl RemotesDialog {
     fn remotes_tab(
         &mut self,
         ui: &mut Ui,
+        enter: bool,
         request: &mut Option<RemotesRequest>,
         next: &mut Option<Next>,
     ) {
@@ -400,7 +408,7 @@ impl RemotesDialog {
                     }
                 });
             });
-            ui.vertical(|ui| self.details(ui, request));
+            ui.vertical(|ui| self.details(ui, enter, request));
         });
     }
 
@@ -432,7 +440,7 @@ impl RemotesDialog {
         });
     }
 
-    fn details(&mut self, ui: &mut Ui, request: &mut Option<RemotesRequest>) {
+    fn details(&mut self, ui: &mut Ui, mut enter: bool, request: &mut Option<RemotesRequest>) {
         let disabled = self.selected.as_ref().is_some_and(|c| c.1);
         let title = if self.selected.is_some() {
             "Edit Remote Details"
@@ -444,26 +452,32 @@ impl RemotesDialog {
             ui.add_enabled_ui(!disabled, |ui| {
                 labeled(ui, "Name", LABEL_WIDTH, |ui, label| {
                     let width = ui.available_width();
-                    ui.add_sized(
-                        vec2(width, metrics::TEXT_BOX_HEIGHT),
-                        widgets::text_box(&mut self.fields.name)
-                            .id(egui::Id::unique("remote_name")),
-                    )
-                    .labelled_by(label);
+                    let field = ui
+                        .add_sized(
+                            vec2(width, metrics::TEXT_BOX_HEIGHT),
+                            widgets::text_box(&mut self.fields.name)
+                                .id(egui::Id::unique("remote_name")),
+                        )
+                        .labelled_by(label);
+                    if self.focus && !ui.is_sizing_pass() && ui.is_enabled() {
+                        field.request_focus();
+                        self.focus = false;
+                    }
+                    enter |= entered(ui, &field);
                 });
                 let caption = if self.fields.separate {
                     "Fetch Url"
                 } else {
                     "Url"
                 };
-                self.url_row(ui, caption, Browsing::Url);
+                enter |= self.url_row(ui, caption, Browsing::Url);
                 ui.checkbox(&mut self.fields.separate, "Separate Push Url");
                 if self.fields.separate {
-                    self.url_row(ui, "Push Url", Browsing::PushUrl);
+                    enter |= self.url_row(ui, "Push Url", Browsing::PushUrl);
                 }
                 ui.add_space(6.0);
                 let named = !self.fields.name.trim().is_empty();
-                if button(ui, Icon::Remotes, "Save changes", named) {
+                if button(ui, Icon::Remotes, "Save changes", named) || (enter && named) {
                     *request = Some(RemotesRequest::Save {
                         original: self.selected.is_some().then(|| self.original.clone()),
                         fields: self.fields.clone(),
@@ -476,25 +490,28 @@ impl RemotesDialog {
         });
     }
 
-    /// A URL field with its folder browser.
-    fn url_row(&mut self, ui: &mut Ui, caption: &str, which: Browsing) {
+    /// A URL field with its folder browser. `true` if Enter was pressed in the field.
+    fn url_row(&mut self, ui: &mut Ui, caption: &str, which: Browsing) -> bool {
         let value = match which {
             Browsing::Url => &mut self.fields.url,
             Browsing::PushUrl => &mut self.fields.push_url,
         };
-        let browse = labeled(ui, caption, LABEL_WIDTH, |ui, label| {
+        let (enter, browse) = labeled(ui, caption, LABEL_WIDTH, |ui, label| {
             let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
             let id = match which {
                 Browsing::Url => "remote_url",
                 Browsing::PushUrl => "remote_push_url",
             };
-            ui.add_sized(
-                vec2(width, metrics::TEXT_BOX_HEIGHT),
-                widgets::text_box(value).id(egui::Id::unique(id)),
-            )
-            .labelled_by(label);
+            let field = ui
+                .add_sized(
+                    vec2(width, metrics::TEXT_BOX_HEIGHT),
+                    widgets::text_box(value).id(egui::Id::unique(id)),
+                )
+                .labelled_by(label);
+            let enter = entered(ui, &field);
             let size = vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT);
-            ui.add_sized(size, egui::Button::new("Browse")).clicked()
+            let browse = ui.add_sized(size, egui::Button::new("Browse")).clicked();
+            (enter, browse)
         });
         if browse {
             self.browsing = (self.browsing != Some(which)).then_some(which);
@@ -518,11 +535,13 @@ impl RemotesDialog {
                 };
             }
         }
+        enter
     }
 
     fn pull_tab(
         &mut self,
         ui: &mut Ui,
+        mut enter: bool,
         request: &mut Option<RemotesRequest>,
         next: &mut Option<Next>,
     ) {
@@ -573,7 +592,7 @@ impl RemotesDialog {
                 .filter(|r| !r.disabled)
                 .map(|r| r.name.clone()),
         );
-        labeled(ui, "Remote repository", CAPTION, |ui, label| {
+        let field = labeled(ui, "Remote repository", CAPTION, |ui, label| {
             combo_box(
                 ui,
                 &mut self.upstream.remote,
@@ -582,8 +601,9 @@ impl RemotesDialog {
                 label,
                 320.0,
                 &remotes,
-            );
+            )
         });
+        enter |= entered(ui, &field);
         let prefix = format!("{}/", self.upstream.remote);
         let mut merges = vec![String::new()];
         merges.extend(
@@ -592,7 +612,7 @@ impl RemotesDialog {
                 .filter_map(|b| b.strip_prefix(&prefix))
                 .map(str::to_owned),
         );
-        labeled(ui, "Default merge with", CAPTION, |ui, label| {
+        let field = labeled(ui, "Default merge with", CAPTION, |ui, label| {
             combo_box(
                 ui,
                 &mut self.upstream.merge,
@@ -601,10 +621,12 @@ impl RemotesDialog {
                 label,
                 320.0,
                 &merges,
-            );
+            )
         });
+        enter |= entered(ui, &field);
         ui.add_space(6.0);
-        if button(ui, Icon::Remotes, "Save", self.upstream.dirty()) {
+        let dirty = self.upstream.dirty();
+        if button(ui, Icon::Remotes, "Save", dirty) || (enter && dirty) {
             let (remote, merge) = (self.upstream.remote.trim(), self.upstream.merge.trim());
             *request = Some(RemotesRequest::Upstream {
                 branch: self.upstream.branch.clone(),
@@ -613,6 +635,11 @@ impl RemotesDialog {
             });
         }
     }
+}
+
+/// Enter was pressed in the field `field`.
+fn entered(ui: &Ui, field: &Response) -> bool {
+    field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
 fn button(ui: &mut Ui, icon: Icon, text: &str, enabled: bool) -> bool {

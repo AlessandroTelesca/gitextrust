@@ -3,16 +3,16 @@
 //! ask for.
 
 use egui::{
-    Context, Frame, Id, Key, Margin, Popup, PopupCloseBehavior, Rect, ScrollArea, Stroke, TextEdit,
-    Ui, vec2,
+    Context, Frame, Id, Key, Margin, Modifiers, Popup, PopupCloseBehavior, Rect, Response,
+    ScrollArea, Stroke, TextEdit, Ui, vec2,
 };
 use gitext_git::{CreateTag, ForceMode, ObjectId, TagDetails, TagKind};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
 use crate::branch_dialogs::{
-    DropDown, combo_arrow, commit_summary, default_button, error_slot, find_commit, focus_selected,
-    labeled,
+    DropDown, combo_arrow, commit_summary, default_button, default_button_response, error_slot,
+    find_commit, focus_selected, labeled,
 };
 use crate::dialogs;
 use crate::fmt;
@@ -258,9 +258,21 @@ impl CreateDialog {
 }
 
 /// A combo box of the remotes.
-fn remote_combo(ui: &mut Ui, id: &'static str, remote: &mut String, names: &[String], width: f32) {
-    let (_, picked) = DropDown {
-        id: ui.make_persistent_id(id),
+/// Also `true` if Enter was pressed on the closed box, which is left to the dialog.
+fn remote_combo(
+    ui: &mut Ui,
+    id: &'static str,
+    remote: &mut String,
+    names: &[String],
+    width: f32,
+) -> (Response, bool) {
+    let id = ui.make_persistent_id(id);
+    let enter = ui.is_enabled()
+        && ui.memory(|m| m.has_focus(id))
+        && !Popup::is_id_open(ui.ctx(), id.with("popup"))
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    let (response, picked) = DropDown {
+        id,
         size: vec2(width, metrics::TEXT_BOX_HEIGHT),
         name: "Remote",
         shown: remote,
@@ -271,6 +283,7 @@ fn remote_combo(ui: &mut Ui, id: &'static str, remote: &mut String, names: &[Str
     if let Some(i) = picked {
         remote.clone_from(&names[i]);
     }
+    (response, enter)
 }
 
 pub(crate) struct DeleteDialog {
@@ -412,6 +425,8 @@ pub(crate) struct PushDialog {
     remote: String,
     remotes: Vec<String>,
     force: bool,
+    /// The list of remotes has yet to take the keyboard.
+    focus: bool,
 }
 
 impl PushDialog {
@@ -421,26 +436,31 @@ impl PushDialog {
             remote: remotes.current.clone().unwrap_or_default(),
             remotes: remotes.names.clone(),
             force: false,
+            focus: true,
         }
     }
 
     fn show(&mut self, ui: &mut Ui, enter: bool) -> TagResult {
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         ui.label(format!("Push the tag '{}' to a remote.", self.tag));
-        labeled(ui, "Remote", LABEL, |ui, _| {
+        let (remote, entered) = labeled(ui, "Remote", LABEL, |ui, _| {
             remote_combo(
                 ui,
                 "push_tag_remote",
                 &mut self.remote,
                 &self.remotes,
                 width,
-            );
+            )
         });
+        if self.focus && !ui.is_sizing_pass() && ui.is_enabled() {
+            remote.request_focus();
+            self.focus = false;
+        }
         labeled(ui, "", LABEL, |ui, _| {
             ui.checkbox(&mut self.force, "Force")
                 .on_hover_text("Overwrite the tag if the remote has another one of this name");
         });
-        if default_button(ui, Some(Icon::Push), "Push", 75.0, true) || enter {
+        if default_button(ui, Some(Icon::Push), "Push", 75.0, true) || enter || entered {
             return TagResult::Push {
                 tag: self.tag.clone(),
                 remote: self.remote.clone(),
@@ -494,7 +514,9 @@ fn details(ui: &mut Ui, tag: &TagDetails, enter: bool) -> TagResult {
                 });
         }
     }
-    if default_button(ui, None, "Close", 75.0, true) || enter {
+    let close = default_button_response(ui, None, "Close", 75.0, true);
+    dialogs::default_focus(ui, &close, "tag_details_dialog");
+    if close.clicked() || enter {
         return TagResult::Close;
     }
     TagResult::Open

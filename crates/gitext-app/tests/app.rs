@@ -7151,6 +7151,13 @@ fn create_tag_here(h: &mut Harness<'_, GitExtApp>, subject: &str) {
     wait_for_label(h, Role::TextInput, "Tag name");
 }
 
+/// Whether the widget has the keyboard.
+fn focused(h: &Harness<'_, GitExtApp>, role: Role, label: &str) -> bool {
+    h.get_by_role_and_label(role, label)
+        .accesskit_node()
+        .is_focused()
+}
+
 /// The text a combo box without a text field shows.
 fn shown_in(h: &Harness<'_, GitExtApp>, label: &str) -> String {
     h.get_by_role_and_label(Role::ComboBox, label)
@@ -7334,6 +7341,12 @@ fn tags_are_shown_pushed_and_deleted_from_the_side_panel_and_menus() {
             .next()
             .is_some()
     );
+    h.run();
+    // The other "Close" is the cross in the caption.
+    assert!(
+        h.query_all_by_role_and_label(Role::Button, "Close")
+            .any(|n| n.accesskit_node().is_focused())
+    );
     h.key_press(Key::Escape);
     settle(&mut h);
     pick_from_menu(&mut h, Role::TreeItem, tag, "Checkout tag revision...");
@@ -7357,7 +7370,10 @@ fn tags_are_shown_pushed_and_deleted_from_the_side_panel_and_menus() {
     }
 
     pick_from_menu(&mut h, Role::TreeItem, tag, "Push tag...");
-    click(&mut h, Role::Button, "Push");
+    wait_for_label(&mut h, Role::ComboBox, "Remote");
+    h.run();
+    assert!(focused(&h, Role::ComboBox, "Remote"));
+    key(&mut h, Key::Enter);
     wait_for(&mut h, "the pushed tag", |h| {
         !h.state().is_tag_busy() && run(&origin, &["tag", "--list"]).contains("v1.0")
     });
@@ -7567,6 +7583,7 @@ fn remotes_are_added_edited_deactivated_and_removed_in_the_dialog() {
     let mut h = open_configured(&conf, &dir);
     open_remotes_dialog(&mut h);
     assert!(button_disabled(&h, "Save changes"), "no name yet");
+    assert!(focused(&h, Role::TextInput, "Name"));
     // Nothing else starts while the dialog is up.
     write(&dir, "a.txt", "changed\n");
     press(&mut h, Modifiers::COMMAND | Modifiers::ALT, Key::ArrowUp);
@@ -7576,7 +7593,7 @@ fn remotes_are_added_edited_deactivated_and_removed_in_the_dialog() {
     // A new remote is fetched.
     replace_text(&mut h, "Name", "origin");
     replace_text(&mut h, "Url", source);
-    click(&mut h, Role::Button, "Save changes");
+    key(&mut h, Key::Enter);
     wait_for(&mut h, "the fetch after adding", |_| {
         run(&dir, &["for-each-ref", "refs/remotes"]).contains("refs/remotes/origin/main")
     });
@@ -7674,6 +7691,8 @@ fn unsaved_remote_edits_are_asked_about_and_passwords_stay_out_of_messages() {
 
     // A failed add and a failed fetch say nothing of the password.
     click(&mut h, Role::Button, "New remote");
+    h.run();
+    assert!(focused(&h, Role::TextInput, "Name"));
     replace_text(&mut h, "Name", "bad..name");
     replace_text(&mut h, "Url", secret);
     click(&mut h, Role::Button, "Save changes");
@@ -7858,7 +7877,10 @@ fn worktrees_are_created_for_existing_and_new_branches() {
     assert!(!side.exists());
 
     click(&mut h, Role::Button, "Create...");
-    click(&mut h, Role::Button, "Create the new worktree");
+    wait_for_label(&mut h, Role::Button, "Create the new worktree");
+    h.run();
+    assert!(focused(&h, Role::TextInput, "Checkout an existing branch:"));
+    key(&mut h, Key::Enter);
     label_with(&mut h, "Do you want to switch to it?");
     assert!(worktrees_of(&dir).contains("branch refs/heads/side"));
     assert!(side.join("a.txt").exists());
@@ -8492,11 +8514,6 @@ fn the_todo_rows_keep_their_height_and_tab_goes_to_the_message() {
     wait_for_label(&mut h, Role::MultilineTextInput, "Message:");
     h.run();
     key(&mut h, Key::Tab);
-    let focused = |h: &Harness<'_, GitExtApp>, role, label| {
-        h.get_by_role_and_label(role, label)
-            .accesskit_node()
-            .is_focused()
-    };
     assert!(focused(&h, Role::MultilineTextInput, "Message:"));
     key(&mut h, Key::Tab);
     assert!(focused(&h, Role::Button, "Cancel"));

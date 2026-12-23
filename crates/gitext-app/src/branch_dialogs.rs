@@ -465,6 +465,17 @@ pub(crate) fn default_button(
     width: f32,
     enabled: bool,
 ) -> bool {
+    default_button_response(ui, icon, text, width, enabled).clicked()
+}
+
+/// [`default_button`], handing out the button, to give it the keyboard.
+pub(crate) fn default_button_response(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: &str,
+    width: f32,
+    enabled: bool,
+) -> Response {
     ui.add_space(8.0);
     // A row of its own height: a plain right-to-left layout would take all the height the dialog
     // had last frame, so every row under it (the spinner) would make the dialog grow for good.
@@ -478,7 +489,6 @@ pub(crate) fn default_button(
             enabled,
             button.min_size(vec2(width, metrics::DIALOG_BUTTON_HEIGHT)),
         )
-        .clicked()
     })
     .inner
 }
