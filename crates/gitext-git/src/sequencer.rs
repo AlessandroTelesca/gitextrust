@@ -452,20 +452,50 @@ pub(crate) fn rebase_head_name(line: Option<String>) -> Option<String> {
     line.and_then(short_branch)
 }
 
+/// What begins a comment in the messages git prepares (`core.commentString`).
+fn comment_string(runner: &GitRunner) -> Result<String> {
+    let out = runner.run([
+        "config",
+        "--null",
+        "--get-regexp",
+        r"^core\.comment(char|string)$",
+    ])?;
+    // Both names are one setting: the last one wins. `auto` leaves git's own notes on `#`.
+    let set = out.stdout_lossy();
+    let last = set.split('\0').rfind(|record| !record.is_empty());
+    Ok(match last.and_then(|record| record.split_once('\n')) {
+        Some((_, value)) if !value.is_empty() && value != "auto" => value.to_owned(),
+        _ => "#".into(),
+    })
+}
+
+/// Cuts off what git appends to a prepared message: the list of conflicted files, and all below
+/// a scissors line. Other lines starting like a comment are the author's.
+fn without_notes(message: &str, comment: &str) -> String {
+    let scissors = format!("{comment} ------------------------ >8 ------------------------");
+    let mut lines: Vec<&str> = message
+        .lines()
+        .take_while(|line| *line != scissors)
+        .collect();
+    let conflicts = format!("{comment} Conflicts:");
+    if let Some(at) = lines.iter().rposition(|line| *line == conflicts)
+        && lines[at..]
+            .iter()
+            .all(|line| line.is_empty() || line.starts_with(comment))
+    {
+        lines.truncate(at);
+    }
+    lines.join("\n").trim_end().to_owned()
+}
+
 /// The message git prepared for the next commit (`MERGE_MSG`, or `SQUASH_MSG` after a squash
-/// merge) without comment lines: what the commit dialog starts with. `None` if there is none.
+/// merge) without git's notes: what the commit dialog starts with. `None` if there is none.
 pub fn prepared_message(runner: &GitRunner) -> Result<Option<String>> {
     for path in git_paths(runner, &["MERGE_MSG", "SQUASH_MSG"])? {
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let mut message = String::new();
-                for line in String::from_utf8_lossy(&bytes).lines() {
-                    if !line.starts_with('#') {
-                        message.push_str(line);
-                        message.push('\n');
-                    }
-                }
-                return Ok(Some(message.trim_end().to_owned()));
+                let text = String::from_utf8_lossy(&bytes);
+                return Ok(Some(without_notes(&text, &comment_string(runner)?)));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),

@@ -249,3 +249,25 @@ fn a_cancelled_token_runs_nothing() {
     assert!(matches!(result, Err(GitError::Cancelled)), "{result:?}");
     assert_eq!(fx.subjects("HEAD"), ["base"]);
 }
+
+#[test]
+fn prepared_messages_keep_lines_that_look_like_comments() {
+    for comment in ["#", ";"] {
+        let mut fx = Fx::new();
+        fx.git(&["config", "core.commentChar", comment]);
+        fx.change("f", "base\n", "base");
+        fx.git(&["checkout", "-q", "-b", "topic"]);
+        fx.write("f", "topic\n");
+        fx.git(&["add", "f"]);
+        let message = "subject\n\n#123 is fixed here\n; and this";
+        fx.git(&["commit", "-q", "--cleanup=verbatim", "-m", message]);
+        fx.git(&["checkout", "-q", "main"]);
+        fx.change("f", "main\n", "main");
+        fx.try_git(&["cherry-pick", "topic"]);
+        assert_eq!(
+            prepared_message(&fx.runner).unwrap().as_deref(),
+            Some(message),
+            "{comment}"
+        );
+    }
+}
