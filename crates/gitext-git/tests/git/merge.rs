@@ -1,0 +1,251 @@
+//! Merging, and continuing or aborting a merge.
+
+use gitext_git::{
+    CancelToken, ContinueOptions, GitError, MergeOptions, Operation, OperationResult, Outcome,
+    RemoteContext, merge, prepared_message, skip_operation,
+};
+
+use super::ops::{Fx, context, diverged, expect, refused, state_of};
+
+fn options(branch: &str) -> MergeOptions {
+    MergeOptions {
+        branch: branch.to_owned(),
+        ..MergeOptions::default()
+    }
+}
+
+fn run(fx: &Fx, options: &MergeOptions) -> OperationResult {
+    merge(&fx.runner, options, &context(), |_| {}).unwrap()
+}
+
+/// `topic` two commits ahead of `main`.
+fn ahead() -> Fx {
+    let mut fx = Fx::new();
+    fx.change("f", "base\n", "base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.change("a", "a\n", "add a");
+    fx.change("b", "b\n", "add b");
+    fx.git(&["checkout", "-q", "main"]);
+    fx
+}
+
+#[test]
+fn fast_forward_then_nothing_to_do() {
+    let fx = ahead();
+    let result = run(&fx, &options("topic"));
+    expect(&result, Outcome::Finished);
+    assert!(result.head_changed && result.state.is_none());
+    assert_eq!(fx.head(), fx.rev("topic"));
+
+    let again = run(&fx, &options("topic"));
+    expect(&again, Outcome::Finished);
+    assert!(!again.head_changed);
+    assert!(again.result.output_log.contains("Already up to date"));
+}
+
+#[test]
+fn no_fast_forward_with_message_and_log() {
+    let fx = ahead();
+    // The dialog's choice wins over the configuration.
+    fx.git(&["config", "merge.ff", "only"]);
+    let result = run(
+        &fx,
+        &MergeOptions {
+            fast_forward: false,
+            message: Some("My merge\n\n# not a comment".into()),
+            log: Some(5),
+            ..options("topic")
+        },
+    );
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.rev("HEAD^2"), fx.rev("topic"));
+    let message = fx.message("HEAD");
+    assert!(
+        message.starts_with("My merge\n\n# not a comment\n"),
+        "{message}"
+    );
+    assert!(message.contains("add b"), "{message}");
+    assert!(!fx.exists(".git/GITEXTRUST_MERGE_MSG"));
+}
+
+#[test]
+fn squash_stages_and_prepares_the_message() {
+    let fx = ahead();
+    let before = fx.head();
+    let result = run(
+        &fx,
+        &MergeOptions {
+            squash: true,
+            ..options("topic")
+        },
+    );
+    expect(&result, Outcome::Finished);
+    assert!(!result.head_changed && result.state.is_none());
+    assert_eq!(fx.head(), before);
+    assert_eq!(fx.staged(), "a\nb");
+    let message = prepared_message(&fx.runner).unwrap().unwrap();
+    assert!(
+        message.starts_with("Squashed commit of the following:"),
+        "{message}"
+    );
+}
+
+#[test]
+fn no_commit_stops_and_continues_with_a_message() {
+    let fx = ahead();
+    let result = run(
+        &fx,
+        &MergeOptions {
+            fast_forward: false,
+            no_commit: true,
+            ..options("topic")
+        },
+    );
+    expect(&result, Outcome::Stopped);
+    let state = state_of(&result);
+    assert_eq!(state.operation, Operation::Merge);
+    assert_eq!(state.current.unwrap().to_string(), fx.rev("topic"));
+    assert_eq!(state.subject.as_deref(), Some("add b"));
+    assert!(!state.conflicts && !state.empty);
+    assert_eq!(
+        prepared_message(&fx.runner).unwrap().as_deref(),
+        Some("Merge branch 'topic'")
+    );
+
+    let message = ContinueOptions {
+        message: Some("Chosen\n# kept".into()),
+        ..ContinueOptions::default()
+    };
+    expect(&fx.resume(Operation::Merge, &message), Outcome::Finished);
+    assert_eq!(fx.message("HEAD"), "Chosen\n# kept");
+    assert_eq!(fx.rev("HEAD^2"), fx.rev("topic"));
+}
+
+#[test]
+fn a_conflict_is_resolved_and_continued() {
+    let fx = diverged();
+    let result = run(&fx, &options("topic"));
+    expect(&result, Outcome::Conflicts);
+    let state = state_of(&result);
+    assert!(state.conflicts);
+    assert_eq!(state.merge_heads.len(), 1);
+    assert_eq!(fx.conflicted(), ["f"]);
+
+    // Still unresolved.
+    expect(
+        &fx.resume(Operation::Merge, &ContinueOptions::default()),
+        Outcome::Conflicts,
+    );
+    fx.solve("f", "both\n");
+    let result = fx.resume(Operation::Merge, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    assert!(result.head_changed);
+    // git's message, without its "# Conflicts" lines.
+    assert_eq!(fx.message("HEAD"), "Merge branch 'topic'");
+}
+
+#[test]
+fn abort_brings_the_autostash_back() {
+    let fx = diverged();
+    fx.write("staged", "staged\n");
+    fx.git(&["add", "staged"]);
+    fx.write("untracked", "untracked\n");
+    let before = fx.snapshot();
+    let result = run(
+        &fx,
+        &MergeOptions {
+            autostash: true,
+            ..options("topic")
+        },
+    );
+    expect(&result, Outcome::Conflicts);
+    assert!(state_of(&result).autostash);
+
+    let result = fx.abort(Operation::Merge);
+    expect(&result, Outcome::Finished);
+    assert!(result.state.is_none());
+    assert_eq!(fx.snapshot(), before);
+    assert_eq!(fx.read("f"), "main\n");
+}
+
+#[test]
+fn a_conflicting_autostash_is_reported() {
+    let fx = ahead();
+    fx.git(&["checkout", "-q", "topic"]);
+    fx.write("f", "committed on topic\n");
+    fx.git(&["commit", "-q", "-am", "topic f"]);
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("f", "not committed\n");
+    let result = run(
+        &fx,
+        &MergeOptions {
+            autostash: true,
+            ..options("topic")
+        },
+    );
+    expect(&result, Outcome::Conflicts);
+    assert!(result.state.is_none() && result.head_changed);
+    assert!(!fx.git(&["stash", "list"]).is_empty(), "the stash is kept");
+}
+
+#[test]
+fn refusals_leave_everything_alone() {
+    let mut fx = diverged();
+    fx.write("f", "dirty\n");
+    let before = fx.snapshot();
+    let result = run(&fx, &options("topic"));
+    expect(&result, Outcome::Failed);
+    assert!(result.state.is_none() && !result.head_changed);
+    assert_eq!(fx.snapshot(), before);
+
+    for bad in ["", "-s", "--strategy=ours", "no-such-branch"] {
+        refused(merge(&fx.runner, &options(bad), &context(), |_| {}));
+    }
+    let strategy = MergeOptions {
+        strategy: Some("ours;true".into()),
+        ..options("topic")
+    };
+    refused(merge(&fx.runner, &strategy, &context(), |_| {}));
+
+    // A second merge during one is not reported as the first one's conflicts.
+    fx.git(&["checkout", "-q", "f"]);
+    expect(&run(&fx, &options("topic")), Outcome::Conflicts);
+    expect(&run(&fx, &options("topic")), Outcome::Failed);
+    refused(skip_operation(
+        &fx.runner,
+        Operation::Merge,
+        &context(),
+        |_| {},
+    ));
+    fx.abort(Operation::Merge);
+    refused(gitext_git::abort_operation(
+        &fx.runner,
+        Operation::Merge,
+        &context(),
+        |_| {},
+    ));
+
+    fx.git(&["checkout", "-q", "--orphan", "lonely"]);
+    fx.commit("unrelated");
+    fx.git(&["checkout", "-q", "main"]);
+    expect(&run(&fx, &options("lonely")), Outcome::Failed);
+    let allowed = MergeOptions {
+        allow_unrelated_histories: true,
+        ..options("lonely")
+    };
+    expect(&run(&fx, &allowed), Outcome::Finished);
+}
+
+#[test]
+fn a_cancelled_token_runs_nothing() {
+    let fx = ahead();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let context = RemoteContext {
+        cancel,
+        ..RemoteContext::default()
+    };
+    let result = merge(&fx.runner, &options("topic"), &context, |_| {});
+    assert!(matches!(result, Err(GitError::Cancelled)), "{result:?}");
+    assert_eq!(fx.subjects("HEAD"), ["base"]);
+}

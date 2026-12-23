@@ -1,0 +1,589 @@
+//! Rebasing: plain, onto, interactive; stops, continue, skip, abort.
+
+use gitext_git::{
+    ContinueOptions, Operation, OperationResult, Outcome, RebaseOptions, Side, TodoCommand,
+    TodoItem, TodoList, edit_todo, rebase, rebase_todo, remaining_todo, side_labels,
+    supports_update_refs,
+};
+
+use super::ops::{Fx, context, diverged, expect, refused, runner, state_of};
+
+fn onto(branch: &str) -> RebaseOptions {
+    RebaseOptions {
+        onto: branch.to_owned(),
+        ..RebaseOptions::default()
+    }
+}
+
+fn interactive(branch: &str) -> RebaseOptions {
+    RebaseOptions {
+        interactive: true,
+        ..onto(branch)
+    }
+}
+
+fn run(fx: &Fx, options: &RebaseOptions, todo: Option<&TodoList>) -> OperationResult {
+    rebase(&fx.runner, options, todo, &context(), |_| {}).unwrap()
+}
+
+fn todo(fx: &Fx, options: &RebaseOptions) -> TodoList {
+    rebase_todo(&fx.runner, options).unwrap()
+}
+
+fn lines(list: &TodoList) -> Vec<(TodoCommand, &str)> {
+    list.items
+        .iter()
+        .map(|i| (i.command, i.subject.as_str()))
+        .collect()
+}
+
+fn with_message(message: &str) -> ContinueOptions {
+    ContinueOptions {
+        message: Some(message.into()),
+        ..ContinueOptions::default()
+    }
+}
+
+/// `main` has `base`; `topic`, checked out, adds `one`, `two`, `three`, a file each.
+fn series_in(name: Option<&str>) -> Fx {
+    let mut fx = Fx::at(name);
+    fx.change("f", "base\n", "base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.change("one", "1\n", "one");
+    fx.change("two", "2\n", "two");
+    fx.change("three", "3\n", "three");
+    fx
+}
+
+fn series() -> Fx {
+    series_in(None)
+}
+
+#[test]
+fn plain_rebase_onto_the_other_branch() {
+    let fx = diverged();
+    fx.git(&["checkout", "-q", "-b", "other", "main"]);
+    fx.git(&["checkout", "-q", "topic"]);
+    // Conflict free: without the conflicting commit.
+    fx.git(&["reset", "-q", "--hard", "main"]);
+    fx.write("new", "new\n");
+    fx.git(&["add", "new"]);
+    fx.git(&["commit", "-q", "-m", "new"]);
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("m", "m\n");
+    fx.git(&["add", "m"]);
+    fx.git(&["commit", "-q", "-m", "more main"]);
+
+    // Naming the branch checks it out, also with its full name.
+    let result = run(
+        &fx,
+        &RebaseOptions {
+            branch: Some("refs/heads/topic".into()),
+            ..onto("main")
+        },
+        None,
+    );
+    expect(&result, Outcome::Finished);
+    assert!(result.head_changed && result.state.is_none());
+    assert_eq!(fx.branch(), "topic");
+    assert_eq!(fx.subjects("main..HEAD"), ["new"]);
+
+    let again = run(&fx, &onto("main"), None);
+    expect(&again, Outcome::Finished);
+    assert!(!again.head_changed);
+}
+
+#[test]
+fn onto_moves_only_the_range() {
+    let mut fx = series();
+    fx.git(&["checkout", "-q", "main"]);
+    fx.change("m", "m\n", "main work");
+    fx.git(&["checkout", "-q", "topic"]);
+    let options = RebaseOptions {
+        from: Some("topic~1".into()),
+        branch: Some("topic".into()),
+        ..onto("main")
+    };
+    expect(&run(&fx, &options, None), Outcome::Finished);
+    assert_eq!(fx.subjects("HEAD"), ["three", "main work", "base"]);
+    assert!(!fx.exists("one"));
+}
+
+#[test]
+fn the_todo_list_is_read_without_changing_anything() {
+    let fx = series();
+    fx.write("f", "unstaged\n");
+    fx.write("staged", "staged\n");
+    fx.git(&["add", "staged"]);
+    fx.write("two", "changed\n");
+    fx.write("untracked", "u\n");
+    let before = fx.snapshot();
+    let refs = fx.git(&["for-each-ref"]);
+
+    let list = todo(&fx, &interactive("main"));
+    use TodoCommand::Pick;
+    assert_eq!(
+        lines(&list),
+        [(Pick, "one"), (Pick, "two"), (Pick, "three")]
+    );
+    let ids: Vec<String> = list
+        .items
+        .iter()
+        .map(|i| i.commit.unwrap().to_string())
+        .collect();
+    assert_eq!(ids, [fx.rev("topic~2"), fx.rev("topic~1"), fx.rev("topic")]);
+    assert_eq!(fx.snapshot(), before);
+    assert_eq!(fx.git(&["for-each-ref"]), refs);
+    assert!(fx.state().is_none());
+    let left: Vec<_> = std::fs::read_dir(fx.path(".git"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("gitextrust") || n.starts_with("rebase"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // Another branch is not checked out for it.
+    fx.git(&["stash", "-q", "-u"]);
+    fx.git(&["checkout", "-q", "main"]);
+    let other = RebaseOptions {
+        branch: Some("topic".into()),
+        ..interactive("main")
+    };
+    assert_eq!(todo(&fx, &other).items.len(), 3);
+    assert_eq!(fx.branch(), "main");
+}
+
+#[test]
+fn an_edited_list_reorders_drops_and_rewords() {
+    // Quoting: the message files are named in shell commands.
+    let fx = series_in(Some("it's a $(repo) \"here\""));
+    fx.git(&["config", "rebase.missingCommitsCheck", "error"]);
+    let mut list = todo(&fx, &interactive("main"));
+    let one = list.items.remove(0);
+    list.items.remove(0); // "two" is gone.
+    list.items.push(one);
+    list.items[0].command = TodoCommand::Reword;
+    list.items[0].message = Some("THREE\n\n# a line with 'quotes' and $(this)\nbody".into());
+    let result = run(&fx, &interactive("main"), Some(&list));
+    expect(&result, Outcome::Finished);
+    assert_eq!(
+        fx.subjects("HEAD"),
+        ["one", "THREE", "base"],
+        "{}",
+        result.result.output_log
+    );
+    assert_eq!(
+        fx.message("HEAD~1"),
+        "THREE\n\n# a line with 'quotes' and $(this)\nbody"
+    );
+    assert!(!fx.exists("two"));
+    assert!(!fx.exists(".git/gitextrust-rebase"));
+}
+
+#[test]
+fn squash_takes_a_message_or_combines() {
+    let fx = series();
+    let mut list = todo(&fx, &interactive("main"));
+    list.items[1].command = TodoCommand::Squash;
+    list.items[2].command = TodoCommand::Fixup;
+    list.items[1].message = Some("one and two and three".into());
+    expect(
+        &run(&fx, &interactive("main"), Some(&list)),
+        Outcome::Finished,
+    );
+    assert_eq!(fx.subjects("main..HEAD"), ["one and two and three"]);
+    assert_eq!(fx.message("HEAD"), "one and two and three");
+
+    let fx = series();
+    let mut list = todo(&fx, &interactive("main"));
+    list.items[1].command = TodoCommand::Squash;
+    expect(
+        &run(&fx, &interactive("main"), Some(&list)),
+        Outcome::Finished,
+    );
+    assert_eq!(fx.subjects("main..HEAD"), ["three", "one"]);
+    assert_eq!(fx.message("HEAD~1"), "one\n\ntwo");
+}
+
+#[test]
+fn autosquash_moves_fixups() {
+    let mut fx = series();
+    fx.change("one", "fixed\n", "fixup! one");
+    let options = RebaseOptions {
+        autosquash: true,
+        ..interactive("main")
+    };
+    let list = todo(&fx, &options);
+    use TodoCommand::{Fixup, Pick};
+    assert_eq!(
+        lines(&list),
+        [
+            (Pick, "one"),
+            (Fixup, "fixup! one"),
+            (Pick, "two"),
+            (Pick, "three")
+        ]
+    );
+    // Without a list git's own is run.
+    expect(&run(&fx, &options, None), Outcome::Finished);
+    assert_eq!(fx.subjects("main..HEAD"), ["three", "two", "one"]);
+    assert_eq!(fx.git(&["show", "HEAD~2:one"]), "fixed");
+}
+
+#[test]
+fn a_list_of_older_commits_is_not_run() {
+    let mut fx = series();
+    let list = todo(&fx, &interactive("main"));
+    fx.change("four", "4\n", "four");
+    let before = fx.snapshot();
+    let result = run(&fx, &interactive("main"), Some(&list));
+    expect(&result, Outcome::Failed);
+    assert!(
+        result.result.output_log.contains("changed since"),
+        "{}",
+        result.result.output_log
+    );
+    assert!(result.state.is_none());
+    assert_eq!(fx.snapshot(), before);
+}
+
+#[test]
+fn a_bad_list_or_options_are_refused() {
+    let fx = series();
+    let mut list = todo(&fx, &interactive("main"));
+    refused(rebase(
+        &fx.runner,
+        &onto("main"),
+        Some(&list),
+        &context(),
+        |_| {},
+    ));
+    list.items[0].message = Some(" ".into());
+    refused(rebase(
+        &fx.runner,
+        &interactive("main"),
+        Some(&list),
+        &context(),
+        |_| {},
+    ));
+    refused(rebase(
+        &fx.runner,
+        &onto("--exec=true"),
+        None,
+        &context(),
+        |_| {},
+    ));
+    assert!(fx.state().is_none());
+}
+
+#[test]
+fn a_conflict_is_reported_with_progress_and_swapped_sides() {
+    let fx = diverged();
+    fx.git(&["checkout", "-q", "topic"]);
+    let topic = fx.head();
+    let result = run(&fx, &onto("main"), None);
+    expect(&result, Outcome::Conflicts);
+    let state = state_of(&result);
+    assert_eq!(state.operation, Operation::Rebase);
+    let progress = state.rebase.as_ref().unwrap();
+    assert_eq!((progress.done, progress.total), (1, 2));
+    assert_eq!(progress.head_name.as_deref(), Some("topic"));
+    assert_eq!(progress.onto.unwrap().to_string(), fx.rev("main"));
+    assert_eq!(state.subject.as_deref(), Some("topic f"));
+    assert!(!state.empty && !state.editing);
+
+    let labels = side_labels(&fx.runner).unwrap();
+    assert!(labels.swapped);
+    assert_eq!(labels.label(Side::Ours), "theirs (main)");
+    assert_eq!(labels.label(Side::Theirs), "ours (topic)");
+    // What "ours" is in the index.
+    assert_eq!(fx.git(&["show", ":2:f"]), "main");
+
+    fx.solve("f", "both\n");
+    let result = fx.resume(Operation::Rebase, &with_message("topic f, merged"));
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.subjects("main..HEAD"), ["topic g", "topic f, merged"]);
+    assert_eq!(fx.branch(), "topic");
+    assert_ne!(fx.head(), topic);
+}
+
+#[test]
+fn skip_and_abort() {
+    let fx = diverged();
+    fx.git(&["checkout", "-q", "topic"]);
+    expect(&run(&fx, &onto("main"), None), Outcome::Conflicts);
+    let result = fx.skip(Operation::Rebase);
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.subjects("main..HEAD"), ["topic g"]);
+    assert_eq!(fx.read("f"), "main\n");
+
+    let fx = diverged();
+    fx.git(&["checkout", "-q", "topic"]);
+    fx.write("staged", "staged\n");
+    fx.git(&["add", "staged"]);
+    fx.write("g", "unstaged\n");
+    let before = fx.snapshot();
+    let options = RebaseOptions {
+        autostash: true,
+        ..onto("main")
+    };
+    let result = run(&fx, &options, None);
+    expect(&result, Outcome::Conflicts);
+    assert!(state_of(&result).autostash);
+    fx.write("f", "half solved\n");
+    let result = fx.abort(Operation::Rebase);
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.read("g"), "unstaged\n");
+    assert_eq!(fx.read("staged"), "staged\n");
+    let after = fx.snapshot();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_message_survives_a_conflict_and_is_not_applied_to_a_skipped_commit() {
+    for skip in [false, true] {
+        let fx = diverged();
+        fx.git(&["checkout", "-q", "topic"]);
+        let mut list = todo(&fx, &interactive("main"));
+        list.items[0].message = Some("new words".into());
+        let result = run(&fx, &interactive("main"), Some(&list));
+        expect(&result, Outcome::Conflicts);
+        let progress = state_of(&result).rebase.clone().unwrap();
+        // The steps this crate adds are not counted.
+        assert_eq!((progress.done, progress.total), (1, 2));
+
+        let result = if skip {
+            fx.skip(Operation::Rebase)
+        } else {
+            fx.solve("f", "both\n");
+            fx.resume(Operation::Rebase, &ContinueOptions::default())
+        };
+        expect(&result, Outcome::Finished);
+        let expected: &[&str] = if skip {
+            &["topic g", "main f", "base"]
+        } else {
+            &["topic g", "new words", "main f", "base"]
+        };
+        assert_eq!(fx.subjects("HEAD"), expected);
+    }
+}
+
+#[test]
+fn edit_break_and_the_remaining_list() {
+    let fx = series();
+    let mut list = todo(&fx, &interactive("main"));
+    list.items[0].command = TodoCommand::Edit;
+    list.items.insert(2, TodoItem::new(TodoCommand::Break));
+    let result = run(&fx, &interactive("main"), Some(&list));
+    expect(&result, Outcome::Stopped);
+    let state = state_of(&result);
+    assert!(state.editing && !state.empty && !state.conflicts);
+    assert_eq!(state.subject.as_deref(), Some("one"));
+
+    fx.write("one", "amended\n");
+    fx.git(&["commit", "-q", "-a", "--amend", "--no-edit"]);
+    let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+    expect(&result, Outcome::Stopped);
+    let state = state_of(&result);
+    assert!(!state.editing && !state.empty);
+    assert_eq!(state.current, None);
+    let progress = state.rebase.as_ref().unwrap();
+    assert_eq!((progress.done, progress.total), (3, 4));
+
+    let mut remaining = remaining_todo(&fx.runner).unwrap();
+    assert_eq!(lines(&remaining), [(TodoCommand::Pick, "three")]);
+    remaining.items[0].command = TodoCommand::Reword;
+    remaining.items[0].message = Some("third".into());
+    remaining.items.push(TodoItem {
+        argument: "printf done >marker".into(),
+        ..TodoItem::new(TodoCommand::Exec)
+    });
+    let result = edit_todo(&fx.runner, &remaining, &context(), |_| {}).unwrap();
+    expect(&result, Outcome::Stopped);
+    // The messages are read back.
+    let again = remaining_todo(&fx.runner).unwrap();
+    assert_eq!(again.items[0].message.as_deref(), Some("third"));
+    assert_eq!(again.items.len(), 2);
+
+    let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.subjects("main..HEAD"), ["third", "two", "one"]);
+    assert_eq!(fx.read("marker"), "done");
+    refused(remaining_todo(&fx.runner));
+}
+
+#[test]
+fn a_failing_exec_stops_the_rebase() {
+    let fx = series();
+    let mut list = todo(&fx, &interactive("main"));
+    list.items.insert(
+        1,
+        TodoItem {
+            argument: "false".into(),
+            ..TodoItem::new(TodoCommand::Exec)
+        },
+    );
+    let result = run(&fx, &interactive("main"), Some(&list));
+    expect(&result, Outcome::Failed);
+    assert_eq!(state_of(&result).operation, Operation::Rebase);
+    refused(rebase(&fx.runner, &onto("main"), None, &context(), |_| {}));
+    refused(rebase_todo(&fx.runner, &interactive("main")));
+    let before_message = with_message("nothing to commit here");
+    refused(gitext_git::continue_operation(
+        &fx.runner,
+        Operation::Rebase,
+        &before_message,
+        &context(),
+        |_| {},
+    ));
+    expect(
+        &fx.resume(Operation::Rebase, &ContinueOptions::default()),
+        Outcome::Finished,
+    );
+}
+
+#[test]
+fn empty_after_resolution_is_dropped_or_kept() {
+    for allow_empty in [false, true] {
+        let fx = diverged();
+        fx.git(&["checkout", "-q", "topic"]);
+        expect(&run(&fx, &onto("main"), None), Outcome::Conflicts);
+        fx.git(&["checkout", "-q", "HEAD", "--", "f"]);
+        let state = fx.state().unwrap();
+        assert!(state.empty, "{state:?}");
+        let options = ContinueOptions {
+            allow_empty,
+            ..ContinueOptions::default()
+        };
+        expect(&fx.resume(Operation::Rebase, &options), Outcome::Finished);
+        let expected: &[&str] = if allow_empty {
+            &["topic g", "topic f"]
+        } else {
+            &["topic g"]
+        };
+        assert_eq!(fx.subjects("main..HEAD"), expected);
+        // The author of the commit stays.
+        assert_eq!(fx.git(&["log", "-1", "--format=%an", "HEAD"]), "Ada Author");
+    }
+}
+
+#[test]
+fn a_commit_that_became_empty_stops_an_interactive_rebase() {
+    let mut fx = series();
+    fx.git(&["checkout", "-q", "main"]);
+    // The change of "one", and more: a different patch.
+    fx.write("one", "1\n");
+    fx.write("extra", "x\n");
+    fx.git(&["add", "one", "extra"]);
+    fx.commit("one and more");
+    fx.git(&["checkout", "-q", "topic"]);
+    let result = run(&fx, &interactive("main"), None);
+    expect(&result, Outcome::Empty);
+    assert!(state_of(&result).empty);
+    let options = ContinueOptions {
+        allow_empty: true,
+        message: Some("kept although empty".into()),
+    };
+    expect(&fx.resume(Operation::Rebase, &options), Outcome::Finished);
+    assert_eq!(
+        fx.subjects("main..HEAD"),
+        ["three", "two", "kept although empty"]
+    );
+}
+
+#[test]
+fn merges_are_recreated_and_refs_moved() {
+    let mut fx = series();
+    fx.git(&["checkout", "-q", "-b", "side", "topic~2"]);
+    fx.change("s", "s\n", "side");
+    fx.git(&["checkout", "-q", "topic"]);
+    fx.git(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    fx.git(&["branch", "half", "topic~2"]);
+    fx.git(&["checkout", "-q", "main"]);
+    fx.change("m", "m\n", "main work");
+    fx.git(&["checkout", "-q", "topic"]);
+    assert!(supports_update_refs(&fx.runner).unwrap());
+    let options = RebaseOptions {
+        rebase_merges: true,
+        update_refs: Some(true),
+        ..interactive("main")
+    };
+    let mut list = todo(&fx, &options);
+    assert!(
+        list.items
+            .iter()
+            .any(|i| i.command == TodoCommand::UpdateRef && i.argument == "refs/heads/half")
+    );
+    let merge = list
+        .items
+        .iter_mut()
+        .find(|i| i.command == TodoCommand::Merge)
+        .unwrap();
+    merge.message = Some("merged the side".into());
+    let result = run(&fx, &options, Some(&list));
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.message("HEAD"), "merged the side");
+    assert_eq!(
+        fx.git(&["rev-list", "--merges", "--count", "main..HEAD"]),
+        "1"
+    );
+    assert_eq!(fx.git(&["merge-base", "main", "half"]), fx.rev("main"));
+}
+
+#[test]
+fn committer_date_stays_the_author_date_when_rewording() {
+    let mut fx = series();
+    fx.git(&["checkout", "-q", "main"]);
+    fx.change("m", "m\n", "main work");
+    fx.git(&["checkout", "-q", "topic"]);
+    let options = RebaseOptions {
+        committer_date_is_author_date: true,
+        ..interactive("main")
+    };
+    let mut list = todo(&fx, &options);
+    list.items[0].message = Some("reworded".into());
+    expect(&run(&fx, &options, Some(&list)), Outcome::Finished);
+    let dates = fx.git(&["log", "--format=%s %at %ct", "main..HEAD"]);
+    for line in dates.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        assert_eq!(fields[1], fields[2], "{dates}");
+    }
+    assert!(dates.contains("reworded"), "{dates}");
+}
+
+#[test]
+fn a_linked_work_tree_has_its_own_rebase() {
+    let fx = diverged();
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("linked");
+    fx.git(&["worktree", "add", "-q", linked.to_str().unwrap(), "topic"]);
+    let there = runner(&linked);
+    let mut list = rebase_todo(&there, &interactive("main")).unwrap();
+    list.items[1].message = Some("g reworded".into());
+    let result = rebase(
+        &there,
+        &interactive("main"),
+        Some(&list),
+        &context(),
+        |_| {},
+    )
+    .unwrap();
+    expect(&result, Outcome::Conflicts);
+    assert!(fx.state().is_none(), "the main work tree is not rebasing");
+    let state = gitext_git::operation_state(&there).unwrap().unwrap();
+    assert_eq!(state.operation, Operation::Rebase);
+    assert_eq!(state.rebase.unwrap().head_name.as_deref(), Some("topic"));
+
+    std::fs::write(linked.join("f"), "both\n").unwrap();
+    super::git_in(&linked, &["add", "f"]);
+    let result = gitext_git::continue_operation(
+        &there,
+        Operation::Rebase,
+        &ContinueOptions::default(),
+        &context(),
+        |_| {},
+    )
+    .unwrap();
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.subjects("main..topic"), ["g reworded", "topic f"]);
+}

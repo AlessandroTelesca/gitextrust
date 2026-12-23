@@ -29,6 +29,11 @@
 //! | Commit and amend | [`commit`](fn@commit), [`last_commit_message`], [`commit_template`] | `Commands.Commit`, `CommitMessageManager`, `CommitTemplateManager` |
 //! | Browse a commit's files | [`list_tree`], [`read_file`], [`is_binary`] | `Git/GitTreeParser.cs` |
 //! | Browse the index | [`list_index`] | `Git/GitModule.cs` `GetTree` |
+//! | Merge | [`merge`](fn@merge), [`MergeOptions`] | `Commands.MergeBranch`, `FormMergeBranch` |
+//! | Rebase, interactive too | [`rebase`](fn@rebase), [`rebase_todo`], [`TodoList`], [`edit_todo`] | `Commands.Rebase`, `FormRebase` |
+//! | Cherry-pick, revert | [`cherry_pick`](fn@cherry_pick), [`revert`](fn@revert) | `FormCherryPick`, `FormRevertCommit` |
+//! | What is in progress; continue, skip, abort | [`operation_state`], [`continue_operation`], [`skip_operation`], [`abort_operation`] | `GitModule.InTheMiddleOf*`, `MergeConflictHandler` |
+//! | Conflicted files | [`list_conflicts`], [`resolve`], [`mark_resolved`], [`side_labels`], [`write_conflict_stage`] | `FormResolveConflicts` |
 //! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
@@ -38,7 +43,8 @@
 //! `Send`. Paths are [`PathBuf`](std::path::PathBuf)s relative to the work tree root with git's
 //! bytes unchanged; text content is decoded as UTF-8, lossily.
 //!
-//! The functions that write (stage, unstage, discard, apply, commit) never go through the
+//! The functions that write (stage, unstage, discard, apply, commit, merge, rebase, ...)
+//! never go through the
 //! [`CommandCache`], which only holds answers about immutable objects, and there is nothing to
 //! invalidate in it. Caches keyed by [`settled_stamp`] notice the new index and HEAD by
 //! themselves. A UI reads [`status`](fn@status) again after each of them.
@@ -69,7 +75,8 @@
 //!
 //! # What is not ported (yet)
 //!
-//! Stashes as revisions, git notes, reflog selector, autostash, `GetRevisionsFromRange/List`,
+//! Stashes as revisions, git notes, reflog selector, `GetRevisionsFromRange/List`, `git am`
+//! (only detected), patches, bisect,
 //! revision filters (author, date, message, path), `--boundary`/`--parents`/`--first-parent`
 //! options, the encodings other than UTF-8 for commit data and file contents, hunks of combined
 //! (merge) diffs, resetting selected lines of staged changes, GE's own commit templates (an
@@ -81,20 +88,26 @@ pub mod askpass;
 mod blame;
 mod branch;
 mod cache;
+mod cherry_pick;
 mod commit;
+mod conflicts;
 mod diff;
 mod discover;
 mod error;
 mod history;
 mod log;
+mod merge;
 mod object_id;
 pub mod partial;
 mod patch;
 mod path;
 mod progress;
+mod rebase;
 mod refs;
 mod remote;
+mod revert;
 mod runner;
+mod sequencer;
 mod settled;
 mod status;
 mod tree;
@@ -112,9 +125,14 @@ pub use branch::{
     validate_branch_name,
 };
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
+pub use cherry_pick::{CherryPickOptions, cherry_pick};
 pub use commit::{
     CommitOptions, CommitResult, commit, commit_template, format_commit_message,
     last_commit_message,
+};
+pub use conflicts::{
+    ConflictedFile, Resolution, Side, SideLabels, list_conflicts, mark_resolved, resolve,
+    side_labels, write_conflict_stage,
 };
 pub use diff::{
     ChangeStatus, ChangedFile, DiffBase, DiffSpec, EMPTY_TREE, changed_files, parse_changed_files,
@@ -126,6 +144,7 @@ pub use log::{
     LOG_FORMAT, LogEvent, LogOptions, LogReader, LogTask, Parser, Revision, SortOrder,
     read_revision,
 };
+pub use merge::{MergeOptions, merge};
 pub use object_id::{ObjectId, ParseObjectIdError};
 pub use partial::{
     PartialMode, apply_cached, build_partial_patch, reset_lines_worktree, stage_hunk, stage_lines,
@@ -136,6 +155,10 @@ pub use patch::{
     parse_patch,
 };
 pub use progress::{ProgressEvent, ProgressParser};
+pub use rebase::{
+    RebaseOptions, TodoCommand, TodoItem, TodoList, edit_todo, rebase, rebase_todo, remaining_todo,
+    supports_update_refs,
+};
 pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
 pub use remote::{
     FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions, PushResult,
@@ -143,7 +166,12 @@ pub use remote::{
     ahead_behind, delete_remote_branch, fetch, list_remotes, prune_remote, pull, push,
     redact_passwords, unfinished,
 };
+pub use revert::{RevertOptions, revert};
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
+pub use sequencer::{
+    ContinueOptions, Operation, OperationResult, OperationState, Outcome, RebaseProgress,
+    abort_operation, continue_operation, operation_state, prepared_message, skip_operation,
+};
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
 pub use status::{
     BranchStatus, Conflict, ConflictKind, Stage, StatusEntry, StatusOptions, SubmoduleState,
