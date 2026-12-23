@@ -51,6 +51,7 @@ icons! {
     OpenRepo => "open_repo", "Open repository (toolbar, File menu)";
     Refresh => "refresh", "Refresh / reload revisions";
     RecentRepos => "recent_repos", "Recent repositories";
+    CloneRepoGit => "clone_repo", "Clone repository (start page, Start menu)";
     Settings => "settings", "Settings";
     CommitClean => "commit_clean", "Commit button, clean working tree";
     CommitDirty => "commit_dirty", "Commit button, unstaged changes";

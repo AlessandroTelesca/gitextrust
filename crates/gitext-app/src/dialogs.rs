@@ -206,7 +206,7 @@ fn text_of(dir: &Path) -> String {
 pub struct OpenDialog {
     text: String,
     error: Option<String>,
-    listing: Option<(String, Vec<DirEntry>)>,
+    folders: FolderBrowser,
     focus_field: bool,
     /// Folders offered by the drop-down of the "Directory:" combo.
     recent: Vec<String>,
@@ -224,7 +224,7 @@ impl OpenDialog {
         Self {
             text,
             error: None,
-            listing: None,
+            folders: FolderBrowser::default(),
             focus_field: true,
             recent: vec![text_of(start)],
             browsing: false,
@@ -247,15 +247,6 @@ impl OpenDialog {
     /// The current path text.
     pub fn text(&self) -> &str {
         &self.text
-    }
-
-    fn entries(&mut self) -> &[DirEntry] {
-        let stale = self.listing.as_ref().is_none_or(|(t, _)| *t != self.text);
-        if stale {
-            let (dir, prefix) = split_typed(&self.text);
-            self.listing = Some((self.text.clone(), list_dirs(&dir, &prefix)));
-        }
-        self.listing.as_ref().map_or(&[], |(_, e)| e.as_slice())
     }
 
     fn try_choose(&mut self) -> Option<RepoInfo> {
@@ -347,7 +338,10 @@ impl OpenDialog {
         });
         if self.browsing {
             ui.add_space(4.0);
-            self.folder_browser(ui);
+            if let Some(chosen) = self.folders.show(ui, &self.text, "open_dialog_list", 240.0) {
+                self.text = chosen;
+                self.error = None;
+            }
         }
         if let Some(err) = &self.error {
             ui.add_space(4.0);
@@ -428,19 +422,44 @@ impl OpenDialog {
             self.error = None;
         }
     }
+}
 
-    /// The folder list of the typed path; clicking a folder descends into it.
-    fn folder_browser(&mut self, ui: &mut Ui) {
+/// The folder list under a path field (GE opens the desktop's folder picker here, which this
+/// program does not have). Clicking a folder descends into it.
+#[derive(Default)]
+pub(crate) struct FolderBrowser {
+    /// The folders of the last listed path.
+    listing: Option<(String, Vec<DirEntry>)>,
+}
+
+impl FolderBrowser {
+    fn entries(&mut self, text: &str) -> &[DirEntry] {
+        let stale = self.listing.as_ref().is_none_or(|(t, _)| t != text);
+        if stale {
+            let (dir, prefix) = split_typed(text);
+            self.listing = Some((text.to_owned(), list_dirs(&dir, &prefix)));
+        }
+        self.listing.as_ref().map_or(&[], |(_, e)| e.as_slice())
+    }
+
+    /// Draw the folders of the path typed so far (`text`). Returns the path of a clicked one.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        text: &str,
+        id: &'static str,
+        height: f32,
+    ) -> Option<String> {
         let mut go_to: Option<String> = None;
-        let (dir, _) = split_typed(&self.text);
-        let entries = self.entries().to_vec();
+        let (dir, _) = split_typed(text);
+        let entries = self.entries(text).to_vec();
         Frame::NONE
             .fill(palette().panel_bg)
             .stroke(Stroke::new(1.0, palette().control_border))
             .show(ui, |ui| {
                 let area = ScrollArea::vertical()
-                    .id_salt("open_dialog_list")
-                    .max_height(240.0)
+                    .id_salt(id)
+                    .max_height(height)
                     .auto_shrink([false, false]);
                 gitext_ui::widgets::scroll_area(ui, area, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -461,10 +480,7 @@ impl OpenDialog {
                     }
                 });
             });
-        if let Some(t) = go_to {
-            self.text = t;
-            self.error = None;
-        }
+        go_to
     }
 }
 
@@ -581,7 +597,7 @@ fn focus_before(ctx: &Context, dialog: &str) -> Id {
 
 /// Give the default button of the box `dialog` the keyboard, so that Enter presses it (and Tab
 /// moves on from it).
-fn default_focus(ui: &Ui, button: &egui::Response, dialog: &str) {
+pub(crate) fn default_focus(ui: &Ui, button: &egui::Response, dialog: &str) {
     // The first pass of a new window only measures it, and takes no focus.
     if ui.is_sizing_pass() || !button.enabled() || !nothing_focused(ui) {
         return;

@@ -1,7 +1,7 @@
 //! One git command at a time on a thread of its own, with everything it reports: the process
-//! window (GE's `FormProcess`), the password questions and Abort.
-//! Fetch, pull and push are built on it; so is anything else that runs git for long or
-//! may be asked for a password. It needs no open repository.
+//! window (GE's `FormProcess`), the password questions and Abort. It needs no open repository.
+//! Fetch, pull, push and clone are built on it; so is anything else that runs git for long or
+//! may be asked for a password.
 //!
 //! The owner of a [`CommandRunner`]
 //!
@@ -215,6 +215,13 @@ impl<T: CommandResult> CommandRunner<T> {
         Some(&self.window.as_ref()?.log)
     }
 
+    /// Add `text` to the output in the process window.
+    pub(crate) fn note(&mut self, text: &str) {
+        if let Some(window) = &mut self.window {
+            window.note(text);
+        }
+    }
+
     /// Close the process window. Never while its command runs: that would go on unseen.
     pub(crate) fn close_window(&mut self) {
         let running = self.window.as_ref().is_some_and(Process::is_running);
@@ -269,6 +276,11 @@ impl<T: CommandResult> CommandRunner<T> {
         }
         ctx.request_repaint();
         None
+    }
+
+    /// Whether a password question waits for an answer.
+    pub(crate) fn has_prompt(&self) -> bool {
+        !self.prompts.is_empty()
     }
 
     /// Draw the password question, if there is one. It is the topmost window.

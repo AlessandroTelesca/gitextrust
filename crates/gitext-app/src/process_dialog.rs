@@ -1,4 +1,4 @@
-//! The window of a running fetch, pull or push (GE's `FormProcess` / `FormStatus`) and
+//! The window of a running fetch, pull, push or clone (GE's `FormProcess` / `FormStatus`) and
 //! the password question that lies over it. [`crate::process_runner`] drives both.
 
 use egui::text_edit::TextEditState;
@@ -131,6 +131,12 @@ impl Process {
         self.log.push_str(line);
         self.log.push('\n');
         self.cut.apply(&mut self.log);
+    }
+
+    /// Add a remark of the application to the output.
+    pub(crate) fn note(&mut self, text: &str) {
+        self.push_line("");
+        self.push_line(&redact_passwords(text));
     }
 
     pub(crate) fn abort(&mut self) {
