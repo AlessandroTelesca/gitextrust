@@ -8012,6 +8012,30 @@ fn shown_work_tree(h: &Harness<'_, GitExtApp>) -> PathBuf {
     h.state().repo().unwrap().info.work_tree.clone()
 }
 
+/// Open the toolbar's list of worktrees and wait until `read` says that it is the list of now.
+/// Until git has answered, it shows "Reading…" or the list read before, and the entries move
+/// when the answer comes, also under a click that is on its way.
+fn open_worktree_list(
+    h: &mut Harness<'_, GitExtApp>,
+    read: impl Fn(&Harness<'_, GitExtApp>) -> bool,
+) {
+    click(h, Role::Button, "Worktree list");
+    wait_for(h, "the list of worktrees", |h| {
+        !has(h, Role::MenuItem, "Reading…") && read(h)
+    });
+    h.run();
+}
+
+/// Whether the toolbar's list has an entry for the worktree at `path`.
+fn lists_worktree(h: &Harness<'_, GitExtApp>, path: &Path) -> bool {
+    let start = format!("{} (", path.file_name().unwrap().to_string_lossy());
+    h.query_all_by_role(Role::MenuItem).any(|n| {
+        n.accesskit_node()
+            .label()
+            .is_some_and(|l| l.starts_with(&start))
+    })
+}
+
 fn open_worktrees_dialog(h: &mut Harness<'_, GitExtApp>) {
     click(h, Role::Button, "Worktrees");
     wait_for_label(h, Role::Button, "Delete selected");
@@ -8188,7 +8212,7 @@ fn the_toolbar_list_prunes_and_switches_worktrees() {
     );
     std::fs::remove_dir_all(&gone).unwrap();
 
-    click(&mut h, Role::Button, "Worktree list");
+    open_worktree_list(&mut h, |h| lists_worktree(h, &gone));
     click(&mut h, Role::MenuItem, "Prune worktrees");
     label_with(&mut h, &gone.display().to_string());
     click(&mut h, Role::Button, "Prune");
@@ -8200,7 +8224,7 @@ fn the_toolbar_list_prunes_and_switches_worktrees() {
 
     let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
     let entry = format!("{} (side)", name(&side));
-    click(&mut h, Role::Button, "Worktree list");
+    open_worktree_list(&mut h, |h| !lists_worktree(h, &gone));
     click(&mut h, Role::MenuItem, &entry);
     wait_for(&mut h, "the other worktree shown", |h| {
         h.state().repo().is_some_and(|r| r.info.work_tree == side) && loaded(h.state())
@@ -9673,7 +9697,7 @@ fn pruning_names_the_commits_and_operations_that_would_be_lost() {
     std::fs::remove_dir_all(&side).unwrap();
     std::fs::remove_dir_all(&rebasing).unwrap();
 
-    click(&mut h, Role::Button, "Worktree list");
+    open_worktree_list(&mut h, |h| lists_worktree(h, &rebasing));
     click(&mut h, Role::MenuItem, "Prune worktrees");
     let text = label_with(&mut h, "Forget the worktrees whose folder is gone?");
     for part in [
@@ -9700,7 +9724,7 @@ fn pruning_names_the_commits_and_operations_that_would_be_lost() {
         "late",
     ];
     run(&dir, &add);
-    click(&mut h, Role::Button, "Worktree list");
+    open_worktree_list(&mut h, |h| lists_worktree(h, &late));
     click(&mut h, Role::MenuItem, "Prune worktrees");
     label_with(&mut h, "Forget the worktrees whose folder is gone?");
     std::fs::remove_dir_all(&late).unwrap();
