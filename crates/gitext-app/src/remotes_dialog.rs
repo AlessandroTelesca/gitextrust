@@ -578,7 +578,7 @@ impl RemotesDialog {
                 ui,
                 &mut self.upstream.remote,
                 "upstream_remote",
-                "Remotes",
+                "Remote repository list",
                 label,
                 320.0,
                 &remotes,

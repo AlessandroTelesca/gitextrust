@@ -7441,6 +7441,11 @@ fn remotes_are_added_edited_deactivated_and_removed_in_the_dialog() {
     let mut h = open_configured(&conf, &dir);
     open_remotes_dialog(&mut h);
     assert!(button_disabled(&h, "Save changes"), "no name yet");
+    // Nothing else starts while the dialog is up.
+    write(&dir, "a.txt", "changed\n");
+    press(&mut h, Modifiers::COMMAND | Modifiers::ALT, Key::ArrowUp);
+    assert!(!h.state().is_stash_busy() && stashes(&dir).is_empty());
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
 
     // A new remote is fetched.
     replace_text(&mut h, "Name", "origin");
@@ -7576,7 +7581,7 @@ fn the_default_pull_tab_sets_the_upstream_of_a_branch() {
     );
     click(&mut h, Role::ListItem, "unmerged, , ");
     assert!(button_disabled(&h, "Save"));
-    click(&mut h, Role::Button, "Remotes");
+    click(&mut h, Role::Button, "Remote repository list");
     click(&mut h, Role::ListBoxOption, "origin");
     click(&mut h, Role::Button, "Remote branches");
     click(&mut h, Role::ListBoxOption, "main");
