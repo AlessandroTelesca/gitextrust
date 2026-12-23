@@ -20,6 +20,7 @@ use gitext_ui::{Icon, icons, widgets};
 
 use crate::artificial::is_artificial;
 use crate::branch_ops::{BranchCommand, CheckoutRequest, Request};
+use crate::dialogs::sentence;
 use crate::fmt;
 use crate::repo::RepoView;
 
@@ -518,6 +519,7 @@ pub(crate) fn labeled<R>(
 }
 
 pub(crate) fn error_line(ui: &mut Ui, text: &str) {
+    let text = sentence(text);
     ui.horizontal(|ui| {
         ui.add(icons::image(ui.ctx(), Icon::Warning));
         ui.add(
@@ -532,13 +534,13 @@ pub(crate) fn error_slot(ui: &mut Ui, error: Option<&str>) {
     let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(size);
-        if let Some(text) = error {
+        if let Some(text) = error.map(sentence) {
             ui.add(icons::image(ui.ctx(), Icon::Warning));
             ui.add(
-                egui::Label::new(egui::RichText::new(text).color(palette().ref_remote_branch))
+                egui::Label::new(egui::RichText::new(&text).color(palette().ref_remote_branch))
                     .truncate(),
             )
-            .on_hover_text(text);
+            .on_hover_text(&text);
         }
     });
 }

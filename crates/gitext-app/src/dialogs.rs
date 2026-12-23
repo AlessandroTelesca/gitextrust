@@ -186,6 +186,14 @@ fn show_dialog<T>(
     (modal.inner, close, height)
 }
 
+/// `text` with a capital first letter: errors of gitext-git start in lower case.
+pub(crate) fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 /// The headers of the tab pages of a dialog, each with its value (`None`: not implemented), text
 /// and tooltip. The one shown is joined to what is below: `line` draws the edge of the page beside
 /// it, which a framed page has itself. `spinning`: something is being read or written. Returns

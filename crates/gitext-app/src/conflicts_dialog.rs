@@ -789,7 +789,7 @@ impl ConflictsDialog {
         };
         let answer = match prompt {
             Prompt::Info(title, text, icon) => {
-                let text = sentence(text);
+                let text = dialogs::sentence(text);
                 dialogs::choose(ctx, title, &text, *icon, None, &[("OK", true)], 0)
             }
             Prompt::Confirm(_, question) => dialogs::choose(
@@ -894,14 +894,6 @@ impl ConflictsDialog {
         }
         ctx.request_repaint();
     }
-}
-
-/// `text` with a capital first letter: errors of gitext-git start in lower case.
-fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
 }
 
 /// `a.txt` of the ours side is suggested as `a.txt.ours`.

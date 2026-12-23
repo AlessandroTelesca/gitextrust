@@ -136,7 +136,8 @@ impl Default for RemotesOps {
 }
 
 fn warning(text: &str) -> Option<(&'static str, String, Icon)> {
-    Some((TITLE, redact_passwords(text).into_owned(), Icon::Warning))
+    let text = dialogs::sentence(&redact_passwords(text));
+    Some((TITLE, text, Icon::Warning))
 }
 
 fn read(runner: &GitRunner) -> Result<RemotesData, GitError> {

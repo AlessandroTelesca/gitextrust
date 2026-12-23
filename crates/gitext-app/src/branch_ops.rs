@@ -410,7 +410,7 @@ fn start(session: &mut Session, tx: &Sender<(u64, Event)>, request: Request, out
     let title = request.title();
     if let Err(e) = spawn(session, tx, move |runner| perform(runner, request)) {
         session.busy = None;
-        out.message = Some((title, e, Icon::Warning));
+        out.message = Some((title, dialogs::sentence(&e), Icon::Warning));
     }
 }
 

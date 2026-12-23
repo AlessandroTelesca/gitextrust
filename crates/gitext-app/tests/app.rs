@@ -3141,7 +3141,7 @@ fn renaming_from_the_tree_keeps_the_upstream() {
     wait_for_label(&mut h, Role::TextInput, "New name");
     assert_eq!(value_of(&h, "New name"), "feature");
     replace_text(&mut h, "New name", "main");
-    wait_for_label(&mut h, Role::Label, "a branch named 'main' already exists");
+    wait_for_label(&mut h, Role::Label, "A branch named 'main' already exists");
     assert!(button_disabled(&h, "Rename"));
     replace_text(&mut h, "New name", "renamed");
     click(&mut h, Role::Button, "Rename");
@@ -3189,7 +3189,7 @@ fn an_invalid_name_is_explained_and_normalised_when_the_box_is_left() {
     wait_for_label(
         &mut h,
         Role::Label,
-        "a branch named 'feature' already exists",
+        "A branch named 'feature' already exists",
     );
     assert!(button_disabled(&h, "Create branch"));
     // Enter normalises and creates; "Checkout after create" was switched off above.
@@ -3385,7 +3385,7 @@ fn names_that_collide_as_directories_are_explained() {
     wait_for_label(
         &mut h,
         Role::Label,
-        "a branch named 'main' exists; cannot create 'main/x'",
+        "A branch named 'main' exists; cannot create 'main/x'",
     );
     assert!(button_disabled(&h, "Rename"));
     // The branch being renamed is not in its own way. Give the live check time to say so.

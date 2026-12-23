@@ -155,7 +155,7 @@ impl Default for WorktreeOps {
 }
 
 fn warning(text: impl Into<String>) -> Option<(&'static str, String, Icon)> {
-    Some((TITLE, text.into(), Icon::Warning))
+    Some((TITLE, dialogs::sentence(&text.into()), Icon::Warning))
 }
 
 fn read_list(runner: &GitRunner) -> Result<Vec<Worktree>, String> {

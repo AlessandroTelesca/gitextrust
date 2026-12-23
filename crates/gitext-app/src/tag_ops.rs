@@ -368,7 +368,7 @@ impl TagOps {
                         }
                     }
                     // The dialog stays, to try again.
-                    Err(e) => out.message = Some(("Tag", e, Icon::Warning)),
+                    Err(e) => out.message = Some(("Tag", dialogs::sentence(&e), Icon::Warning)),
                 }
             }
             Event::Deleted(result) => {
@@ -379,7 +379,7 @@ impl TagOps {
                 let report = match result {
                     Ok(report) => report,
                     Err(e) => {
-                        out.message = Some(("Delete tag", e, Icon::Warning));
+                        out.message = Some(("Delete tag", dialogs::sentence(&e), Icon::Warning));
                         return;
                     }
                 };
@@ -430,7 +430,7 @@ impl TagOps {
                     (session.wake)();
                 }
             }
-            Err(e) => out.message = Some(("Tag", e, Icon::Warning)),
+            Err(e) => out.message = Some(("Tag", dialogs::sentence(&e), Icon::Warning)),
         }
     }
 
