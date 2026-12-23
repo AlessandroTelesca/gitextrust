@@ -2,7 +2,8 @@
 
 use gitext_git::{
     CherryPickOptions, ContinueOptions, Operation, OperationResult, Outcome, RevertOptions, Side,
-    cherry_pick, continue_operation, prepared_message, revert, side_labels, skip_operation,
+    StagedWork, abort_operation, cherry_pick, continue_operation, prepared_message, quit_operation,
+    revert, side_labels, skip_operation,
 };
 
 use super::ops::{Fx, context, diverged, expect, refused, runner, state_of};
@@ -302,6 +303,7 @@ fn skip_without_commit() {
     refused(skip_operation(
         &fx.runner,
         Operation::CherryPick,
+        StagedWork::Protect,
         &context(),
         |_| {},
     ));
@@ -326,7 +328,8 @@ fn a_linked_work_tree_has_its_own_pick() {
     assert!(fx.state().is_none());
     assert_eq!(state_of(&result).operation, Operation::CherryPick);
     assert_eq!(side_labels(&there).unwrap().ours, "linked");
-    let result = gitext_git::abort_operation(&there, Operation::CherryPick, &context(), |_| {});
+    let staged = StagedWork::Protect;
+    let result = abort_operation(&there, Operation::CherryPick, staged, &context(), |_| {});
     expect(&result.unwrap(), Outcome::Finished);
 }
 
@@ -483,4 +486,290 @@ fn am_is_only_detected() {
         &context(),
         |_| {},
     ));
+}
+
+/// `diverged`, on `main` with a tracked file `other`, changed and staged together with a new
+/// file, as after an earlier `--no-commit` pick.
+fn with_staged_work() -> Fx {
+    let mut fx = diverged();
+    fx.change("other", "committed\n", "other");
+    fx.write("other", "staged work\n");
+    fx.write("newfile", "staged work\n");
+    fx.git(&["add", "other", "newfile"]);
+    fx
+}
+
+#[track_caller]
+fn kept(fx: &Fx) {
+    assert_eq!(fx.read("other"), "staged work\n");
+    assert_eq!(fx.read("newfile"), "staged work\n");
+    let staged = fx.staged();
+    assert!(
+        staged.contains("newfile") && staged.contains("other"),
+        "{staged}"
+    );
+}
+
+fn abort_with(
+    fx: &Fx,
+    operation: Operation,
+    staged: StagedWork,
+) -> gitext_git::Result<OperationResult> {
+    abort_operation(&fx.runner, operation, staged, &context(), |_| {})
+}
+
+fn quit(fx: &Fx, operation: Operation) -> OperationResult {
+    quit_operation(&fx.runner, operation, &context(), |_| {}).unwrap()
+}
+
+/// Neither abort nor skip touches the staged work; quitting ends the operation and keeps it.
+#[track_caller]
+fn is_protected(fx: &Fx, operation: Operation) {
+    assert!(fx.state().unwrap().staged_before);
+    refused(abort_with(fx, operation, StagedWork::Protect));
+    refused(skip_operation(
+        &fx.runner,
+        operation,
+        StagedWork::Protect,
+        &context(),
+        |_| {},
+    ));
+    kept(fx);
+    let result = quit(fx, operation);
+    assert!(result.state.is_none(), "{}", result.result.output_log);
+    kept(fx);
+}
+
+#[test]
+fn staged_work_survives_a_pick_without_commit() {
+    // `topic~1` conflicts; a pick that succeeds leaves nothing that could be aborted.
+    let fx = with_staged_work();
+    expect(&pick(&fx, &staging(&["topic~1"])), Outcome::Conflicts);
+    is_protected(&fx, Operation::CherryPick);
+    assert_eq!(fx.conflicted(), ["f"]);
+}
+
+#[test]
+fn staged_work_survives_a_revert_without_commit() {
+    let fx = with_staged_work();
+    let options = RevertOptions {
+        commit: false,
+        ..reverts(&["main~1"])
+    };
+    expect(&undo(&fx, &options), Outcome::Stopped);
+    is_protected(&fx, Operation::Revert);
+    assert_eq!(fx.read("f"), "base\n");
+}
+
+#[test]
+fn staged_work_survives_a_refused_series() {
+    // git refuses to commit over staged changes, but leaves the sequence to be aborted.
+    let fx = with_staged_work();
+    expect(&pick(&fx, &picks(&["topic~1", "topic"])), Outcome::Failed);
+    is_protected(&fx, Operation::CherryPick);
+}
+
+#[test]
+fn staged_work_survives_accumulated_picks_and_a_conflict() {
+    let fx = with_staged_work();
+    expect(&pick(&fx, &staging(&["topic"])), Outcome::Finished);
+    let result = pick(&fx, &staging(&["topic~1", "topic"]));
+    expect(&result, Outcome::Conflicts);
+    assert!(state_of(&result).staged_before);
+    fx.solve("f", "solved\n");
+    // The rest runs as a sequence of its own, which is still the same operation.
+    let result = fx.resume(Operation::CherryPick, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    kept(&fx);
+}
+
+#[test]
+fn staged_work_is_remembered_across_stops() {
+    let fx = with_staged_work();
+    let result = pick(&fx, &staging(&["topic~1", "topic"]));
+    expect(&result, Outcome::Conflicts);
+    fx.solve("f", "solved\n");
+    // Stop again: the next step finds a file in the way.
+    fx.write("g", "in the way\n");
+    let result = fx.resume(Operation::CherryPick, &ContinueOptions::default());
+    expect(&result, Outcome::Failed);
+    assert!(state_of(&result).staged_before && state_of(&result).not_applied);
+    refused(abort_with(&fx, Operation::CherryPick, StagedWork::Protect));
+    kept(&fx);
+}
+
+#[test]
+fn discarding_staged_work_needs_consent() {
+    let fx = with_staged_work();
+    expect(&pick(&fx, &staging(&["topic~1"])), Outcome::Conflicts);
+    let result = abort_with(&fx, Operation::CherryPick, StagedWork::Discard).unwrap();
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.read("other"), "committed\n");
+}
+
+#[test]
+fn a_clean_start_needs_no_consent_and_old_marks_do_not_stick() {
+    let fx = diverged();
+    expect(&pick(&fx, &staging(&["topic~1"])), Outcome::Conflicts);
+    // What is staged now was staged after the pick started.
+    fx.write("later", "later\n");
+    fx.git(&["add", "later"]);
+    assert!(!fx.state().unwrap().staged_before);
+
+    let fx = with_staged_work();
+    expect(&pick(&fx, &staging(&["topic~1"])), Outcome::Conflicts);
+    assert!(fx.state().unwrap().staged_before);
+    // Finished in a terminal; another pick starts there, on the same HEAD, from a clean index.
+    fx.git(&["cherry-pick", "--quit"]);
+    fx.git(&["reset", "-q", "--hard"]);
+    fx.try_git(&["cherry-pick", "--no-commit", "topic~1^!"]);
+    fx.solve("f", "staged again\n");
+    assert!(!fx.state().unwrap().staged_before);
+
+    let fx = with_staged_work();
+    let options = RevertOptions {
+        commit: false,
+        ..reverts(&["main~1"])
+    };
+    expect(&undo(&fx, &options), Outcome::Stopped);
+    fx.git(&["commit", "-q", "-m", "all of it"]);
+    // Nothing waits any more; a new revert there is its own.
+    fx.git(&["revert", "--no-commit", "HEAD"]);
+    assert!(!fx.state().unwrap().staged_before);
+}
+
+/// `topic` adds `f` (a change), `g` (a change) and `h` to what `main` has.
+fn three() -> Fx {
+    let mut fx = Fx::new();
+    fx.change("g", "base\n", "g base");
+    fx.change("f", "base\n", "f base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.change("f", "c1\n", "c1");
+    fx.change("g", "c2\n", "c2");
+    fx.change("h", "c3\n", "c3");
+    fx.git(&["checkout", "-q", "main"]);
+    fx
+}
+
+fn contents(fx: &Fx) -> (String, String, String) {
+    (fx.read("f"), fx.read("g"), fx.read("h"))
+}
+
+fn all_three() -> (String, String, String) {
+    ("c1\n".into(), "c2\n".into(), "c3\n".into())
+}
+
+#[test]
+fn a_refused_step_is_not_dropped() {
+    for commit in [false, true] {
+        let fx = three();
+        fx.write("g", "unstaged\n");
+        let options = CherryPickOptions {
+            commit,
+            ..picks(&["topic~2", "topic~1", "topic"])
+        };
+        let result = pick(&fx, &options);
+        expect(&result, Outcome::Failed);
+        let state = state_of(&result);
+        assert!(state.not_applied, "{commit}");
+        assert_eq!(state.subject.as_deref(), Some("c2"));
+        assert_eq!(state.remaining, 1);
+        // Still in the way: nothing happens to the list.
+        let again = fx.resume(Operation::CherryPick, &ContinueOptions::default());
+        expect(&again, Outcome::Failed);
+        assert!(state_of(&again).not_applied);
+        assert_eq!(state_of(&again).subject.as_deref(), Some("c2"));
+        assert_eq!(fx.read("g"), "unstaged\n");
+        fx.git(&["checkout", "-q", "--", "g"]);
+        let result = fx.resume(Operation::CherryPick, &ContinueOptions::default());
+        expect(&result, Outcome::Finished);
+        assert_eq!(contents(&fx), all_three(), "{commit}");
+    }
+}
+
+#[test]
+fn the_last_step_and_reverts_are_not_dropped_either() {
+    for commit in [false, true] {
+        let fx = three();
+        fx.write("h", "untracked\n");
+        let options = CherryPickOptions {
+            commit,
+            ..picks(&["topic~1", "topic"])
+        };
+        let result = pick(&fx, &options);
+        expect(&result, Outcome::Failed);
+        assert_eq!(state_of(&result).remaining, 0);
+        std::fs::remove_file(fx.path("h")).unwrap();
+        let result = fx.resume(Operation::CherryPick, &ContinueOptions::default());
+        expect(&result, Outcome::Finished);
+        assert_eq!(fx.read("h"), "c3\n", "{commit}");
+
+        let fx = three();
+        fx.git(&["merge", "-q", "topic"]);
+        fx.write("f", "unstaged\n");
+        let options = RevertOptions {
+            commit,
+            ..reverts(&["HEAD", "HEAD~1", "HEAD~2"])
+        };
+        let result = undo(&fx, &options);
+        expect(&result, Outcome::Failed);
+        assert!(state_of(&result).not_applied);
+        assert_eq!(state_of(&result).subject.as_deref(), Some("c1"));
+        fx.git(&["checkout", "-q", "--", "f"]);
+        let result = fx.resume(Operation::Revert, &ContinueOptions::default());
+        // A `--no-commit` revert waits for the commit.
+        expect(
+            &result,
+            if commit {
+                Outcome::Finished
+            } else {
+                Outcome::Stopped
+            },
+        );
+        assert_eq!(
+            (fx.read("f"), fx.read("g")),
+            ("base\n".into(), "base\n".into())
+        );
+        assert!(!fx.exists("h"));
+    }
+}
+
+#[test]
+fn a_step_refused_while_continuing_is_not_dropped() {
+    for commit in [false, true] {
+        let mut fx = three();
+        fx.change("f", "main\n", "main f");
+        let options = CherryPickOptions {
+            commit,
+            ..picks(&["topic~2", "topic~1", "topic"])
+        };
+        expect(&pick(&fx, &options), Outcome::Conflicts);
+        fx.solve("f", "c1\n");
+        fx.write("h", "untracked\n");
+        let result = fx.resume(Operation::CherryPick, &ContinueOptions::default());
+        expect(&result, Outcome::Failed);
+        assert!(state_of(&result).not_applied, "{commit}");
+        assert_eq!(state_of(&result).subject.as_deref(), Some("c3"));
+        std::fs::remove_file(fx.path("h")).unwrap();
+        let result = fx.resume(Operation::CherryPick, &ContinueOptions::default());
+        expect(&result, Outcome::Finished);
+        assert_eq!(contents(&fx), all_three(), "{commit}");
+    }
+}
+
+#[test]
+fn a_conflict_rerere_solves_stops_ready_to_continue() {
+    let fx = diverged();
+    fx.git(&["config", "rerere.enabled", "true"]);
+    fx.git(&["config", "rerere.autoupdate", "true"]);
+    // Teach rerere the resolution.
+    expect(&pick(&fx, &picks(&["topic~1"])), Outcome::Conflicts);
+    fx.solve("f", "solved\n");
+    fx.git(&["commit", "-q", "--no-edit"]);
+    fx.git(&["reset", "-q", "--hard", "HEAD^"]);
+    let result = pick(&fx, &picks(&["topic~1"]));
+    expect(&result, Outcome::Stopped);
+    let result = fx.resume(Operation::CherryPick, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.read("f"), "solved\n");
 }

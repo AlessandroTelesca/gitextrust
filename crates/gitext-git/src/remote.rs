@@ -29,7 +29,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -927,6 +927,17 @@ impl Drop for Group {
     }
 }
 
+/// Starts the command in a session of its own, without a controlling terminal.
+pub(crate) fn detach(command: &mut Command) {
+    // SAFETY: the closure only calls setsid, which is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            setsid();
+            Ok(())
+        });
+    }
+}
+
 /// Runs a command that talks to a remote: the result and git's stdout. `secrets` are kept out
 /// of the events and the log, but not out of stdout.
 pub(crate) fn run(
@@ -959,13 +970,7 @@ pub(crate) fn run(
         listener.set_env(&mut command, program, UserAskpass::of(&runner));
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    // SAFETY: the closure only calls setsid, which is async-signal-safe.
-    unsafe {
-        command.pre_exec(|| {
-            setsid();
-            Ok(())
-        });
-    }
+    detach(&mut command);
     let child = command.spawn().map_err(|e| runner.spawn_error(e))?;
     let mut group = Group {
         child,

@@ -12,10 +12,10 @@
 //!   offers [`Resolution::Delete`] for it.
 //! * A submodule conflict is resolved in the index only; its work tree is not touched.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -55,14 +55,6 @@ pub enum Side {
 }
 
 impl Side {
-    fn number(self) -> u8 {
-        match self {
-            Side::Base => 1,
-            Side::Ours => 2,
-            Side::Theirs => 3,
-        }
-    }
-
     /// The stage of `file` this is.
     pub fn stage(self, file: &ConflictedFile) -> Stage {
         match self {
@@ -293,25 +285,96 @@ fn take(runner: &GitRunner, file: &ConflictedFile, side: Side) -> Result<()> {
     if stage.mode == MODE_SUBMODULE {
         return index_entry(runner, path, stage, id);
     }
-    // checkout-index -f removes whatever stands where the file belongs.
     if in_the_way(runner.cwd(), path) {
         return Err(invalid(format!(
             "something else is where '{}' belongs, move it away first",
             path.display()
         )));
     }
-    let number = format!("--stage={}", side.number());
-    let args: [OsString; 5] = [
-        "checkout-index".into(),
-        "--force".into(),
-        number.into(),
-        "--".into(),
-        path.into(),
-    ];
-    runner.run_ok(args)?;
+    // Not `checkout-index -f`: it deletes the file before it runs the filters, which may fail.
+    let contents = contents(runner, path, stage.mode, id)?;
+    let destination = runner.cwd().join(path);
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if destination.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        remove_empty_directories(&destination)?;
+    }
+    if stage.mode == MODE_SYMLINK && links_supported(runner)? {
+        let target = OsStr::from_bytes(&contents);
+        replace(&destination, |temporary| symlink(target, temporary))?;
+    } else {
+        let mode = if stage.mode == 0o100755 { 0o777 } else { 0o666 };
+        replace(&destination, |temporary| {
+            create(temporary, mode)?.write_all(&contents)
+        })?;
+    }
     index_entry(runner, path, stage, id)?;
     // So that the file does not count as modified; fails harmlessly on other conflicts.
     runner.run(["update-index", "-q", "--unmerged", "--refresh"])?;
+    Ok(())
+}
+
+/// What the work tree file of a stage holds: the blob through the filters and line ending
+/// conversion of `path`, or for a symbolic link its target.
+fn contents(runner: &GitRunner, path: &Path, mode: u32, id: ObjectId) -> Result<Vec<u8>> {
+    let args: Vec<OsString> = if mode == MODE_SYMLINK {
+        vec![
+            "cat-file".into(),
+            "blob".into(),
+            id.to_hex().to_string().into(),
+        ]
+    } else {
+        let mut at = OsString::from("--path=");
+        at.push(path);
+        vec![
+            "cat-file".into(),
+            "--filters".into(),
+            at,
+            id.to_hex().to_string().into(),
+        ]
+    };
+    Ok(runner.run_ok(args)?.stdout)
+}
+
+fn links_supported(runner: &GitRunner) -> Result<bool> {
+    let out = runner.run(["config", "--bool", "--get", "core.symlinks"])?;
+    Ok(out.stdout_lossy().trim() != "false")
+}
+
+/// Removes a tree of empty directories; fails on the first file.
+fn remove_empty_directories(directory: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        remove_empty_directories(&entry?.path())?;
+    }
+    std::fs::remove_dir(directory)
+}
+
+fn create(path: &Path, mode: u32) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+}
+
+/// Puts what `make` creates in place of `destination` in one step; on failure what is there
+/// stays.
+fn replace(destination: &Path, make: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<()> {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let directory = destination
+        .parent()
+        .ok_or_else(|| invalid("no directory to write to"))?;
+    let temporary = directory.join(format!(
+        ".gitextrust-{}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let made = make(&temporary).and_then(|()| std::fs::rename(&temporary, destination));
+    if let Err(e) = made {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(GitError::Io(e));
+    }
     Ok(())
 }
 
@@ -387,7 +450,6 @@ pub fn write_conflict_stage(
     side: Side,
     destination: &Path,
 ) -> Result<()> {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
     let file = conflict_of(runner, path)?;
     let stage = side.stage(&file);
     let Some(id) = stage.id else {
@@ -399,55 +461,21 @@ pub fn write_conflict_stage(
     if stage.mode == MODE_SUBMODULE {
         return Err(invalid("a submodule has no contents to save"));
     }
-    let args: Vec<OsString> = if stage.mode == MODE_SYMLINK {
-        vec![
-            "cat-file".into(),
-            "blob".into(),
-            id.to_hex().to_string().into(),
-        ]
-    } else {
-        let mut at = OsString::from("--path=");
-        at.push(path);
-        vec![
-            "cat-file".into(),
-            "--filters".into(),
-            at,
-            id.to_hex().to_string().into(),
-        ]
-    };
-    let contents = runner.run_ok(args)?.stdout;
+    let contents = contents(runner, path, stage.mode, id)?;
 
     let destination = runner.cwd().join(destination);
-    let directory = destination
-        .parent()
-        .ok_or_else(|| invalid("no directory to write to"))?;
-    let temporary = directory.join(format!(
-        ".gitextrust-{}-{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
     let mode = if stage.mode == 0o100755 { 0o777 } else { 0o666 };
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .open(&temporary)
-        .and_then(|mut out| {
-            out.write_all(&contents)?;
-            // The permissions of a file that is replaced stay.
-            match destination.symlink_metadata() {
-                Ok(old) if old.is_file() => {
-                    out.set_permissions(std::fs::Permissions::from_mode(old.permissions().mode()))
-                }
-                _ => Ok(()),
+    replace(&destination, |temporary| {
+        let mut out = create(temporary, mode)?;
+        out.write_all(&contents)?;
+        // The permissions of a file that is replaced stay.
+        match destination.symlink_metadata() {
+            Ok(old) if old.is_file() => {
+                out.set_permissions(std::fs::Permissions::from_mode(old.permissions().mode()))
             }
-        })
-        .and_then(|()| std::fs::rename(&temporary, &destination));
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(GitError::Io(e));
-    }
-    Ok(())
+            _ => Ok(()),
+        }
+    })
 }
 
 #[cfg(test)]

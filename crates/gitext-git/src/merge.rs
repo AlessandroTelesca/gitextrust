@@ -117,7 +117,7 @@ pub fn merge(
     if let Some(file) = &file {
         let _ = std::fs::remove_file(file);
     }
-    before.after(runner, result?)
+    before.finish(runner, result)
 }
 
 #[cfg(test)]
