@@ -937,7 +937,9 @@ impl TodoEditor {
                 let field = TextEdit::multiline(&mut text)
                     .id(Id::unique(("todo_message", key)))
                     .desired_rows(7)
-                    .desired_width(f32::INFINITY);
+                    .desired_width(f32::INFINITY)
+                    // Tab goes on to the buttons.
+                    .lock_focus(false);
                 if ui.add(field).labelled_by(label.id).changed() {
                     self.set_message(at, text.clone());
                     self.error = None;

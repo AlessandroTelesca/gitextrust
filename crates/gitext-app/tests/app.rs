@@ -8436,6 +8436,35 @@ fn rebase_on_row(h: &mut Harness<'_, GitExtApp>, subject: &str, item: &str) {
     h.run();
 }
 
+#[test]
+fn the_todo_rows_keep_their_height_and_tab_goes_to_the_message() {
+    let dir = make_rebase_repo("rb-todo-tab");
+    let mut h = open_ops(&dir);
+    open_todo(&mut h);
+    let row = |h: &Harness<'_, GitExtApp>, label| {
+        h.get_by_role_and_label(Role::ListItem, label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    let (one, two) = (row(&h, "pick One"), row(&h, "pick Two"));
+    assert!((two.y0 - one.y0 - 22.0).abs() < 0.5, "{one:?} {two:?}");
+    assert!(one.y1 <= two.y0 + 0.5, "{one:?} {two:?}");
+
+    key(&mut h, Key::R);
+    wait_for_label(&mut h, Role::MultilineTextInput, "Message:");
+    h.run();
+    key(&mut h, Key::Tab);
+    let focused = |h: &Harness<'_, GitExtApp>, role, label| {
+        h.get_by_role_and_label(role, label)
+            .accesskit_node()
+            .is_focused()
+    };
+    assert!(focused(&h, Role::MultilineTextInput, "Message:"));
+    key(&mut h, Key::Tab);
+    assert!(focused(&h, Role::Button, "Cancel"));
+}
+
 /// The todo list of an interactive rebase of `topic` onto `main`.
 fn open_todo(h: &mut Harness<'_, GitExtApp>) {
     rebase_on_row(h, "Main moves", "Selected commit interactively...");
