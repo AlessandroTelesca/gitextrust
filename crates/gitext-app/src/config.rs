@@ -10,8 +10,9 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gitext_git::{LocalChanges, redact_passwords};
 
@@ -48,7 +49,7 @@ impl ConfigDir {
 
     pub(crate) fn write(&self, name: &str, text: impl AsRef<[u8]>) -> io::Result<()> {
         fs::create_dir_all(&self.0)?;
-        fs::write(self.file(name), text)
+        replace_file(&self.file(name), text.as_ref())
     }
 
     /// What is in `name`; nothing if there is no such file.
@@ -56,6 +57,75 @@ impl ConfigDir {
         match fs::read(self.file(name)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             read => read,
+        }
+    }
+}
+
+/// The file `path` stands for: where its chain of symlinks ends, which need not exist yet.
+fn link_target(path: &Path) -> PathBuf {
+    let mut path = path.to_owned();
+    // As many as the kernel follows; a loop then fails when it is opened.
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&path) else {
+            break;
+        };
+        path = path.parent().unwrap_or(Path::new("")).join(next);
+    }
+    path
+}
+
+/// Give `path` the contents `text` so that a write that fails, on a full disk say, leaves what was
+/// there: a new file beside it is renamed over it. A symlink stays one and the permissions stay.
+/// Where no file can be made beside it, it is written in place.
+fn replace_file(path: &Path, text: &[u8]) -> io::Result<()> {
+    static TEMP: AtomicUsize = AtomicUsize::new(0);
+    let target = link_target(path);
+    // A rename would replace a read-only file too: ask as a plain write would, without one.
+    let old = match fs::OpenOptions::new().write(true).open(&target) {
+        Ok(file) => Some(file.metadata()?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if old.as_ref().is_some_and(|old| !old.is_file()) {
+        return fs::write(&target, text);
+    }
+    let mut temp = target.clone().into_os_string();
+    temp.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temp = PathBuf::from(temp);
+    let _ = fs::remove_file(&temp);
+    let mut file = match fs::File::create_new(&temp) {
+        Ok(file) => file,
+        Err(e)
+            if old.is_some()
+                && matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+        {
+            return fs::write(&target, text);
+        }
+        Err(e) => return Err(e),
+    };
+    let written = old
+        .as_ref()
+        .map_or(Ok(()), |old| file.set_permissions(old.permissions()))
+        .and_then(|()| file.write_all(text))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temp, &target));
+    match written {
+        Ok(()) => Ok(()),
+        // A file that is a mount point of its own cannot be renamed over.
+        Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
+            let _ = fs::remove_file(&temp);
+            fs::write(&target, text)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&temp);
+            Err(e)
         }
     }
 }
@@ -933,6 +1003,109 @@ mod tests {
         fs::create_dir_all(dir.join("stash.txt")).unwrap();
         assert!(StashPrefs::try_load(&cfg).is_err());
         assert!(StashPrefs::update(&cfg, |p| p.show_count = true).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Every name in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_save_keeps_symlinks_and_permissions_and_refuses_a_read_only_file() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = temp("replace");
+        let real = temp("replace-real");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&real).unwrap();
+        let cfg = ConfigDir::new(&dir);
+        let keep = |p: &mut StashPrefs| p.keep_index = !p.keep_index;
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        // As chezmoi or stow leave it: a link, relative, to a file of another directory, which
+        // need not exist yet.
+        let target = real.join("stash");
+        let link = dir.join(StashPrefs::FILE);
+        let relative = Path::new("..")
+            .join(real.file_name().unwrap())
+            .join("stash");
+        symlink(relative, &link).unwrap();
+        StashPrefs::update(&cfg, keep).unwrap();
+        assert!(link.is_symlink());
+        assert!(
+            fs::read_to_string(&target)
+                .unwrap()
+                .contains("keep_index=yes")
+        );
+        mode(&target, 0o600);
+        StashPrefs::update(&cfg, keep).unwrap();
+        assert!(link.is_symlink() && !target.is_symlink());
+        assert!(!fs::read_to_string(&target).unwrap().contains("keep_index"));
+        assert_eq!(mode_of(&target), 0o600);
+        assert_eq!(names(&real), ["stash"]);
+        assert_eq!(names(&dir), [StashPrefs::FILE]);
+
+        mode(&target, 0o400);
+        let before = fs::read(&target).unwrap();
+        let error = StashPrefs::update(&cfg, keep).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&target).unwrap(), before);
+        assert_eq!(mode_of(&target), 0o400);
+
+        // A directory nothing can be made in still has its file written.
+        mode(&target, 0o644);
+        mode(&real, 0o500);
+        let saved = StashPrefs::update(&cfg, keep);
+        mode(&real, 0o700);
+        saved.unwrap();
+        assert!(
+            fs::read_to_string(&target)
+                .unwrap()
+                .contains("keep_index=yes")
+        );
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(real);
+    }
+
+    /// The child of the next test: its writes all fail.
+    #[test]
+    fn a_save_on_a_full_disk_child() {
+        let Some(dir) = std::env::var_os("GITEXTRUST_TEST_FULL_DISK") else {
+            return;
+        };
+        let saved = StashPrefs::update(&ConfigDir::new(dir), |p| p.keep_index = true);
+        assert!(saved.is_err(), "{saved:?}");
+    }
+
+    #[test]
+    fn a_save_on_a_full_disk_leaves_the_file_as_it_was() {
+        let dir = temp("full");
+        let cfg = ConfigDir::new(&dir);
+        let before = "keep_index=no\nfuture=1\n";
+        cfg.write(StashPrefs::FILE, before).unwrap();
+        // No file may grow beyond nothing, which stands in for a disk without room.
+        let child = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "config::tests::a_save_on_a_full_disk_child"])
+            .env("GITEXTRUST_TEST_FULL_DISK", &dir)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && out.contains("1 passed"), "{out}");
+        assert_eq!(
+            fs::read_to_string(cfg.file(StashPrefs::FILE)).unwrap(),
+            before
+        );
+        assert_eq!(names(&dir), [StashPrefs::FILE]);
         let _ = fs::remove_dir_all(dir);
     }
 }
