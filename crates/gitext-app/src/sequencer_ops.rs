@@ -217,7 +217,10 @@ fn run_job(
     };
     let result = job.run(target, context, emit);
     let note = match &result {
-        Ok(r) if r.finished() => old.and_then(|old| old.report(runner)),
+        // Also over where only the autostash conflicted afterwards.
+        Ok(r) if r.state.is_none() && r.outcome != GitOutcome::Failed => {
+            old.and_then(|old| old.report(runner))
+        }
         Err(GitError::Cancelled) => rebase_dialog::cut_warning(runner),
         _ => None,
     };
@@ -757,12 +760,14 @@ impl SequencerOps {
         if up_to_date {
             let text = "Current branch a is up to date.\nNothing to rebase.".to_owned();
             out.message = Some(("Rebase", text, Icon::Information));
-        } else if let Some(note) = done.note {
+        } else if let Some(note) = &done.note
+            && result.outcome != GitOutcome::Conflicts
+        {
             // In the window if it stays, else in a box of its own.
             if self.runner.has_window() {
-                self.runner.note(&note);
+                self.runner.note(note);
             } else {
-                out.message = Some(("Rebase", note, Icon::Information));
+                out.message = Some(("Rebase", note.clone(), Icon::Information));
             }
         }
         match result.outcome {
@@ -779,9 +784,11 @@ impl SequencerOps {
                     }
                     text + "\n\nSolve the conflicts now?"
                 } else {
-                    "Your uncommitted changes conflicted when they were applied again. They are \
-                     also kept as an entry of the stash list.\n\nSolve the conflicts now?"
-                        .to_owned()
+                    let mut text = done.note.map_or_else(String::new, |note| note + "\n\n");
+                    text += "Your uncommitted changes conflicted when they were applied again. \
+                             They are also kept as an entry of the stash list.\n\nSolve the \
+                             conflicts now?";
+                    text
                 };
                 session.question = Some(Question::Resolve {
                     title: "Merge conflicts",

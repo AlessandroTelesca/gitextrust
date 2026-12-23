@@ -422,6 +422,10 @@ impl TodoEditor {
             use TodoCommand as C;
             match row.command {
                 C::Label | C::UpdateRef => kept += 1,
+                C::Reset if row.item.argument == "onto" => {
+                    base = self.data.onto.filter(|_| !forced);
+                    kept += 1;
+                }
                 C::Pick
                     if row.typed.is_none()
                         && base.is_some()
