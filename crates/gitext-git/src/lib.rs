@@ -190,8 +190,8 @@ pub use remote::{
 };
 pub use remote_config::{
     BranchUpstream, RemoteConfig, add_remote, branch_upstreams, configured_remotes,
-    remove_disabled_remote, remove_remote, rename_remote, set_branch_merge, set_branch_remote,
-    set_remote_enabled, set_remote_urls, validate_remote_name,
+    disabled_remotes, remove_disabled_remote, remove_remote, rename_remote, set_branch_merge,
+    set_branch_remote, set_remote_enabled, set_remote_urls, validate_remote_name,
 };
 pub use reset::{
     MovedBranch, ResetMode, ResetPreview, ResetResult, UnreachableCommit, branch_checked_out_in,

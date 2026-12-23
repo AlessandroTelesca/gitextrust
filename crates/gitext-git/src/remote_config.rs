@@ -115,6 +115,11 @@ fn disabled_names(runner: &GitRunner) -> Result<Vec<String>> {
     Ok(found)
 }
 
+/// The names of the disabled remotes, sorted: what a list of the active ones leaves out.
+pub fn disabled_remotes(runner: &GitRunner) -> Result<Vec<String>> {
+    disabled_names(runner)
+}
+
 /// The active and the disabled remotes, sorted by name (`LoadRemotes(loadDisabled: true)`).
 pub fn configured_remotes(runner: &GitRunner) -> Result<Vec<RemoteConfig>> {
     let mut remotes = BTreeMap::new();

@@ -35,6 +35,11 @@ pub(crate) enum DialogOutcome {
     Refuse(&'static str, String),
     /// The push dialog's "Pull" button.
     OpenPull,
+    /// "Manage remotes" of the pull or (`push`) push dialog, showing `remote`.
+    ManageRemotes {
+        remote: String,
+        push: bool,
+    },
     Pull(PullPlan),
     Push(PushPlan),
     Delete(DeletePlan),
@@ -169,6 +174,13 @@ impl RemoteDialog {
     }
 }
 
+fn manage_button(ui: &mut Ui) -> bool {
+    let image = icons::image(ui.ctx(), Icon::Remotes);
+    let button = egui::Button::image_and_text(image, "Manage remotes")
+        .min_size(vec2(150.0, metrics::DIALOG_BUTTON_HEIGHT));
+    ui.add(button).clicked()
+}
+
 impl PullDialog {
     fn new(data: &Arc<RemoteData>, prefs: &RemotePrefs, action: PullAction) -> Self {
         let action = match action {
@@ -220,6 +232,7 @@ impl PullDialog {
         const LABEL: f32 = 130.0;
         const FIELD: f32 = 320.0;
         let mut submit = enter;
+        let mut manage = false;
         ui.spacing_mut().item_spacing.y = 3.0;
         group(ui, "Pull from", |ui| {
             ui.horizontal(|ui| {
@@ -246,15 +259,7 @@ impl PullDialog {
                 if before != self.remote {
                     self.branch.clear();
                 }
-                ui.add_enabled(
-                    false,
-                    egui::Button::image_and_text(
-                        icons::image(ui.ctx(), Icon::Remotes),
-                        "Manage remotes",
-                    )
-                    .min_size(vec2(150.0, metrics::DIALOG_BUTTON_HEIGHT)),
-                )
-                .on_disabled_hover_text("Managing remotes is not implemented yet");
+                manage |= manage_button(ui);
             });
             ui.horizontal(|ui| {
                 let radio = ui
@@ -274,6 +279,13 @@ impl PullDialog {
                 });
             });
         });
+        if manage {
+            let remote = self.remote.clone();
+            return DialogOutcome::ManageRemotes {
+                remote,
+                push: false,
+            };
+        }
         // `IsPullAll`: every remote can only be fetched.
         if self.all() && self.action != PullAction::Fetch {
             self.set_action(PullAction::Fetch);
@@ -507,6 +519,7 @@ impl PushDialog {
     fn show(&mut self, ui: &mut Ui, enter: bool) -> DialogOutcome {
         const LABEL: f32 = 110.0;
         let mut submit = enter;
+        let mut manage = false;
         group(ui, "Push to", |ui| {
             let field = ui.available_width() - LABEL - 150.0 - 2.0 * ui.spacing().item_spacing.x;
             ui.horizontal(|ui| {
@@ -528,15 +541,7 @@ impl PushDialog {
                         &items,
                     );
                 });
-                ui.add_enabled(
-                    false,
-                    egui::Button::image_and_text(
-                        icons::image(ui.ctx(), Icon::Remotes),
-                        "Manage remotes",
-                    )
-                    .min_size(vec2(150.0, metrics::DIALOG_BUTTON_HEIGHT)),
-                )
-                .on_disabled_hover_text("Managing remotes is not implemented yet");
+                manage |= manage_button(ui);
             });
             ui.horizontal(|ui| {
                 let radio = ui
@@ -556,6 +561,10 @@ impl PushDialog {
                 });
             });
         });
+        if manage {
+            let remote = self.remote.clone();
+            return DialogOutcome::ManageRemotes { remote, push: true };
+        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.tab, PushTab::Branch, "Push branches")

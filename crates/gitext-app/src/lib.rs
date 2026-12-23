@@ -78,6 +78,7 @@ pub mod graph_paint;
 pub mod grid;
 mod history_window;
 pub mod left_panel;
+mod manage;
 mod op_prefs;
 mod operation_notice;
 mod ops;
@@ -85,6 +86,9 @@ mod process_dialog;
 mod process_runner;
 mod remote_dialogs;
 mod remote_ops;
+mod remotes_dialog;
+mod remotes_menu;
+mod remotes_ops;
 pub mod repo;
 mod reset_branch;
 mod reset_changes;
@@ -101,6 +105,9 @@ mod tag_ops;
 mod tree_tab;
 mod ui_chrome;
 mod windows;
+mod worktree_dialogs;
+mod worktree_menu;
+mod worktree_ops;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -181,6 +188,8 @@ pub(crate) enum Action {
     Stash(StashCommand),
     Tag(TagCommand),
     Operation(OpCommand),
+    Remotes(remotes_ops::RemotesCommand),
+    Worktree(worktree_ops::WorktreeCommand),
 }
 
 /// Top-level application state.
@@ -219,6 +228,8 @@ pub struct GitExtApp {
     tags: TagOps,
     /// The merge, cherry-pick, revert, reset or conflict solving in progress.
     ops: Ops,
+    /// The remotes dialog, the worktree dialogs and their commands.
+    manage: manage::Manage,
     /// Whether the main window had the input focus at the last frame.
     was_focused: bool,
 }
@@ -297,6 +308,7 @@ impl GitExtApp {
             stash,
             tags: TagOps::default(),
             ops,
+            manage: manage::Manage::default(),
             was_focused: true,
         }
     }
@@ -353,6 +365,7 @@ impl GitExtApp {
         let log = self.remotes.log().or_else(|| self.clone.log());
         log.or_else(|| self.ops.log())
             .or_else(|| self.tags.runner.log())
+            .or_else(|| self.manage.remotes.runner.log())
     }
 
     /// Whether a merge, cherry-pick, revert, reset or conflict command (or the reading before
@@ -373,6 +386,7 @@ impl GitExtApp {
     pub fn set_askpass_program(&mut self, program: PathBuf) {
         self.clone.set_askpass(program.clone());
         self.tags.runner.askpass = Some(program.clone());
+        self.manage.remotes.runner.askpass = Some(program.clone());
         self.remotes.runner.askpass = Some(program);
     }
 
@@ -442,6 +456,9 @@ impl GitExtApp {
 
     fn apply(&mut self, ctx: &Context, actions: Vec<Action>) {
         for action in actions {
+            if self.manage_blocks(&action) {
+                continue;
+            }
             match action {
                 Action::OpenDialog => {
                     let start = self
@@ -481,6 +498,8 @@ impl GitExtApp {
                 Action::ToggleLeftPanel => self.show_left_panel = !self.show_left_panel,
                 Action::Theme(choice) => self.appearance.choose(ctx, choice),
                 Action::Stash(command) => self.stash_command(ctx, command),
+                Action::Remotes(command) => self.remotes_command(ctx, command),
+                Action::Worktree(command) => self.worktree_command(ctx, command),
                 Action::Tag(command) => self.tag_command(ctx, command),
                 Action::Remote(command) => {
                     if let Some(r) = &self.repo
@@ -632,6 +651,9 @@ impl GitExtApp {
         if outcome.resolve {
             actions.push(Action::Operation(OpCommand::ResolveConflicts));
         }
+        if let Some(command) = outcome.manage {
+            actions.push(Action::Remotes(command));
+        }
         if outcome.checkout {
             actions.push(Action::Branch(BranchCommand::Checkout {
                 branch: None,
@@ -679,6 +701,7 @@ impl GitExtApp {
             || self.stash.is_active()
             || self.tags.is_active()
             || self.ops.is_active()
+            || self.manage.is_active()
         {
             return;
         }
@@ -782,6 +805,7 @@ impl GitExtApp {
             }
             r.pump();
         }
+        self.poll_manage(&ctx);
         self.ops
             .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
         let outcome = self.ops.poll();
@@ -848,6 +872,7 @@ impl GitExtApp {
             self.clone.hidden();
             self.tags.hidden();
             self.ops.hidden();
+            self.manage.hidden();
             self.show_dialog(&ctx, &mut actions);
         } else {
             let outcome = self.branches.show(&ctx, self.repo.as_ref());
@@ -856,6 +881,7 @@ impl GitExtApp {
             self.after_remote_action(&ctx, outcome);
             let outcome = self.ops.show(&ctx, self.remotes.prefs.keep_dialog_open);
             self.after_operation(&ctx, outcome);
+            self.show_manage(&ctx);
             let outcome = self.clone.show(&ctx, self.remotes.prefs.keep_dialog_open);
             self.after_clone_action(&ctx, outcome);
             let outcome = self.stash.show(&ctx);
@@ -884,7 +910,8 @@ impl GitExtApp {
             }
         }
         self.apply(&ctx, actions);
-        self.windows.set_blocked(&ctx, self.ops.is_active());
+        let blocked = self.ops.is_active() || self.manage.is_active();
+        self.windows.set_blocked(&ctx, blocked);
 
         if let Some(r) = &mut self.repo
             && let Some(mut request) = r.browse.open.take()
@@ -948,6 +975,7 @@ impl eframe::App for GitExtApp {
         self.ops.shutdown();
         self.clone.shutdown();
         self.tags.shutdown();
+        self.manage.shutdown();
         self.windows.save_messages();
         self.save_geometry();
     }

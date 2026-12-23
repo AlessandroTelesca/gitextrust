@@ -7360,6 +7360,535 @@ fn close_stash_window(h: &mut Harness<'_, GitExtApp>) {
     settle(h);
 }
 
+/// A value of the git configuration, empty if it is not set.
+fn config_of(dir: &Path, key: &str) -> String {
+    run(dir, &["config", "--default", "", "--get", key])
+        .trim()
+        .to_owned()
+}
+
+/// A bare repository holding `main` of `dir`, to add as a remote.
+fn bare_copy(dir: &Path, name: &str) -> PathBuf {
+    let bare = temp_dir(&format!("{name}-origin"));
+    run(&bare, &["init", "-q", "--bare", "-b", "main"]);
+    run(dir, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    bare
+}
+
+fn repository_menu_pick(h: &mut Harness<'_, GitExtApp>, item: &str) {
+    click(h, Role::Button, "Repository");
+    click(h, Role::MenuItem, item);
+}
+
+/// Wait until no command of the remotes and worktree dialogs runs.
+fn manage_settle(h: &mut Harness<'_, GitExtApp>) {
+    wait_until(h, "the command to end", |app| !app.is_manage_busy());
+    settle(h);
+}
+
+fn open_remotes_dialog(h: &mut Harness<'_, GitExtApp>) {
+    repository_menu_pick(h, "Remote repositories...");
+    wait_for_label(h, Role::Button, "Save changes");
+    manage_settle(h);
+}
+
+/// Click the button named `label` that can be clicked: a question repeats the names of the
+/// buttons of the dialog under it.
+fn click_enabled(h: &mut Harness<'_, GitExtApp>, label: &str) {
+    let enabled = |h: &Harness<'_, GitExtApp>| {
+        h.query_all_by_role_and_label(Role::Button, label)
+            .filter(|n| !n.accesskit_node().is_disabled())
+            .count()
+    };
+    wait_for(h, label, |h| enabled(h) == 1);
+    h.query_all_by_role_and_label(Role::Button, label)
+        .find(|n| !n.accesskit_node().is_disabled())
+        .unwrap()
+        .click();
+    h.step();
+    h.step();
+}
+
+/// Escape, once what was opened has settled.
+fn escape(h: &mut Harness<'_, GitExtApp>) {
+    h.run();
+    h.key_press(Key::Escape);
+    h.step();
+    h.step();
+}
+
+/// Whether anything outside a text field shows `part`.
+fn shows_text(h: &Harness<'_, GitExtApp>, part: &str) -> bool {
+    h.query_all(egui_kittest::kittest::by()).any(|n| {
+        let node = n.accesskit_node();
+        // A text field's content is in its runs.
+        !matches!(node.role(), Role::TextInput | Role::TextRun)
+            && [node.label(), node.value()]
+                .into_iter()
+                .flatten()
+                .any(|text| text.contains(part))
+    })
+}
+
+#[test]
+fn remotes_are_added_edited_deactivated_and_removed_in_the_dialog() {
+    let dir = make_commit_repo("rm-dialog");
+    let source = bare_copy(&dir, "rm-dialog");
+    let source = source.to_str().unwrap();
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("remote.txt"), CLOSE_ON_SUCCESS).unwrap();
+    let mut h = open_configured(&conf, &dir);
+    open_remotes_dialog(&mut h);
+    assert!(button_disabled(&h, "Save changes"), "no name yet");
+
+    // A new remote is fetched.
+    replace_text(&mut h, "Name", "origin");
+    replace_text(&mut h, "Url", source);
+    click(&mut h, Role::Button, "Save changes");
+    wait_for(&mut h, "the fetch after adding", |_| {
+        run(&dir, &["for-each-ref", "refs/remotes"]).contains("refs/remotes/origin/main")
+    });
+    manage_settle(&mut h);
+    assert_eq!(config_of(&dir, "remote.origin.url"), source);
+
+    replace_text(&mut h, "Name", "upstream");
+    click(&mut h, Role::Button, "Save changes");
+    wait_for(&mut h, "the rename", |_| {
+        config_of(&dir, "remote.upstream.url") == source
+    });
+    manage_settle(&mut h);
+    assert_eq!(config_of(&dir, "remote.origin.url"), "");
+
+    // A push URL of its own, and back to one URL.
+    click(&mut h, Role::CheckBox, "Separate Push Url");
+    replace_text(&mut h, "Push Url", "/nowhere/push.git");
+    click(&mut h, Role::Button, "Save changes");
+    wait_for(&mut h, "the push URL", |_| {
+        config_of(&dir, "remote.upstream.pushurl") == "/nowhere/push.git"
+    });
+    manage_settle(&mut h);
+    assert_eq!(config_of(&dir, "remote.upstream.url"), source);
+    click(&mut h, Role::CheckBox, "Separate Push Url");
+    click(&mut h, Role::Button, "Save changes");
+    wait_for(&mut h, "no push URL", |_| {
+        config_of(&dir, "remote.upstream.pushurl").is_empty()
+    });
+    manage_settle(&mut h);
+
+    click(&mut h, Role::Button, "Deactivate");
+    wait_for(&mut h, "the remote inactive", |h| {
+        config_of(&dir, "remote.upstream.url").is_empty() && has(h, Role::Button, "Activate")
+    });
+    manage_settle(&mut h);
+    assert!(run(&dir, &["for-each-ref", "refs/remotes"]).contains("upstream/main"));
+    click(&mut h, Role::Button, "Activate");
+    wait_for(&mut h, "the remote active", |_| {
+        config_of(&dir, "remote.upstream.url") == source
+    });
+    manage_settle(&mut h);
+
+    // Deleting is asked about; Escape keeps the remote.
+    click(&mut h, Role::Button, "Delete");
+    label_with(&mut h, "delete the remote \"upstream\"");
+    escape(&mut h);
+    manage_settle(&mut h);
+    assert_eq!(config_of(&dir, "remote.upstream.url"), source);
+    click(&mut h, Role::Button, "Delete");
+    label_with(&mut h, "delete the remote \"upstream\"");
+    click_enabled(&mut h, "Delete");
+    wait_for(&mut h, "the remote gone", |_| {
+        config_of(&dir, "remote.upstream.url").is_empty()
+    });
+    manage_settle(&mut h);
+    assert_eq!(run(&dir, &["for-each-ref", "refs/remotes"]).trim(), "");
+    escape(&mut h);
+    wait_for(&mut h, "the dialog closed", |h| {
+        !has(h, Role::Button, "Save changes")
+    });
+    clean_up("rm-dialog", dir);
+}
+
+#[test]
+fn unsaved_remote_edits_are_asked_about_and_passwords_stay_out_of_messages() {
+    let dir = make_commit_repo("rm-secret");
+    let secret = "https://ada:hunter2@127.0.0.1:1/x.git";
+    run(&dir, &["remote", "add", "origin", "/nowhere/origin.git"]);
+    run(&dir, &["remote", "add", "secret", secret]);
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    let mut h = open_configured(&conf, &dir);
+    open_remotes_dialog(&mut h);
+    assert_eq!(value_of(&h, "Url"), "/nowhere/origin.git");
+
+    replace_text(&mut h, "Url", "/nowhere/other.git");
+    click(&mut h, Role::ListItem, "secret");
+    label_with(&mut h, "Discard them?");
+    click(&mut h, Role::Button, "Cancel");
+    assert_eq!(value_of(&h, "Url"), "/nowhere/other.git");
+    escape(&mut h);
+    label_with(&mut h, "Discard them?");
+    click(&mut h, Role::Button, "Cancel");
+    assert_eq!(value_of(&h, "Url"), "/nowhere/other.git");
+    click(&mut h, Role::ListItem, "secret");
+    click(&mut h, Role::Button, "Discard changes");
+    manage_settle(&mut h);
+    assert_eq!(
+        value_of(&h, "Url"),
+        secret,
+        "the field shows what is configured"
+    );
+    assert!(!shows_text(&h, "hunter2"));
+    assert_eq!(config_of(&dir, "remote.origin.url"), "/nowhere/origin.git");
+
+    // A failed add and a failed fetch say nothing of the password.
+    click(&mut h, Role::Button, "New remote");
+    replace_text(&mut h, "Name", "bad..name");
+    replace_text(&mut h, "Url", secret);
+    click(&mut h, Role::Button, "Save changes");
+    wait_until(&mut h, "the refusal", |app| app.message_text().is_some());
+    let text = h.state().message_text().unwrap().to_owned();
+    assert!(!text.contains("hunter2"), "{text}");
+    assert!(!shows_text(&h, "hunter2"));
+    click(&mut h, Role::Button, "OK");
+    manage_settle(&mut h);
+    replace_text(&mut h, "Name", "third");
+    click(&mut h, Role::Button, "Save changes");
+    wait_for(&mut h, "the fetch to fail", |h| {
+        config_of(&dir, "remote.third.url") == secret
+            && !h.state().is_manage_busy()
+            && has(h, Role::Button, "OK")
+    });
+    let log = h.state().process_log().unwrap_or_default().to_owned();
+    assert!(!log.contains("hunter2"), "{log}");
+    assert!(!shows_text(&h, "hunter2"));
+    clean_up("rm-secret", dir);
+}
+
+#[test]
+fn the_default_pull_tab_sets_the_upstream_of_a_branch() {
+    let (mut h, dir) = open_branch_fixture("rm-upstream");
+    open_remotes_dialog(&mut h);
+    click(
+        &mut h,
+        Role::Button,
+        "Default pull behavior (fetch & merge)",
+    );
+    click(&mut h, Role::ListItem, "unmerged, , ");
+    assert!(button_disabled(&h, "Save"));
+    click(&mut h, Role::Button, "Remotes");
+    click(&mut h, Role::ListBoxOption, "origin");
+    click(&mut h, Role::Button, "Remote branches");
+    click(&mut h, Role::ListBoxOption, "main");
+    assert_eq!(
+        config_of(&dir, "branch.unmerged.remote"),
+        "",
+        "not yet saved"
+    );
+    click(&mut h, Role::Button, "Save");
+    wait_for(&mut h, "the upstream", |_| {
+        config_of(&dir, "branch.unmerged.merge") == "refs/heads/main"
+    });
+    manage_settle(&mut h);
+    assert_eq!(config_of(&dir, "branch.unmerged.remote"), "origin");
+    assert!(button_disabled(&h, "Save"));
+    clean_up("rm-upstream", dir);
+}
+
+#[test]
+fn the_menus_of_the_side_panel_manage_fetch_and_toggle_remotes() {
+    let (mut h, dir) = open_branch_fixture("rm-tree");
+    let origin = config_of(&dir, "remote.origin.url");
+    let other = Other::new("rm-tree");
+    other.push("news.txt", "n\n", "Remote news");
+
+    pick_from_menu(&mut h, Role::TreeItem, "Remotes", "Manage...");
+    wait_for_label(&mut h, Role::Button, "Save changes");
+    escape(&mut h);
+    manage_settle(&mut h);
+
+    pick_from_menu(&mut h, Role::TreeItem, "origin", "Fetch");
+    wait_for(&mut h, "the fetch", |_| {
+        run(&dir, &["log", "-1", "--format=%s", "origin/main"]).trim() == "Remote news"
+    });
+    manage_settle(&mut h);
+
+    run(&dir, &["update-ref", "refs/remotes/origin/stale", "HEAD"]);
+    pick_from_menu(&mut h, Role::TreeItem, "origin", "Fetch and prune");
+    label_with(&mut h, "prune the branches of 'origin'");
+    escape(&mut h);
+    manage_settle(&mut h);
+    assert!(run(&dir, &["for-each-ref", "refs/remotes"]).contains("origin/stale"));
+    pick_from_menu(&mut h, Role::TreeItem, "origin", "Fetch and prune");
+    click(&mut h, Role::Button, "Yes");
+    wait_for(&mut h, "the prune", |_| {
+        !run(&dir, &["for-each-ref", "refs/remotes"]).contains("origin/stale")
+    });
+    manage_settle(&mut h);
+
+    pick_from_menu(&mut h, Role::TreeItem, "origin", "Deactivate");
+    wait_for(&mut h, "the folder of inactive remotes", |h| {
+        has(h, Role::TreeItem, "Inactive")
+    });
+    manage_settle(&mut h);
+    assert_eq!(config_of(&dir, "remote.origin.url"), "");
+    assert!(run(&dir, &["for-each-ref", "refs/remotes"]).contains("origin/main"));
+    pick_from_menu(&mut h, Role::TreeItem, "origin", "Activate");
+    wait_for(&mut h, "the remote active", |h| {
+        config_of(&dir, "remote.origin.url") == origin && !has(h, Role::TreeItem, "Inactive")
+    });
+    manage_settle(&mut h);
+
+    double_click(&mut h, (Role::TreeItem, "origin"));
+    wait_for_label(&mut h, Role::Button, "Save changes");
+    clean_up("rm-tree", dir);
+}
+
+#[test]
+fn manage_remotes_in_the_push_dialog_comes_back_to_it() {
+    let (mut h, dir) = open_branch_fixture("rm-from-push");
+    press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+    click(&mut h, Role::Button, "Manage remotes");
+    wait_for_label(&mut h, Role::Button, "Save changes");
+    manage_settle(&mut h);
+    assert_eq!(value_of(&h, "Name"), "origin");
+    escape(&mut h);
+    wait_for(&mut h, "the push dialog again", |h| {
+        has(h, Role::Button, "Manage remotes") && !has(h, Role::Button, "Save changes")
+    });
+    clean_up("rm-from-push", dir);
+}
+
+/// A repository with a second branch `side`, and where its work trees are proposed.
+fn open_worktree_fixture(name: &str) -> (Harness<'static, GitExtApp>, PathBuf, PathBuf) {
+    let dir = make_commit_repo(name);
+    run(&dir, &["branch", "side"]);
+    let dir = dir.canonicalize().unwrap();
+    let side = gitext_git::suggested_worktree_path(&dir, "side");
+    let _ = std::fs::remove_dir_all(&side);
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    let h = open_configured(&conf, &dir);
+    (h, dir, side)
+}
+
+fn worktrees_of(dir: &Path) -> String {
+    run(dir, &["worktree", "list", "--porcelain"])
+}
+
+fn shown_work_tree(h: &Harness<'_, GitExtApp>) -> PathBuf {
+    h.state().repo().unwrap().info.work_tree.clone()
+}
+
+fn open_worktrees_dialog(h: &mut Harness<'_, GitExtApp>) {
+    click(h, Role::Button, "Worktrees");
+    wait_for_label(h, Role::Button, "Delete selected");
+    manage_settle(h);
+}
+
+/// The row of the worktree at `path` in "Existing worktrees".
+fn worktree_row(h: &mut Harness<'_, GitExtApp>, path: &Path) {
+    let start = format!("{}, ", path.display());
+    wait_for(h, &start, |h| {
+        h.query_all_by_role(Role::ListItem).any(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(&start))
+        })
+    });
+    h.query_all_by_role(Role::ListItem)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(&start))
+        })
+        .unwrap()
+        .click();
+    h.step();
+    h.step();
+}
+
+#[test]
+fn worktrees_are_created_for_existing_and_new_branches() {
+    let (mut h, dir, side) = open_worktree_fixture("wt-create");
+    open_worktrees_dialog(&mut h);
+    click(&mut h, Role::Button, "Create...");
+    wait_for_label(&mut h, Role::Button, "Create the new worktree");
+    assert_eq!(
+        value_of(&h, "New worktree directory:"),
+        side.display().to_string()
+    );
+    // Escape changes nothing.
+    escape(&mut h);
+    manage_settle(&mut h);
+    assert!(!side.exists());
+
+    click(&mut h, Role::Button, "Create...");
+    click(&mut h, Role::Button, "Create the new worktree");
+    label_with(&mut h, "Do you want to switch to it?");
+    assert!(worktrees_of(&dir).contains("branch refs/heads/side"));
+    assert!(side.join("a.txt").exists());
+    click(&mut h, Role::Button, "No");
+    manage_settle(&mut h);
+    assert_eq!(shown_work_tree(&h), dir);
+
+    // `side` is taken now.
+    click(&mut h, Role::Button, "Create...");
+    wait_for_label(&mut h, Role::Button, "Create the new worktree");
+    label_with(&mut h, "'side' is already checked out in");
+    assert!(button_disabled(&h, "Create the new worktree"));
+
+    let fresh = gitext_git::suggested_worktree_path(&dir, "fresh");
+    let _ = std::fs::remove_dir_all(&fresh);
+    click(&mut h, Role::RadioButton, "Create a new branch:");
+    replace_text(&mut h, "Create a new branch:", "side");
+    label_with(&mut h, "A branch named 'side' already exists.");
+    replace_text(&mut h, "Create a new branch:", "fresh");
+    assert_eq!(
+        value_of(&h, "New worktree directory:"),
+        fresh.display().to_string()
+    );
+    click(&mut h, Role::Button, "Create the new worktree");
+    label_with(&mut h, "Do you want to switch to it?");
+    assert!(worktrees_of(&dir).contains("branch refs/heads/fresh"));
+    click(&mut h, Role::Button, "Yes");
+    wait_for(&mut h, "the new worktree shown", |h| {
+        h.state().repo().is_some_and(|r| r.info.work_tree == fresh) && loaded(h.state())
+    });
+    for path in [side, fresh, dir] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+#[test]
+fn a_dirty_worktree_is_asked_about_twice_and_the_main_one_cannot_be_removed() {
+    let (mut h, dir, side) = open_worktree_fixture("wt-delete");
+    run(
+        &dir,
+        &["worktree", "add", "-q", side.to_str().unwrap(), "side"],
+    );
+    let clean = gitext_git::suggested_worktree_path(&dir, "clean");
+    let _ = std::fs::remove_dir_all(&clean);
+    run(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            clean.to_str().unwrap(),
+            "-b",
+            "clean",
+        ],
+    );
+    write(&side, "a.txt", "changed in the worktree\n");
+    write(&side, "untracked-note.txt", "note\n");
+    open_worktrees_dialog(&mut h);
+
+    worktree_row(&mut h, &dir);
+    assert!(button_disabled(&h, "Delete selected"), "main and open");
+    assert!(button_disabled(&h, "Open selected"));
+
+    worktree_row(&mut h, &clean);
+    click(&mut h, Role::Button, "Delete selected");
+    label_with(&mut h, "ignored files included");
+    escape(&mut h);
+    manage_settle(&mut h);
+    assert!(clean.exists());
+    click(&mut h, Role::Button, "Delete selected");
+    label_with(&mut h, "ignored files included");
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "the clean worktree gone", |_| !clean.exists());
+    manage_settle(&mut h);
+    assert!(
+        run(&dir, &["branch", "--list", "clean"]).contains("clean"),
+        "the branch stays"
+    );
+
+    worktree_row(&mut h, &side);
+    click(&mut h, Role::Button, "Delete selected");
+    click(&mut h, Role::Button, "Delete");
+    let text = label_with(&mut h, "Delete it anyway?");
+    assert!(
+        text.contains("a.txt") && text.contains("untracked-note.txt"),
+        "{text}"
+    );
+    // Cancel is what Enter does.
+    h.run();
+    h.key_press(Key::Enter);
+    h.step();
+    manage_settle(&mut h);
+    assert_eq!(text_of(&side, "a.txt"), "changed in the worktree\n");
+    assert!(side.join("untracked-note.txt").exists());
+
+    worktree_row(&mut h, &side);
+    click(&mut h, Role::Button, "Delete selected");
+    click(&mut h, Role::Button, "Delete");
+    label_with(&mut h, "Delete it anyway?");
+    click(&mut h, Role::Button, "Delete anyway");
+    wait_for(&mut h, "the dirty worktree gone", |_| !side.exists());
+    manage_settle(&mut h);
+    assert!(!worktrees_of(&dir).contains("refs/heads/side"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_toolbar_list_prunes_and_switches_worktrees() {
+    let (mut h, dir, side) = open_worktree_fixture("wt-toolbar");
+    run(
+        &dir,
+        &["worktree", "add", "-q", side.to_str().unwrap(), "side"],
+    );
+    let gone = gitext_git::suggested_worktree_path(&dir, "gone");
+    let _ = std::fs::remove_dir_all(&gone);
+    run(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            gone.to_str().unwrap(),
+            "-b",
+            "gone",
+        ],
+    );
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    click(&mut h, Role::Button, "Worktree list");
+    click(&mut h, Role::MenuItem, "Prune worktrees");
+    label_with(&mut h, &gone.display().to_string());
+    click(&mut h, Role::Button, "Prune");
+    wait_for(&mut h, "the pruning", |_| {
+        !worktrees_of(&dir).contains("refs/heads/gone")
+    });
+    manage_settle(&mut h);
+    assert!(worktrees_of(&dir).contains("refs/heads/side"));
+
+    let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+    let entry = format!("{} (side)", name(&side));
+    click(&mut h, Role::Button, "Worktree list");
+    click(&mut h, Role::MenuItem, &entry);
+    wait_for(&mut h, "the other worktree shown", |h| {
+        h.state().repo().is_some_and(|r| r.info.work_tree == side) && loaded(h.state())
+    });
+    settle(&mut h);
+
+    // From there, neither the open one nor the main one can be removed.
+    open_worktrees_dialog(&mut h);
+    worktree_row(&mut h, &side);
+    assert!(button_disabled(&h, "Delete selected"));
+    worktree_row(&mut h, &dir);
+    assert!(button_disabled(&h, "Delete selected"));
+    click(&mut h, Role::Button, "Open selected");
+    label_with(&mut h, "Do you want to switch to the worktree?");
+    click(&mut h, Role::Button, "Yes");
+    wait_for(&mut h, "the main worktree shown", |h| {
+        h.state().repo().is_some_and(|r| r.info.work_tree == dir) && loaded(h.state())
+    });
+    for path in [side, dir] {
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
 #[test]
 fn stash_selected_takes_a_deleted_and_a_renamed_file() {
     let (dir, conf) = make_stash_repo("st-del-ren");
