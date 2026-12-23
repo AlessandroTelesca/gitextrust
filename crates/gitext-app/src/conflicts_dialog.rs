@@ -526,7 +526,8 @@ impl ConflictsDialog {
             ctx,
             "conflicts_dialog",
             "Resolve merge conflicts",
-            WIDTH,
+            // The stash window is narrower than the dialog.
+            WIDTH.min(ctx.content_rect().width() - 30.0),
             |ui| {
                 if covered {
                     ui.disable();
@@ -589,6 +590,8 @@ impl ConflictsDialog {
         let mut save = false;
         let mut rescan = false;
         ui.add_space(8.0);
+        // "Close" is a dialog button: the others have its height.
+        ui.spacing_mut().interact_size.y = metrics::DIALOG_BUTTON_HEIGHT;
         ui.horizontal_wrapped(|ui| match kind {
             Some(kind) if two_sided(kind) => {
                 let name = tool.as_deref().unwrap_or("mergetool");
@@ -786,7 +789,8 @@ impl ConflictsDialog {
         };
         let answer = match prompt {
             Prompt::Info(title, text, icon) => {
-                dialogs::choose(ctx, title, text, *icon, None, &[("OK", true)], 0)
+                let text = sentence(text);
+                dialogs::choose(ctx, title, &text, *icon, None, &[("OK", true)], 0)
             }
             Prompt::Confirm(_, question) => dialogs::choose(
                 ctx,
@@ -890,6 +894,14 @@ impl ConflictsDialog {
         }
         ctx.request_repaint();
     }
+}
+
+/// `text` with a capital first letter: errors of gitext-git start in lower case.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// `a.txt` of the ours side is suggested as `a.txt.ours`.

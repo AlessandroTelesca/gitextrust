@@ -6178,6 +6178,43 @@ fn a_failed_first_read_closes_the_conflicts_dialog() {
 }
 
 #[test]
+fn the_conflicts_dialog_fits_a_narrow_window_with_level_buttons() {
+    let dir = make_clash_repo("op-conflict-narrow");
+    run_conflicting(&dir, &["merge", "other"]);
+    let mut h = open_ops(&dir);
+    h.set_size(Vec2::new(708.0, 573.0));
+    h.run();
+    click(&mut h, Role::Button, "Commands");
+    click(&mut h, Role::MenuItem, "Solve merge conflicts...");
+    wait_for_label(&mut h, Role::ListItem, "a.txt");
+    h.run();
+    let rect = |label: &str| {
+        h.get_by_role_and_label(Role::Button, label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    // The other "Close" is the cross in the caption.
+    let close = h
+        .get_all_by_role_and_label(Role::Button, "Close")
+        .map(|node| node.accesskit_node().bounding_box().unwrap())
+        .max_by(|a, b| a.y0.total_cmp(&b.y0))
+        .unwrap();
+    assert!(close.x1 <= 708.0, "{close:?}");
+    for label in ["Mark as solved", "Rescan merge conflicts", "Abort merge"] {
+        let other = rect(label);
+        assert!(
+            (other.y0 - close.y0).abs() < 0.5,
+            "{label}: {other:?} {close:?}"
+        );
+        assert!(
+            (other.y1 - close.y1).abs() < 0.5,
+            "{label}: {other:?} {close:?}"
+        );
+    }
+}
+
+#[test]
 fn a_conflicted_merge_is_solved_in_the_conflicts_dialog_and_committed() {
     const EDITED: &str = "'a.txt' was changed since git wrote the conflict. Your changes to it \
                           are lost if you go on.";
