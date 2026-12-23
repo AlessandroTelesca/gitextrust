@@ -34,13 +34,15 @@ pub(crate) fn show(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader, keys: 
     if keys && !w.is_modal() {
         newer_or_older(ui, w);
     }
-    split_panes(
-        ui,
-        "stash_panes",
-        w,
-        |ui, w| left(ui, w, idle, keys),
-        |ui, w| patch(ui, w, loader),
-    );
+    widgets::content_frame().show(ui, |ui| {
+        split_panes(
+            ui,
+            "stash_panes",
+            w,
+            |ui, w| left(ui, w, idle, keys),
+            |ui, w| patch(ui, w, loader),
+        );
+    });
     let outcome = w.ops.show(ui.ctx());
     w.apply(outcome);
     if let Some((title, text, icon)) = &w.message_box
@@ -378,17 +380,15 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
             w.apply_shown();
         }
     });
-    if selection && w.staged_but_not_selected() {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(
-                    "git also records changes staged in other files with the selected ones.",
-                )
-                .color(palette().text_muted),
-            )
-            .wrap(),
-        );
-    }
+    // Its room is kept: the list above does not move when it appears.
+    let note = egui::RichText::new(
+        "git also records changes staged in other files with the selected ones.",
+    )
+    .color(palette().text_muted);
+    ui.add_visible(
+        selection && w.staged_but_not_selected(),
+        egui::Label::new(note).wrap(),
+    );
 }
 
 fn patch(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader) {
