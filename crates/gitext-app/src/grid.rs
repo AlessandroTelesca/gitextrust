@@ -54,6 +54,10 @@ pub struct GridState {
     viewport_h: f32,
     /// Row to bring into view on the next frame.
     reveal: Option<usize>,
+    /// Whether the selected row was in view when its place was last known.
+    selected_in_view: bool,
+    /// The list got lower: the selected row is to be kept in view.
+    keep_selected: bool,
     /// Ask for keyboard focus on the next frame.
     pub want_focus: bool,
     /// The columns of the last painted row, for the dividers.
@@ -75,6 +79,8 @@ impl Default for GridState {
             scroll_offset: 0.0,
             viewport_h: 0.0,
             reveal: None,
+            selected_in_view: false,
+            keep_selected: false,
             want_focus: true,
             shown: None,
             divider_drag: None,
@@ -510,17 +516,18 @@ fn show_inner(
         .id_salt("revision_grid_scroll")
         .auto_shrink([false, false]);
     // A selected row that was in view stays there when the list gets lower: the bar of an
-    // operation in progress appears above it.
+    // operation in progress appears above it. That may be while the history is read again,
+    // before the row is back.
     let height = ui.available_height();
-    if height < st.viewport_h - 0.5
+    if height < st.viewport_h - 0.5 {
+        st.keep_selected = st.selected_in_view;
+    }
+    if st.keep_selected
         && st.reveal.is_none()
         && let Some(row) = view.selected_row()
     {
-        let top = row as f32 * row_h;
-        let end = st.scroll_offset + st.viewport_h;
-        if top >= st.scroll_offset - 0.5 && top + row_h <= end + 0.5 {
-            st.reveal = Some(row);
-        }
+        st.reveal = Some(row);
+        st.keep_selected = false;
     }
     if let Some(row) = st.reveal.take()
         && st.viewport_h > 0.0
@@ -742,6 +749,11 @@ fn show_inner(
     });
     st.scroll_offset = output.state.clamped_offset().y;
     st.viewport_h = output.inner_rect.height();
+    if let Some(row) = view.selected_row() {
+        let top = row as f32 * row_h;
+        let end = st.scroll_offset + st.viewport_h;
+        st.selected_in_view = top >= st.scroll_offset - 0.5 && top + row_h <= end + 0.5;
+    }
 
     // Placeholder text while there is nothing to show.
     if total == 0 || (view.is_loading() && view.graph.cached_count() == 0) {
