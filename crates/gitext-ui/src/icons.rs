@@ -125,11 +125,12 @@ impl Icon {
     /// Whether the dark theme draws the icon with adapted lightness. GE does so for `Branch`,
     /// `FileStatusRenamed*` and other single-colour images (`AdaptLightness()`, e.g.
     /// `UserControls/FileStatusList.axaml.cs:308-312`, `CommandsDialogs/FormCommit.axaml.cs:211`).
-    /// The reset arrow is added: it is dark red and nearly disappears.
+    /// The reset arrow and the removed-file status are added: they are dark red and nearly
+    /// disappear.
     pub fn adapts_to_dark(self) -> bool {
         matches!(
             self,
-            Icon::Branch | Icon::Renamed | Icon::ResetWorkingDirChanges
+            Icon::Branch | Icon::Renamed | Icon::Removed | Icon::ResetWorkingDirChanges
         )
     }
 }
@@ -328,6 +329,20 @@ mod tests {
         sum / n
     }
 
+    /// Lightness of the darkest visible pixel, 0..=1.
+    fn darkest(image: &ColorImage) -> f32 {
+        image
+            .pixels()
+            .iter()
+            .filter(|p| p.a() > 0)
+            .map(|p| {
+                let [r, g, b, _] = p.to_srgba_unmultiplied();
+                let [r, g, b] = [r, g, b].map(|v| f32::from(v) / 255.0);
+                hsl(r, g, b).2
+            })
+            .fold(1.0, f32::min)
+    }
+
     #[test]
     fn dark_glyphs_are_lightened_on_the_dark_theme_only() {
         let dark = Palette::of(egui::Theme::Dark);
@@ -336,7 +351,11 @@ mod tests {
             let original = decode(icon).unwrap();
             assert_eq!(themed(icon, light).unwrap(), original, "{icon:?}");
             let themed = themed(icon, dark).unwrap();
-            if icon.adapts_to_dark() {
+            if icon == Icon::Removed {
+                // Only the outline is dark; the fill keeps about its lightness.
+                let (was, is) = (darkest(&original), darkest(&themed));
+                assert!(was < 0.4 && is > 0.55, "{icon:?}: {was} -> {is}");
+            } else if icon.adapts_to_dark() {
                 assert!(
                     lightness(&themed) > 0.55 && lightness(&original) < 0.4,
                     "{icon:?}: {} -> {}",

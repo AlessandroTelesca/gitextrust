@@ -21,8 +21,8 @@
 use std::cell::Cell;
 
 use egui::{
-    Color32, Context, CornerRadius, FontFamily, FontId, Id, Margin, Shadow, Stroke, Style,
-    TextStyle, ThemePreference, Vec2,
+    Color32, Context, CornerRadius, FontFamily, FontId, Id, Margin, Popup, Shadow, Stroke, Style,
+    TextStyle, ThemePreference, Ui, Vec2,
     style::{ScrollFadeStyle, ScrollStyle, WidgetVisuals},
 };
 
@@ -729,11 +729,13 @@ pub const DARK: Palette = Palette {
     diff_removed_word_bg: rgb(0x8A2C2C), // css AnsiTerminalRedBackBold
     // derived: AnsiTerminalRedForeNormal #CD3131 is 2.5:1.
     diff_removed_fg: rgb(0xFF7B7B),
-    diff_section_bg: rgb(0x5F5E5E),         // css DiffSection
-    diff_hunk_header_fg: rgb(0x11A8CD),     // css AnsiTerminalCyanForeNormal
-    diff_hunk_header_bg: rgb(0x323232),     // axaml DiffEditorBackground
-    gutter_bg: rgb(0x252526),               // axaml DiffLineNumberBackground
-    line_number_fg: rgb(0xAAAAAA),          // axaml DiffLineNumber
+    // Deviates from `DiffSection` #5F5E5E (dark.css:66), which shows as a grey block in the gutter
+    // at each hunk header, where the light theme's section is all but invisible.
+    diff_section_bg: rgb(0x3A3A3A),
+    diff_hunk_header_fg: rgb(0x11A8CD), // css AnsiTerminalCyanForeNormal
+    diff_hunk_header_bg: rgb(0x323232), // axaml DiffEditorBackground
+    gutter_bg: rgb(0x252526),           // axaml DiffLineNumberBackground
+    line_number_fg: rgb(0xAAAAAA),      // axaml DiffLineNumber
     line_number_selected_fg: rgb(0xFFFFFF), // axaml DiffLineNumberSelected
     // derived: #AAAAAA is 3:1 on the added background.
     line_number_changed_fg: rgb(0xD4D4D4),
@@ -799,6 +801,9 @@ impl Palette {
 pub fn icon_tint(enabled: bool) -> Color32 {
     if enabled {
         Color32::WHITE
+    } else if palette().dark {
+        // At the light theme's alpha a disabled icon all but vanishes on the dark background.
+        Color32::from_white_alpha(150)
     } else {
         Color32::from_white_alpha(90)
     }
@@ -844,8 +849,37 @@ pub fn apply(ctx: &Context, theme: Theme) {
         // Every pass of every viewport draws with the palette of its own context.
         ctx.on_begin_pass(
             "gitext_ui::theme",
-            std::sync::Arc::new(|ui| ACTIVE.set(ui.ctx().theme())),
+            std::sync::Arc::new(|ui| {
+                ACTIVE.set(ui.ctx().theme());
+                style_focus(ui);
+            }),
         );
+    }
+}
+
+/// egui draws a focused widget like a pressed one (`widgets.active`). On the dark theme the
+/// pressed fill makes the focused default button of a dialog look held down, so while no mouse
+/// button is down `active` is the idle look with an accent border
+/// (`Button.gitextensions-native-dialog-action:focus`, axaml:2293). Menus keep egui's look: there
+/// the fill of `active` is what shows the focused item.
+fn style_focus(ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    if ctx.theme() != Theme::Dark {
+        return;
+    }
+    let p = &DARK;
+    let pressed = ctx.input(|i| i.pointer.any_down()) || Popup::is_any_open(&ctx);
+    let active = if pressed {
+        widget(p.button_pressed_bg, p.button_pressed_border, p.text, 0.0)
+    } else {
+        widget(p.button_bg, p.accent, p.text, 0.0)
+    };
+    if ctx.style_of(Theme::Dark).visuals.widgets.active != active {
+        ctx.style_mut_of(Theme::Dark, |style| style.visuals.widgets.active = active);
+    }
+    // The root `Ui` of this pass already has its style.
+    if ui.visuals().widgets.active != active {
+        ui.visuals_mut().widgets.active = active;
     }
 }
 
@@ -1057,6 +1091,58 @@ mod tests {
         apply(&dark, Theme::Light);
         assert!(!dark.global_style().visuals.dark_mode);
         assert_eq!(drawn_with(&dark), LIGHT.window_bg);
+    }
+
+    /// A frame with a focused button after `events`: the fill and border it was painted with.
+    fn focused_button(ctx: &Context, events: Vec<egui::Event>) -> (Color32, Color32) {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut rect = egui::Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            let button = ui.button("OK");
+            button.request_focus();
+            rect = button.rect;
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if rect.expand(1.0).contains_rect(r.rect) => {
+                    Some((r.fill, r.stroke.color))
+                }
+                _ => None,
+            })
+            .expect("the button has a frame")
+    }
+
+    #[test]
+    fn focused_button_looks_pressed_only_while_pressed_on_the_dark_theme() {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: egui::pos2(500.0, 500.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for theme in [Theme::Dark, Theme::Light] {
+            let ctx = Context::default();
+            apply(&ctx, theme);
+            focused_button(&ctx, vec![]);
+            let p = Palette::of(theme);
+            let pressed = (p.button_pressed_bg, p.button_pressed_border);
+            let focused = if theme == Theme::Dark {
+                (p.button_bg, p.accent)
+            } else {
+                pressed
+            };
+            assert_eq!(focused_button(&ctx, vec![]), focused, "{theme:?}");
+            focused_button(&ctx, vec![press(true)]);
+            // The button lost the focus to the click elsewhere and takes it again.
+            assert_eq!(focused_button(&ctx, vec![]), pressed, "{theme:?}");
+            focused_button(&ctx, vec![press(false)]);
+            assert_eq!(focused_button(&ctx, vec![]), focused, "{theme:?}");
+        }
     }
 
     #[test]

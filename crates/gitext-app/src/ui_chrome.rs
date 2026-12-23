@@ -998,7 +998,8 @@ fn filter_box(ui: &mut Ui, tooltip: &str) -> Response {
             0.0,
             Stroke::new(
                 1.0,
-                if enabled {
+                // The disabled border cannot be seen on the dark window.
+                if enabled || p.dark {
                     p.control_border
                 } else {
                     p.button_disabled_border
