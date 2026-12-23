@@ -718,7 +718,7 @@ pub const DARK: Palette = Palette {
     tree_search_bg: rgb(0x50503C),                 // axaml NativeTreeSearchBackground
     search_border: rgb(0x4A4A4A),                  // axaml ControlBorder
     search_border_hover: rgb(0x2864B4),            // `Highlight` of dark.css
-    search_border_focus: rgb(0x2D5FAF),            // `HotTrack` of dark.css
+    search_border_focus: rgb(0x60CDFF), // as `focus_border`: GE's dark `HotTrack` is too faint
     // `CollapseAll.png` under GE's lightness adaptation.
     collapse_all_fg: rgb(0xBFBFBF),
     // derived: FileStatusSelectionDecoration #969696 is 2:1 on the selection.

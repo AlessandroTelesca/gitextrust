@@ -693,7 +693,7 @@ impl TodoEditor {
             self.keys(ui);
         }
         let border = if focused {
-            palette().accent
+            palette().focus_border
         } else {
             palette().control_border
         };
