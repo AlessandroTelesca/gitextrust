@@ -20,6 +20,8 @@ mod branch;
 mod commit;
 #[path = "git/remote.rs"]
 mod remote;
+#[path = "git/remote_config.rs"]
+mod remote_config;
 #[path = "git/staging.rs"]
 mod staging;
 #[path = "git/stash.rs"]

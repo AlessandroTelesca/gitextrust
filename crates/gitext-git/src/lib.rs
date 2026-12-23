@@ -34,6 +34,7 @@
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
 //! | Stashes: list, save, apply, pop, drop, content | [`list_stashes`], [`save_stash`], [`apply_stash`], [`pop_stash`], [`drop_stash`], [`clear_stashes`], [`stash_files`] | `FormStash`, `Commands.StashSave` |
 //! | Tags: create, delete, push, read | [`create_tag`], [`delete_tags`], [`push_tag`], [`push_all_tags`], [`delete_remote_tag`], [`tag_details`] | `FormCreateTag`, `FormDeleteTag` |
+//! | Manage remotes and branch upstreams | [`configured_remotes`], [`add_remote`], [`set_remote_urls`], [`set_remote_enabled`], [`rename_remote`], [`remove_remote`], [`branch_upstreams`] | `FormRemotes`, `ConfigFileRemoteSettingsManager` |
 //!
 //! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
 //! history and tree functions block: call them off the UI thread. Their results are
@@ -96,6 +97,7 @@ mod path;
 mod progress;
 mod refs;
 mod remote;
+mod remote_config;
 mod runner;
 mod settled;
 mod stash;
@@ -146,6 +148,11 @@ pub use remote::{
     PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteResult, TagMode, Unfinished,
     ahead_behind, delete_remote_branch, fetch, list_remotes, prune_remote, pull, push,
     redact_passwords, unfinished,
+};
+pub use remote_config::{
+    BranchUpstream, RemoteConfig, add_remote, branch_upstreams, configured_remotes,
+    remove_disabled_remote, remove_remote, rename_remote, set_branch_merge, set_branch_remote,
+    set_remote_enabled, set_remote_urls, validate_remote_name,
 };
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
