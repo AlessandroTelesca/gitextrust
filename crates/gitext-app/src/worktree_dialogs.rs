@@ -301,6 +301,8 @@ impl CreateDialog {
                         .id(egui::Id::unique("worktree_directory")),
                 )
                 .labelled_by(label);
+            // The field shows the start of a long path.
+            let field = field.on_hover_text(&self.directory);
             if field.changed() {
                 self.edited = true;
             }

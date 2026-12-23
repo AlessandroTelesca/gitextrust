@@ -7208,6 +7208,27 @@ fn the_bar_wraps_its_buttons_in_a_narrow_window_and_leaves_the_selected_row_in_v
     assert!(abort.x1 <= 600.0, "{abort:?}");
 }
 
+#[test]
+fn a_menu_higher_than_the_window_leaves_the_menu_bar_free() {
+    let dir = make_commit_repo("menu-high");
+    let mut h = open_ops(&dir);
+    h.set_size(Vec2::new(923.0, 573.0));
+    h.run();
+    click(&mut h, Role::Button, "Commands");
+    h.run();
+    let bar = h
+        .get_by_role_and_label(Role::Button, "Commands")
+        .accesskit_node()
+        .bounding_box()
+        .unwrap();
+    let top = h
+        .query_all_by_role(Role::MenuItem)
+        .filter_map(|n| n.accesskit_node().bounding_box())
+        .map(|r| r.y0)
+        .fold(f64::MAX, f64::min);
+    assert!(top >= bar.y1, "{top} {bar:?}");
+}
+
 /// The top edge of the dialog with the close button in its caption.
 fn caption_top(h: &Harness<'_, GitExtApp>) -> f64 {
     h.query_all_by_role_and_label(Role::Button, "Close")
