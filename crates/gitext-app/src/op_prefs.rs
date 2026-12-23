@@ -1,4 +1,4 @@
-//! What the merge, cherry-pick, revert and reset dialogs remember (`operations.txt`).
+//! What the merge, cherry-pick, revert, rebase and reset dialogs remember (`operations.txt`).
 
 use crate::ConfigDir;
 
@@ -17,6 +17,10 @@ pub struct OperationPrefs {
     pub revert_commit: bool,
     /// "Checkout branch after reset".
     pub reset_checkout: bool,
+    /// `RebaseAutostash`.
+    pub rebase_autostash: bool,
+    /// `DontConfirmRebase`, for "Selected commit" in the grid's menu.
+    pub rebase_no_confirm: bool,
 }
 
 impl Default for OperationPrefs {
@@ -28,6 +32,8 @@ impl Default for OperationPrefs {
             pick_reference: false,
             revert_commit: true,
             reset_checkout: false,
+            rebase_autostash: false,
+            rebase_no_confirm: false,
         }
     }
 }
@@ -35,7 +41,7 @@ impl Default for OperationPrefs {
 impl OperationPrefs {
     const FILE: &'static str = "operations.txt";
 
-    fn fields(&mut self) -> [(&'static str, &mut bool); 6] {
+    fn fields(&mut self) -> [(&'static str, &mut bool); 8] {
         [
             ("merge_no_commit", &mut self.merge_no_commit),
             ("merge_no_ff", &mut self.merge_no_ff),
@@ -43,6 +49,8 @@ impl OperationPrefs {
             ("pick_reference", &mut self.pick_reference),
             ("revert_commit", &mut self.revert_commit),
             ("reset_checkout", &mut self.reset_checkout),
+            ("rebase_autostash", &mut self.rebase_autostash),
+            ("rebase_no_confirm", &mut self.rebase_no_confirm),
         ]
     }
 

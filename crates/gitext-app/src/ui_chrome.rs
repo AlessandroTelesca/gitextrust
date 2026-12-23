@@ -26,6 +26,7 @@ use crate::browse::Tab;
 use crate::config::{PullAction, ThemeChoice};
 use crate::operation_notice;
 use crate::ops::{self, OpCommand};
+use crate::rebase_dialog;
 use crate::remote_ops::RemoteCommand;
 use crate::repo::{LoadState, RepoView, Tracking};
 use crate::{APP_TITLE, Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
@@ -723,7 +724,9 @@ fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
         &mut picked,
         merge,
     );
-    stub_entries(ui, &[(Some(Icon::Rebase), "Rebase...")]);
+    let rebase = has_repo.then(|| rebase_dialog::dialog_for(selected));
+    let (text, keys) = ("Rebase...", Some("Ctrl+Shift+E"));
+    ops::menu_entry(ui, Some(Icon::Rebase), text, keys, &mut picked, rebase);
     let resolve = has_repo.then_some(OpCommand::ResolveConflicts);
     let text = "Solve merge conflicts...";
     ops::menu_entry(ui, Some(Icon::SolveMerge), text, None, &mut picked, resolve);

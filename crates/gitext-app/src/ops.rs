@@ -3,26 +3,14 @@
 //! a time:
 //!
 //! * [`crate::sequencer_ops`]: the merge, cherry-pick and revert dialogs
-//!   ([`crate::sequencer_dialogs`]), and continue, skip, abort and "end and keep everything" of
+//!   ([`crate::sequencer_dialogs`]), the rebase dialog ([`crate::rebase_dialog`]) with its todo
+//!   list ([`crate::todo_editor`]), and continue, skip, abort and "end and keep everything" of
 //!   the operation in progress (also a rebase started elsewhere);
 //! * [`crate::reset_branch`]: "Reset current branch" and "Reset another branch";
 //! * [`crate::conflicts_dialog`]: GE's `FormResolveConflicts`, which the commit dialog embeds too.
 //!
 //! What is in progress is read with the status of the work tree
 //! ([`crate::repo::RepoView::operation`]) and shown by [`crate::operation_notice`].
-//!
-//! # Adding the rebase dialog
-//!
-//! Running, stopping and finishing a rebase need nothing new here: the notice, the questions of
-//! continue, skip and abort and the conflicts dialog work for it already. What is left:
-//!
-//! 1. an [`OpCommand`] variant, pushed by the "Rebase..." entries that are greyed now (Commands
-//!    menu, `branch_menu`) and by Ctrl+Shift+E; hand it to the sequencer in [`Ops::run`];
-//! 2. in `sequencer_ops`, a `Load` for what the dialog reads off the UI thread and a `Job`
-//!    variant whose `run` calls `gitext_git::rebase`; it returns the same `OperationResult` as
-//!    the others, so conflicts, stops, empty commits, a waiting autostash and the process window
-//!    are dealt with by `SequencerOps::finished`;
-//! 3. in `sequencer_dialogs`, an `OpDialog` variant for the layout and the todo editor.
 //!
 //! An `edit` stop wants "Amend commit", which the commit dialog does not offer while anything is
 //! in progress (`CommitWindow::can_amend`); see `OperationState::editing`.
@@ -38,6 +26,7 @@ use crate::Action;
 use crate::conflicts_dialog::ConflictsDialog;
 use crate::op_prefs::OperationPrefs;
 use crate::process_runner::Wake;
+use crate::rebase_dialog::RebaseStart;
 use crate::repo::RepoView;
 use crate::reset_branch::ResetBranchOps;
 use crate::sequencer_ops::SequencerOps;
@@ -64,6 +53,11 @@ pub(crate) enum OpCommand {
         commit: ObjectId,
     },
     ResolveConflicts,
+    /// The rebase dialog, or what "Selected commit" of the grid's menu does.
+    Rebase(RebaseStart),
+    /// The steps left of the stopped rebase.
+    #[allow(dead_code)] // The bar's button comes with the next commit.
+    RebaseTodo,
     /// Ask whether to solve the conflicts another command ran into.
     OfferResolve {
         title: &'static str,
@@ -139,6 +133,8 @@ impl Target {
 pub(crate) struct Outcome {
     /// git changed something: read the repository again.
     pub(crate) reload: bool,
+    /// Read the state of the work tree again.
+    pub(crate) refresh: bool,
     pub(crate) message: Option<(&'static str, String, Icon)>,
     /// Open the commit dialog.
     pub(crate) open_commit: bool,
@@ -155,6 +151,7 @@ pub(crate) struct Outcome {
 impl Outcome {
     fn merge(&mut self, other: Outcome) {
         self.reload |= other.reload;
+        self.refresh |= other.refresh;
         self.open_commit |= other.open_commit;
         self.resolve |= other.resolve;
         self.message = other.message.or(self.message.take());
@@ -199,6 +196,11 @@ impl Ops {
                 .conflicts
                 .as_ref()
                 .is_some_and(ConflictsDialog::is_busy)
+    }
+
+    /// Whether a todo list is being read, which looks like a rebase in the git directory.
+    pub(crate) fn is_previewing(&self) -> bool {
+        self.sequencer.is_previewing()
     }
 
     /// The output in the process window.

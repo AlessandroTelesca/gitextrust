@@ -1,13 +1,15 @@
 //! The layouts of the merge, cherry-pick and revert dialogs: GE's `FormMergeBranch`,
 //! `FormCherryPick` and `FormRevertCommit`. [`crate::sequencer_ops`] runs what they ask for.
+//! The rebase dialog and its todo list are in [`crate::rebase_dialog`] and
+//! [`crate::todo_editor`].
 //!
 //! GE's merge dialog has no "autostash"; it is offered here among the advanced options. The
 //! commit of a cherry-pick or revert is the one the dialog was opened for.
 
 use egui::{Context, DragValue, Frame, Id, Margin, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use gitext_git::{
-    CherryPickOptions, CommandCache, GitRunner, MergeOptions, ObjectId, RevertOptions, Revision,
-    list_branches, read_revision,
+    CherryPickOptions, CommandCache, GitRunner, MergeOptions, ObjectId, RebaseOptions,
+    RevertOptions, Revision, TodoList, list_branches, read_revision,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
@@ -16,7 +18,9 @@ use crate::branch_dialogs::{combo_box, error_line, group, labeled};
 use crate::dialogs;
 use crate::fmt;
 use crate::op_prefs::OperationPrefs;
+use crate::rebase_dialog::{RebaseDialog, TodoData};
 use crate::sequencer_ops::Job;
+use crate::todo_editor::{Purpose, TodoEditor};
 
 const MERGE_WIDTH: f32 = 500.0;
 const PICK_WIDTH: f32 = 600.0;
@@ -27,6 +31,9 @@ const STRATEGIES: [&str; 5] = ["resolve", "recursive", "octopus", "ours", "subtr
 pub(crate) enum DialogData {
     Merge(MergeDialog),
     Pick(Box<PickDialog>),
+    Rebase(Box<RebaseDialog>),
+    /// What a stopped rebase has left.
+    Remaining(Box<TodoData>),
 }
 
 impl DialogData {
@@ -137,6 +144,8 @@ pub(crate) struct PickDialog {
 pub(crate) enum OpDialog {
     Merge(MergeDialog),
     Pick(Box<PickDialog>),
+    Rebase(Box<RebaseDialog>),
+    Todo(Box<TodoEditor>),
 }
 
 /// What a dialog asks for after a frame.
@@ -144,6 +153,16 @@ pub(crate) enum DialogResult {
     Open,
     Close,
     Submit(Job),
+    /// "Rebase": read what decides whether it can start.
+    Prepare(RebaseOptions),
+    /// The todo list is ready; `pushed` commits that are on a remote get rewritten.
+    Start {
+        options: RebaseOptions,
+        todo: TodoList,
+        pushed: usize,
+    },
+    /// Replace the steps left of the stopped rebase.
+    SaveTodo(TodoList),
 }
 
 impl OpDialog {
@@ -151,12 +170,19 @@ impl OpDialog {
         match data {
             DialogData::Merge(d) => Self::Merge(d),
             DialogData::Pick(d) => Self::Pick(d),
+            DialogData::Rebase(d) => Self::Rebase(d),
+            DialogData::Remaining(data) => {
+                Self::Todo(Box::new(TodoEditor::new(data, Purpose::Remaining)))
+            }
         }
     }
 
     /// Draw the dialog. While it is `covered` it takes no input.
     pub(crate) fn show(&mut self, ctx: &Context, covered: bool) -> DialogResult {
         let (id, title, width) = match self {
+            // These draw their own boxes.
+            Self::Rebase(d) => return d.show(ctx, covered),
+            Self::Todo(d) => return d.show(ctx, covered),
             Self::Merge(_) => ("merge_dialog", "Merge branches", MERGE_WIDTH),
             Self::Pick(d) if d.revert => ("revert_dialog", "Revert commit", PICK_WIDTH),
             Self::Pick(_) => ("cherry_pick_dialog", "Cherry pick commit", PICK_WIDTH),
@@ -168,6 +194,7 @@ impl OpDialog {
             match self {
                 Self::Merge(d) => d.show(ui, covered),
                 Self::Pick(d) => d.show(ui),
+                Self::Rebase(_) | Self::Todo(_) => DialogResult::Close,
             }
         });
         if covered {
