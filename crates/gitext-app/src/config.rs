@@ -77,6 +77,8 @@ fn link_target(path: &Path) -> PathBuf {
 /// Give `path` the contents `text` so that a write that fails, on a full disk say, leaves what was
 /// there: a new file beside it is renamed over it. A symlink stays one and the permissions stay.
 /// Where no file can be made beside it, it is written in place.
+/// No `fsync`, which can stall the window for seconds on a busy disk: ext4 and btrfs write a file
+/// that replaces another one out before the rename counts.
 fn replace_file(path: &Path, text: &[u8]) -> io::Result<()> {
     static TEMP: AtomicUsize = AtomicUsize::new(0);
     let target = link_target(path);
@@ -114,7 +116,6 @@ fn replace_file(path: &Path, text: &[u8]) -> io::Result<()> {
         .as_ref()
         .map_or(Ok(()), |old| file.set_permissions(old.permissions()))
         .and_then(|()| file.write_all(text))
-        .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&temp, &target));
     match written {
         Ok(()) => Ok(()),
