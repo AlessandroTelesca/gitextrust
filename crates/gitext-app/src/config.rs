@@ -156,6 +156,54 @@ impl CheckoutPrefs {
     }
 }
 
+/// Settings of the stash actions (`stash.txt`): GE's `IncludeUntrackedFilesInManualStash`,
+/// `StashKeepIndex`, `DontConfirmStashDrop` and `ShowStashCount`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StashPrefs {
+    /// "Include untracked files", also for the toolbar's "Stash".
+    pub include_untracked: bool,
+    /// "Keep index" of the Stash window.
+    pub keep_index: bool,
+    /// "Don't show again" of the question before a drop.
+    pub drop_without_asking: bool,
+    /// `show_count=yes`: the number of stashes beside the toolbar's stash button.
+    pub show_count: bool,
+}
+
+impl StashPrefs {
+    const FILE: &'static str = "stash.txt";
+
+    /// Read the saved preferences; anything absent or unknown keeps its default.
+    pub fn load(dir: &ConfigDir) -> Self {
+        let mut prefs = Self::default();
+        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
+        for line in text.lines() {
+            match line.trim() {
+                "include_untracked=yes" => prefs.include_untracked = true,
+                "keep_index=yes" => prefs.keep_index = true,
+                "drop_without_asking=yes" => prefs.drop_without_asking = true,
+                "show_count=yes" => prefs.show_count = true,
+                _ => {}
+            }
+        }
+        prefs
+    }
+
+    /// Save the preferences (errors are ignored).
+    pub fn save(&self, dir: &ConfigDir) {
+        let text: String = [
+            (self.include_untracked, "include_untracked=yes\n"),
+            (self.keep_index, "keep_index=yes\n"),
+            (self.drop_without_asking, "drop_without_asking=yes\n"),
+            (self.show_count, "show_count=yes\n"),
+        ]
+        .iter()
+        .filter_map(|&(on, line)| on.then_some(line))
+        .collect();
+        let _ = dir.write(Self::FILE, &text);
+    }
+}
+
 /// Settings of the revision grid (`grid.txt`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridPrefs {
@@ -565,6 +613,22 @@ mod tests {
         };
         reset.save(&cfg);
         assert_eq!(CheckoutPrefs::load(&cfg), CheckoutPrefs::default());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stash_preferences_round_trip() {
+        let dir = temp("stash");
+        let cfg = ConfigDir::new(&dir);
+        assert_eq!(StashPrefs::load(&cfg), StashPrefs::default());
+        let prefs = StashPrefs {
+            include_untracked: true,
+            keep_index: false,
+            drop_without_asking: true,
+            show_count: true,
+        };
+        prefs.save(&cfg);
+        assert_eq!(StashPrefs::load(&cfg), prefs);
         let _ = fs::remove_dir_all(dir);
     }
 

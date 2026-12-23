@@ -29,6 +29,7 @@ use crate::ops::{self, OpCommand};
 use crate::remote_ops::RemoteCommand;
 use crate::repo::{LoadState, RepoView, Tracking};
 use crate::{APP_TITLE, Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
+use crate::{stash_menu, tag_menu};
 
 // ---------------------------------------------------------------------------------------------
 // Metrics and colours that are local to the chrome
@@ -57,7 +58,7 @@ const MENU_MIN_WIDTH: f32 = 180.0;
 /// Height of a dropdown separator (`Separator Height=6`, `:2227`).
 const MENU_SEPARATOR_HEIGHT: f32 = 6.0;
 /// Width of the drop-down part of a toolbar split button.
-const SPLIT_ARROW_WIDTH: f32 = 9.0;
+pub(crate) const SPLIT_ARROW_WIDTH: f32 = 9.0;
 /// Height of the combo/text boxes of the filter strip (`ItemHeight="23"`, `FilterToolBar.axaml`).
 const FILTER_BOX_HEIGHT: f32 = 23.0;
 /// Width of the filter combo boxes (`Width="100"`, `FilterToolBar.axaml:79,114`).
@@ -661,11 +662,11 @@ fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
         actions.push(Action::Remote(RemoteCommand::Push { now }));
         ui.close();
     }
+    stub_entries(ui, &[SEP]);
+    stash_menu::commands_item(ui, has_repo, actions);
     stub_entries(
         ui,
         &[
-            SEP,
-            (Some(Icon::Stash), "Manage stashes..."),
             (None, "Reset changes..."),
             (None, "Clean working directory..."),
             SEP,
@@ -726,15 +727,9 @@ fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
     let resolve = has_repo.then_some(OpCommand::ResolveConflicts);
     let text = "Solve merge conflicts...";
     ops::menu_entry(ui, Some(Icon::SolveMerge), text, None, &mut picked, resolve);
-    stub_entries(
-        ui,
-        &[
-            SEP,
-            (Some(Icon::TagCreate), "Create tag..."),
-            (Some(Icon::TagDelete), "Delete tag..."),
-            SEP,
-        ],
-    );
+    stub_entries(ui, &[SEP]);
+    tag_menu::commands_items(ui, has_repo, selected, &mut picked);
+    stub_entries(ui, &[SEP]);
     let pick = selected.map(|commit| OpCommand::CherryPick { commit });
     let text = "Cherry pick...";
     ops::menu_entry(ui, Some(Icon::CherryPick), text, None, &mut picked, pick);
@@ -811,7 +806,7 @@ fn split_button(ui: &mut Ui, icon: Icon, text: Option<&str>, tooltip: &str) -> R
 }
 
 /// Draw a split button into `rect`; `response` says whether it is hovered or pressed.
-fn paint_split_button(
+pub(crate) fn paint_split_button(
     ui: &Ui,
     rect: Rect,
     icon: Icon,
@@ -1251,7 +1246,9 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             if widgets::toolbar_button_text(ui, icon, &text, tooltip).clicked() {
                 actions.push(Action::OpenCommit);
             }
-            split_button(ui, Icon::Stash, None, &not_yet("Manage stashes"));
+            let count = app.stash.prefs().show_count;
+            let count = app.repo.as_ref().filter(|_| count).map(|r| r.stashes.len());
+            stash_menu::toolbar_button(ui, count, actions);
         });
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(has_repo, |ui| {

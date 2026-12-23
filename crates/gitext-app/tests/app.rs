@@ -5106,7 +5106,7 @@ fn the_menu_of_an_artificial_row_commits_and_resets() {
             .accesskit_node()
             .is_disabled()
     };
-    assert!(disabled(&h, "Stash"));
+    assert!(!disabled(&h, "Stash"));
     assert!(!has(&h, Role::MenuItem, "Create new branch here..."));
     click(&mut h, Role::MenuItem, "Commit...");
     wait_files(
@@ -6624,6 +6624,716 @@ fn a_file_deleted_on_one_side_is_deleted_or_kept_without_a_needless_question() {
     assert_eq!(read_file_of(&dir, "gone.txt"), "changed\n");
     assert_eq!(run(&dir, &["ls-files", "-u"]), "");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// Stashes and tags.
+
+/// The messages of the stash list, newest first.
+fn stashes(dir: &Path) -> Vec<String> {
+    run(dir, &["stash", "list", "--format=%gs"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn text_of(dir: &Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).unwrap()
+}
+
+fn write(dir: &Path, file: &str, text: &str) {
+    std::fs::write(dir.join(file), text).unwrap();
+}
+
+/// Pick `item` in the Commands menu of the menu bar.
+fn command_menu(h: &mut Harness<'_, GitExtApp>, item: &str) {
+    click(h, Role::Button, "Commands");
+    click(h, Role::MenuItem, item);
+}
+
+/// Pick `item` in the menu of the toolbar's stash button.
+fn stash_menu(h: &mut Harness<'_, GitExtApp>, item: &str) {
+    click(h, Role::Button, "Stash options");
+    click(h, Role::MenuItem, item);
+}
+
+fn wait_stashes(h: &mut Harness<'_, GitExtApp>, dir: &Path, count: usize) {
+    let what = format!("{count} stashes");
+    wait_for(h, &what, |h| {
+        !h.state().is_stash_busy() && stashes(dir).len() == count
+    });
+}
+
+/// Wait for a message box, check that it says `part` and close it.
+fn expect_message(h: &mut Harness<'_, GitExtApp>, part: &str) {
+    wait_until(h, part, |app| app.message_text().is_some());
+    let text = h.state().message_text().unwrap().to_owned();
+    assert!(text.contains(part), "{text}");
+    click(h, Role::Button, "OK");
+    settle(h);
+}
+
+/// A file of the Stash window's list.
+fn stash_file(h: &mut Harness<'_, GitExtApp>, name: &str) {
+    wait_for(h, name, |h| {
+        h.query_by_role_and_label(Role::List, "Files")
+            .is_some_and(|list| {
+                list.query_all_by_role_and_label(Role::ListItem, name)
+                    .next()
+                    .is_some()
+            })
+    });
+    h.get_by_role_and_label(Role::List, "Files")
+        .get_by_role_and_label(Role::ListItem, name)
+        .click();
+    h.step();
+    h.step();
+}
+
+/// Click a button of the Stash window once it is enabled.
+fn stash_button(h: &mut Harness<'_, GitExtApp>, label: &str) {
+    wait_for(h, label, |h| {
+        has(h, Role::Button, label) && !button_disabled(h, label)
+    });
+    click(h, Role::Button, label);
+}
+
+/// The repository of [`make_commit_repo`] with `a.txt` changed and an untracked `new.txt`.
+fn make_stash_repo(name: &str) -> (PathBuf, PathBuf) {
+    let dir = make_commit_repo(name);
+    write(&dir, "a.txt", "changed\n");
+    write(&dir, "new.txt", "new\n");
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    (dir, conf)
+}
+
+const BASE_A: &str = "one\ntwo\nthree\n";
+
+#[test]
+fn the_toolbar_and_the_hotkeys_stash_pop_and_apply() {
+    let (dir, conf) = make_stash_repo("st-toolbar");
+    let mut h = open_configured(&conf, &dir);
+    stash_menu(&mut h, "Stash");
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    assert!(
+        dir.join("new.txt").exists(),
+        "untracked files stay unless asked for"
+    );
+
+    stash_menu(&mut h, "Stash apply latest");
+    wait_for(&mut h, "the stash applied", |_| {
+        text_of(&dir, "a.txt") == "changed\n"
+    });
+    wait_stashes(&mut h, &dir, 1);
+
+    run(&dir, &["checkout", "-q", "--", "a.txt"]);
+    stash_menu(&mut h, "Stash pop");
+    wait_stashes(&mut h, &dir, 0);
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    let alt = Modifiers::COMMAND | Modifiers::ALT;
+    h.key_press_modifiers(alt, Key::ArrowUp);
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    h.key_press_modifiers(alt, Key::ArrowDown);
+    wait_stashes(&mut h, &dir, 0);
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    // Only the index: what is not staged stays.
+    run(&dir, &["add", "a.txt"]);
+    write(&dir, "gone.txt", "kept\n");
+    h.key_press_modifiers(alt | Modifiers::SHIFT, Key::ArrowUp);
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    assert_eq!(text_of(&dir, "gone.txt"), "kept\n");
+    // None of these keys pushed or pulled.
+    settle(&mut h);
+    assert!(h.state().process_log().is_none() && h.state().message_text().is_none());
+
+    stash_menu(&mut h, "Stash pop");
+    wait_stashes(&mut h, &dir, 0);
+    stash_menu(&mut h, "Stash pop");
+    expect_message(&mut h, "There are no stashes.");
+    run(&dir, &["checkout", "-q", "HEAD", "--", "."]);
+    std::fs::remove_file(dir.join("new.txt")).unwrap();
+    stash_menu(&mut h, "Stash");
+    expect_message(&mut h, "No local changes");
+    assert!(stashes(&dir).is_empty());
+
+    // Escape leaves the menu without doing anything.
+    write(&dir, "a.txt", "changed\n");
+    click(&mut h, Role::Button, "Stash options");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(!has(&h, Role::MenuItem, "Stash pop"));
+    assert!(stashes(&dir).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_stash_window_stashes_shows_applies_and_drops() {
+    let (dir, conf) = make_stash_repo("st-window");
+    let mut h = open_configured(&conf, &dir);
+    command_menu(&mut h, "Manage stashes...");
+    wait_for_label(&mut h, Role::Button, "Stash all changes");
+    assert_eq!(h.state().window_titles(), ["Stash"]);
+    stash_file(&mut h, "new.txt");
+    wait_for(&mut h, "the new file's patch", |h| {
+        diff_line(h, "+new").is_some()
+    });
+    click(&mut h, Role::CheckBox, "Include untracked files");
+    stash_button(&mut h, "Stash all changes");
+    wait_stashes(&mut h, &dir, 1);
+    assert!(!dir.join("new.txt").exists());
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    let saved = std::fs::read_to_string(conf.join("stash.txt")).unwrap();
+    assert!(saved.contains("include_untracked=yes"), "{saved}");
+
+    // The stash, its tracked and its untracked file.
+    wait_for_label(&mut h, Role::ComboBox, "Show:");
+    let item = format!("@{{0}}: {}", stashes(&dir)[0]);
+    click(&mut h, Role::ComboBox, "Show:");
+    h.get_by_label(&item).click();
+    settle(&mut h);
+    stash_file(&mut h, "a.txt");
+    wait_for(&mut h, "the tracked file's patch", |h| {
+        diff_line(h, "+changed").is_some()
+    });
+    stash_file(&mut h, "new.txt");
+    wait_for(&mut h, "the untracked file's patch", |h| {
+        diff_line(h, "+new").is_some()
+    });
+
+    stash_button(&mut h, "Apply Selected Stash");
+    wait_for(&mut h, "the stash applied", |_| {
+        dir.join("new.txt").exists()
+    });
+    wait_stashes(&mut h, &dir, 1);
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    // Back on the working directory: show the stash again and drop it.
+    wait_for(&mut h, "the working directory", |h| {
+        has(h, Role::Button, "Drop Selected Stash") && button_disabled(h, "Drop Selected Stash")
+    });
+    click(&mut h, Role::ComboBox, "Show:");
+    h.get_by_label(&item).click();
+    settle(&mut h);
+    stash_button(&mut h, "Drop Selected Stash");
+    wait_for_label(&mut h, Role::Button, "No");
+    click(&mut h, Role::Button, "No");
+    settle(&mut h);
+    assert_eq!(stashes(&dir).len(), 1, "No keeps the stash");
+    stash_button(&mut h, "Drop Selected Stash");
+    wait_for_label(&mut h, Role::Button, "No");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(stashes(&dir).len(), 1, "Escape keeps the stash");
+    assert_eq!(h.state().window_titles(), ["Stash"], "the window stays");
+    stash_button(&mut h, "Drop Selected Stash");
+    click(&mut h, Role::Button, "Yes");
+    wait_stashes(&mut h, &dir, 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn selected_and_staged_files_are_stashed_from_the_window() {
+    let (dir, conf) = make_stash_repo("st-selected");
+    write(&dir, "gone.txt", "changed too\n");
+    write(&dir, "other.txt", "other\n");
+    let mut h = open_configured(&conf, &dir);
+    click(&mut h, Role::Button, "Manage stashes");
+    // An untracked file alone; the other one stays.
+    stash_file(&mut h, "new.txt");
+    stash_button(&mut h, "Stash selected changes");
+    wait_stashes(&mut h, &dir, 1);
+    assert!(!dir.join("new.txt").exists());
+    assert_eq!(text_of(&dir, "other.txt"), "other\n");
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+
+    stash_file(&mut h, "a.txt");
+    stash_button(&mut h, "Stash selected changes");
+    wait_stashes(&mut h, &dir, 2);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+    assert_eq!(text_of(&dir, "gone.txt"), "changed too\n");
+
+    run(&dir, &["add", "gone.txt"]);
+    write(&dir, "a.txt", "not staged\n");
+    h.state_mut().reload_windows();
+    replace_text_in_window_message(&mut h, "only the index");
+    stash_button(&mut h, "Stash staged changes");
+    wait_stashes(&mut h, &dir, 3);
+    assert_eq!(text_of(&dir, "gone.txt"), "bye\n");
+    assert_eq!(text_of(&dir, "a.txt"), "not staged\n");
+    assert!(stashes(&dir)[0].ends_with("only the index"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn replace_text_in_window_message(h: &mut Harness<'_, GitExtApp>, text: &str) {
+    wait_for_label(h, Role::MultilineTextInput, "Message:");
+    h.get_by_role_and_label(Role::MultilineTextInput, "Message:")
+        .click();
+    h.step();
+    h.get_by_role_and_label(Role::MultilineTextInput, "Message:")
+        .type_text(text);
+    h.run();
+}
+
+/// Show the stashes of the side panel and give the label of the newest.
+fn show_stash_nodes(h: &mut Harness<'_, GitExtApp>, dir: &Path) -> String {
+    let label = format!("@{{0}}: {}", stashes(dir)[0]);
+    double_click(h, (Role::TreeItem, "Stashes"));
+    wait_for_label(h, Role::TreeItem, &label);
+    label
+}
+
+/// `a.txt` is changed in a stash and, differently, in the commit on top of it.
+fn make_stash_clash(name: &str) -> (PathBuf, PathBuf) {
+    let (dir, conf) = make_stash_repo(name);
+    run(&dir, &["stash", "push", "-q"]);
+    write(&dir, "a.txt", "committed\n");
+    run(&dir, &["commit", "-q", "-am", "Conflicting"]);
+    (dir, conf)
+}
+
+/// The question after a stash ran into conflicts in `a.txt`.
+fn expect_stash_conflicts(h: &mut Harness<'_, GitExtApp>) {
+    let text = label_with(h, "Solve the merge conflicts now?");
+    assert!(text.contains("a.txt") && text.contains("kept"), "{text}");
+}
+
+#[test]
+fn the_conflicts_of_a_pop_are_solved_in_the_dialog_and_the_stash_stays() {
+    let (dir, conf) = make_stash_clash("st-conflict");
+    let mut h = open_configured(&conf, &dir);
+    stash_menu(&mut h, "Stash pop");
+    expect_stash_conflicts(&mut h);
+    assert_eq!(stashes(&dir).len(), 1);
+    assert!(text_of(&dir, "a.txt").contains("<<<<<<<"));
+    click(&mut h, Role::Button, "Yes");
+    wait_for(&mut h, "the conflicts dialog", |h| {
+        h.query_all_by_label_contains("Choose theirs")
+            .next()
+            .is_some()
+    });
+    // Nothing of the stash starts while it is up.
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::ALT, Key::ArrowUp);
+    h.step();
+    assert!(!h.state().is_stash_busy());
+    h.get_by_label_contains("Choose theirs").click();
+    wait_for(&mut h, "the question whether to commit", |h| {
+        has(h, Role::Button, "No")
+    });
+    click(&mut h, Role::Button, "No");
+    settle(&mut h);
+    assert_eq!(text_of(&dir, "a.txt"), "changed\n");
+    assert_eq!(run(&dir, &["ls-files", "-u"]), "");
+    assert_eq!(stashes(&dir).len(), 1, "the stash is kept");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_conflicts_of_an_apply_in_the_stash_window_are_offered_in_the_main_one() {
+    let (dir, conf) = make_stash_clash("st-window-conflict");
+    let mut h = open_configured(&conf, &dir);
+    click(&mut h, Role::Button, "Manage stashes");
+    stash_button(&mut h, "Apply Selected Stash");
+    expect_stash_conflicts(&mut h);
+    click(&mut h, Role::Button, "No");
+    settle(&mut h);
+    assert_eq!(stashes(&dir).len(), 1);
+    assert!(text_of(&dir, "a.txt").contains("<<<<<<<"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_side_panel_applies_pops_opens_and_drops_stashes() {
+    let (dir, conf) = make_stash_repo("st-tree");
+    run(&dir, &["stash", "push", "-q", "-m", "first"]);
+    let mut h = open_configured(&conf, &dir);
+    let label = show_stash_nodes(&mut h, &dir);
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Apply stash");
+    wait_for(&mut h, "the stash applied", |_| {
+        text_of(&dir, "a.txt") == "changed\n"
+    });
+    wait_stashes(&mut h, &dir, 1);
+    run(&dir, &["checkout", "-q", "--", "a.txt"]);
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Pop stash");
+    wait_stashes(&mut h, &dir, 0);
+    wait_for(&mut h, "the node gone", |h| !has(h, Role::TreeItem, &label));
+
+    pick_from_menu(&mut h, Role::TreeItem, "Stashes", "Stash");
+    wait_stashes(&mut h, &dir, 1);
+    let label = format!("@{{0}}: {}", stashes(&dir)[0]);
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Open stash");
+    wait_for(&mut h, "the window on the stash", |h| {
+        h.state().window_titles() == ["Stash"]
+            && has(h, Role::Button, "Drop Selected Stash")
+            && !button_disabled(h, "Drop Selected Stash")
+    });
+    h.key_press(Key::Escape);
+    wait_for(&mut h, "the window closed", |h| {
+        h.state().window_titles().is_empty()
+    });
+
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Drop stash...");
+    click(&mut h, Role::CheckBox, "Don't show again");
+    click(&mut h, Role::Button, "Yes");
+    wait_stashes(&mut h, &dir, 0);
+    let saved = std::fs::read_to_string(conf.join("stash.txt")).unwrap();
+    assert!(saved.contains("drop_without_asking=yes"), "{saved}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_stash_list_that_changed_meanwhile_is_read_again_and_nothing_is_dropped() {
+    let (dir, conf) = make_stash_repo("st-changed");
+    run(&dir, &["stash", "push", "-q", "-m", "first"]);
+    let mut h = open_configured(&conf, &dir);
+    let label = show_stash_nodes(&mut h, &dir);
+    pick_from_menu(&mut h, Role::TreeItem, &label, "Drop stash...");
+    wait_for_label(&mut h, Role::Button, "Yes");
+    write(&dir, "a.txt", "behind your back\n");
+    run(&dir, &["stash", "push", "-q", "-m", "second"]);
+    click(&mut h, Role::Button, "Yes");
+    expect_message(&mut h, "list changed");
+    assert_eq!(stashes(&dir).len(), 2);
+    let newest = format!("@{{0}}: {}", stashes(&dir)[0]);
+    wait_for_label(&mut h, Role::TreeItem, &newest);
+
+    // The same in the window, for a pop-like action there.
+    pick_from_menu(&mut h, Role::TreeItem, &newest, "Open stash");
+    wait_for(&mut h, "the window", |h| {
+        has(h, Role::Button, "Apply Selected Stash") && !button_disabled(h, "Apply Selected Stash")
+    });
+    write(&dir, "a.txt", "once more\n");
+    run(&dir, &["stash", "push", "-q", "-m", "third"]);
+    click(&mut h, Role::Button, "Apply Selected Stash");
+    wait_for_label(&mut h, Role::Button, "OK");
+    wait_for(&mut h, "the report", |h| {
+        h.query_all_by_label_contains("list changed")
+            .next()
+            .is_some()
+    });
+    click(&mut h, Role::Button, "OK");
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A, "nothing was applied");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn tags(dir: &Path) -> Vec<String> {
+    run(dir, &["tag", "--list"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn origin_of(dir: &Path) -> PathBuf {
+    PathBuf::from(run(dir, &["remote", "get-url", "origin"]).trim())
+}
+
+/// Right click `subject` in the grid and open "Create new tag here...".
+fn create_tag_here(h: &mut Harness<'_, GitExtApp>, subject: &str) {
+    settle(h);
+    right_click(h, (Role::ListItem, subject));
+    click(h, Role::MenuItem, "Create new tag here...");
+    wait_for_label(h, Role::TextInput, "Tag name");
+}
+
+fn pick_tag_kind(h: &mut Harness<'_, GitExtApp>, kind: &str) {
+    click(h, Role::ComboBox, "Type of tag");
+    h.get_by_label(kind).click();
+    settle(h);
+}
+
+fn submit_tag(h: &mut Harness<'_, GitExtApp>, done: impl Fn() -> bool) {
+    wait_for(h, "an enabled button", |h| {
+        !button_disabled(h, "Create tag")
+    });
+    click(h, Role::Button, "Create tag");
+    wait_for(h, "the tag", |h| !h.state().is_tag_busy() && done());
+    wait_for(h, "the dialog closed", |h| {
+        !has(h, Role::TextInput, "Tag name")
+    });
+}
+
+#[test]
+fn tags_of_each_kind_are_created_checked_moved_and_pushed() {
+    let (mut h, dir) = open_branch_fixture("tag-create");
+    let license = commit_hex(&dir, "Add license");
+
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "bad name");
+    wait_for(&mut h, "the refusal", |h| {
+        h.query_all_by_label_contains("is not valid tag name")
+            .next()
+            .is_some()
+            && button_disabled(h, "Create tag")
+    });
+    replace_text(&mut h, "Tag name", "v1.0");
+    wait_for(&mut h, "the refusal", |h| {
+        h.query_all_by_label_contains("already exists")
+            .next()
+            .is_some()
+    });
+    // "Force" allows the name of a tag that is there.
+    click(&mut h, Role::CheckBox, "Force");
+    wait_for(&mut h, "an enabled button", |h| {
+        !button_disabled(h, "Create tag")
+    });
+    click(&mut h, Role::CheckBox, "Force");
+    replace_text(&mut h, "Tag name", "light");
+    submit_tag(&mut h, || tags(&dir).contains(&"light".to_owned()));
+    assert_eq!(run(&dir, &["cat-file", "-t", "light"]).trim(), "commit");
+    assert_eq!(run(&dir, &["rev-parse", "light"]).trim(), license.trim());
+
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "noted");
+    pick_tag_kind(&mut h, "Annotated tag");
+    h.get_by_role_and_label(Role::MultilineTextInput, "Message")
+        .click();
+    h.step();
+    h.get_by_role_and_label(Role::MultilineTextInput, "Message")
+        .type_text("A note on it");
+    h.run();
+    submit_tag(&mut h, || tags(&dir).contains(&"noted".to_owned()));
+    let object = run(&dir, &["cat-file", "tag", "noted"]);
+    assert!(object.contains("A note on it"), "{object}");
+
+    // Signed, with an SSH key, the configured one and a named one.
+    let key = dir.join(".git/test-key");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(&key)
+        .status()
+        .expect("ssh-keygen");
+    assert!(made.success());
+    let key = key.to_str().unwrap().to_owned();
+    run(&dir, &["config", "gpg.format", "ssh"]);
+    run(&dir, &["config", "user.signingkey", &key]);
+    let signed = |tag: &str| run(&dir, &["cat-file", "tag", tag]).contains("BEGIN SSH SIGNATURE");
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "signed");
+    pick_tag_kind(&mut h, "Sign with default GPG");
+    submit_tag(&mut h, || tags(&dir).contains(&"signed".to_owned()));
+    assert!(signed("signed"));
+    run(&dir, &["config", "--unset", "user.signingkey"]);
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "signed-with");
+    pick_tag_kind(&mut h, "Sign with specific GPG");
+    replace_text(&mut h, "Specific Key Id", &key);
+    submit_tag(&mut h, || tags(&dir).contains(&"signed-with".to_owned()));
+    assert!(signed("signed-with"));
+
+    // A revision the history does not name is left to git.
+    create_tag_here(&mut h, "Add license");
+    replace_text(&mut h, "Tag name", "parent");
+    replace_text(&mut h, "Create tag at this revision", "main~1");
+    submit_tag(&mut h, || tags(&dir).contains(&"parent".to_owned()));
+    assert_eq!(
+        run(&dir, &["rev-parse", "parent"]),
+        run(&dir, &["rev-parse", "main~1"])
+    );
+
+    // Move a tag and push it.
+    let other = commit_hex(&dir, "Add lines");
+    create_tag_here(&mut h, "Add lines");
+    replace_text(&mut h, "Tag name", "light");
+    click(&mut h, Role::CheckBox, "Force");
+    click(&mut h, Role::CheckBox, "Push tag to 'origin'");
+    let origin = origin_of(&dir);
+    submit_tag(&mut h, || {
+        run(&origin, &["tag", "--list", "light"]).trim() == "light"
+    });
+    assert_eq!(run(&origin, &["rev-parse", "light"]).trim(), other.trim());
+    wait_for(&mut h, "the process window closed", |h| {
+        h.state().process_log().is_none()
+    });
+
+    // Ctrl+T and the Commands menu open the same dialog; Escape does nothing.
+    let before = tags(&dir);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    replace_text(&mut h, "Tag name", "never");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(!has(&h, Role::TextInput, "Tag name"));
+    command_menu(&mut h, "Create tag...");
+    wait_for_label(&mut h, Role::TextInput, "Tag name");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(tags(&dir), before);
+    clean_up("tag-create", dir);
+}
+
+#[test]
+fn tags_are_shown_pushed_and_deleted_from_the_side_panel_and_menus() {
+    let (mut h, dir) = open_branch_fixture("tag-tree");
+    let origin = origin_of(&dir);
+    let tag = "refs/tags/v1.0";
+
+    // The message of an annotated tag is below its commit's.
+    click(&mut h, Role::TreeItem, tag);
+    wait_for(&mut h, "the tag's message", |h| {
+        h.query_all_by_label("v1.0: Release 1.0").next().is_some()
+    });
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Show tag details...");
+    wait_for(&mut h, "the details", |h| {
+        h.query_all_by_label_contains("Commit:").next().is_some()
+    });
+    assert!(
+        h.query_all_by_label_contains("Release 1.0")
+            .next()
+            .is_some()
+    );
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Checkout tag revision...");
+    wait_for_label(&mut h, Role::Button, "Checkout");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Create branch...");
+    wait_for_label(&mut h, Role::TextInput, "Branch name");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+
+    for (item, button) in [
+        ("Merge into current branch...", "Merge"),
+        ("Reset current branch to here...", "OK"),
+    ] {
+        pick_from_menu(&mut h, Role::TreeItem, tag, item);
+        wait_for_label(&mut h, Role::Button, button);
+        h.key_press(Key::Escape);
+        settle(&mut h);
+        assert!(!has(&h, Role::Button, button), "{item}");
+    }
+
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Push tag...");
+    click(&mut h, Role::Button, "Push");
+    wait_for(&mut h, "the pushed tag", |h| {
+        !h.state().is_tag_busy() && run(&origin, &["tag", "--list"]).contains("v1.0")
+    });
+    wait_for(&mut h, "the process window closed", |h| {
+        h.state().process_log().is_none()
+    });
+
+    // Escape leaves it alone.
+    click(&mut h, Role::TreeItem, tag);
+    h.key_press(Key::Delete);
+    wait_for_label(&mut h, Role::TextInput, "Select tags");
+    assert_eq!(value_of(&h, "Select tags"), "v1.0");
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert!(tags(&dir).contains(&"v1.0".to_owned()));
+
+    pick_from_menu(&mut h, Role::TreeItem, tag, "Delete tag...");
+    wait_for_label(&mut h, Role::TextInput, "Select tags");
+    click(
+        &mut h,
+        Role::CheckBox,
+        "Delete tag also from the following remote:",
+    );
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "the tag gone on both sides", |h| {
+        !h.state().is_tag_busy()
+            && !tags(&dir).contains(&"v1.0".to_owned())
+            && run(&origin, &["tag", "--list"]).trim().is_empty()
+    });
+    wait_for(&mut h, "the node gone", |h| !has(h, Role::TreeItem, tag));
+
+    // Several at once, from the Commands menu; an unknown name is refused.
+    run(&dir, &["tag", "one"]);
+    run(&dir, &["tag", "two"]);
+    h.key_press(Key::F5);
+    wait_for_label(&mut h, Role::TreeItem, "refs/tags/two");
+    command_menu(&mut h, "Delete tag...");
+    replace_text(&mut h, "Select tags", "one nope");
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "the refusal", |h| {
+        h.query_all_by_label_contains("is not a tag")
+            .next()
+            .is_some()
+    });
+    replace_text(&mut h, "Select tags", "one two");
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "both gone", |h| {
+        !h.state().is_tag_busy() && tags(&dir) == ["v0.1"]
+    });
+    clean_up("tag-tree", dir);
+}
+
+#[test]
+fn the_other_menus_reach_stashes_and_tags() {
+    let (dir, conf) = make_stash_repo("st-menus");
+    run(&dir, &["stash", "push", "-q", "-m", "older"]);
+    write(&dir, "a.txt", "newer\n");
+    run(&dir, &["stash", "push", "-q", "-m", "newer"]);
+    write(&dir, "a.txt", "now\n");
+    write(&conf, "stash.txt", "show_count=yes\n");
+    let mut h = open_configured(&conf, &dir);
+
+    // "Create a stash..." opens on the working directory, "Manage stashes..." on the newest.
+    stash_menu(&mut h, "Create a stash...");
+    wait_for(&mut h, "the working directory", |h| {
+        has(h, Role::Button, "Stash all changes")
+            && !button_disabled(h, "Stash all changes")
+            && button_disabled(h, "Apply Selected Stash")
+    });
+    close_stash_window(&mut h);
+    stash_menu(&mut h, "Manage stashes...");
+    let applies = |h: &Harness<'_, GitExtApp>| !button_disabled(h, "Apply Selected Stash");
+    wait_for(&mut h, "the newest stash", applies);
+    // Ctrl+P and Ctrl+N walk the list: one older, then back past the newest.
+    let subject = stashes(&dir)[1].clone();
+    let older = format!("@{{1}}: {subject}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::P);
+    wait_for(&mut h, "the older stash", |h| {
+        h.query_all_by_value(&older).next().is_some()
+    });
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    h.step();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    wait_for(&mut h, "the working directory", |h| !applies(h));
+    close_stash_window(&mut h);
+
+    double_click(&mut h, (Role::TreeItem, "Stashes"));
+    pick_from_menu(&mut h, Role::TreeItem, "Stashes", "Manage stashes...");
+    wait_for(&mut h, "the window", |h| {
+        h.state().window_titles() == ["Stash"]
+    });
+    wait_for_label(&mut h, Role::Button, "Stash all changes");
+    close_stash_window(&mut h);
+    run(&dir, &["add", "a.txt"]);
+    pick_from_menu(&mut h, Role::TreeItem, "Stashes", "Stash staged");
+    wait_stashes(&mut h, &dir, 3);
+
+    write(&dir, "a.txt", "from the grid\n");
+    h.key_press(Key::F5);
+    wait_for_label(&mut h, Role::ListItem, WORK_TREE_ROW);
+    pick_from_menu(&mut h, Role::ListItem, WORK_TREE_ROW, "Stash");
+    wait_stashes(&mut h, &dir, 4);
+    assert_eq!(text_of(&dir, "a.txt"), BASE_A);
+
+    // The grid menu offers to delete the tags of its commit.
+    run(&dir, &["tag", "here"]);
+    h.key_press(Key::F5);
+    wait_for_label(&mut h, Role::TreeItem, "refs/tags/here");
+    settle(&mut h);
+    right_click(&mut h, (Role::ListItem, "Base"));
+    pick_from_submenu(&mut h, "Delete tag...", "here");
+    wait_for_label(&mut h, Role::TextInput, "Select tags");
+    assert_eq!(value_of(&h, "Select tags"), "here");
+    click(&mut h, Role::Button, "Delete");
+    wait_for(&mut h, "the tag gone", |h| {
+        !h.state().is_tag_busy() && tags(&dir).is_empty()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn close_stash_window(h: &mut Harness<'_, GitExtApp>) {
+    h.key_press(Key::Escape);
+    wait_for(h, "the window closed", |h| {
+        h.state().window_titles().is_empty()
+    });
+    settle(h);
 }
 
 const SOFT: &str = "Soft: leave working directory and index untouched";

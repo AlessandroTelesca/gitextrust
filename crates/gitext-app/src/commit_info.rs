@@ -24,6 +24,7 @@ use gitext_ui::theme::{metrics, palette};
 use crate::artificial::{Artificial, is_artificial};
 use crate::fmt;
 use crate::repo::RepoView;
+use crate::tag_notes::TagNote;
 
 /// Number of hex digits of an abbreviated id in the header (`ObjectId.ToShortString`).
 pub const SHORT_ID_LEN: usize = 8;
@@ -167,7 +168,7 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
         (rev.committer, rev.committer_email) = (name.into(), email.into());
         return show_revision(ui, &rev, message, &children);
     }
-    show_revision(ui, rev, message, &children)
+    show_with_tags(ui, rev, message, &children, view.tag_notes.notes())
 }
 
 /// Draw the header and `message` of `rev`. Returns a commit the user asked to go to. An
@@ -177,6 +178,17 @@ pub(crate) fn show_revision(
     rev: &Revision,
     message: String,
     children: &[ObjectId],
+) -> Option<ObjectId> {
+    show_with_tags(ui, rev, message, children, &[])
+}
+
+/// [`show_revision`] with the messages of the commit's annotated tags below its message.
+fn show_with_tags(
+    ui: &mut Ui,
+    rev: &Revision,
+    message: String,
+    children: &[ObjectId],
+    tags: &[TagNote],
 ) -> Option<ObjectId> {
     let mut goto = None;
     let now = fmt::now_unix();
@@ -297,6 +309,13 @@ pub(crate) fn show_revision(
                     .wrap(),
                 );
             });
+        for (name, text) in tags {
+            Frame::NONE
+                .inner_margin(Margin::same(MESSAGE_PADDING))
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(format!("{name}: {text}")).wrap());
+                });
+        }
     });
     goto
 }

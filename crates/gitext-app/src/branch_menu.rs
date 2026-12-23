@@ -15,6 +15,7 @@ use crate::branch_ops::BranchCommand;
 use crate::copy_menu;
 use crate::ops::{self, OpCommand};
 use crate::remote_ops::RemoteCommand;
+use crate::tag_menu;
 use crate::ui_chrome::{disabled_submenu, menu_item, menu_separator, submenu};
 
 /// GE lists at most 100 branches under its toolbar button.
@@ -213,9 +214,15 @@ pub(crate) fn revision_menu(
     } else if holds_current {
         disabled_submenu(ui, Some(Icon::BranchDelete), "Delete branch...");
     }
+    let tags: Vec<&str> = refs
+        .iter()
+        .filter(|r| r.kind == RefKind::Tag && clicked.is_none_or(|name| r.short_name() == name))
+        .map(|r| r.short_name())
+        .collect();
+    tag_menu::delete_submenu(ui, &tags, actions);
     menu_separator(ui);
     let mut advanced = |ui: &mut Ui| {
-        inert(ui, Some(Icon::TagCreate), "Create new tag here...");
+        tag_menu::create_here(ui, id, actions);
         entry(
             ui,
             Icon::BranchCheckout,

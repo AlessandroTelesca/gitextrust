@@ -95,7 +95,7 @@ impl Loader {
     }
 
     /// Forget the reads under way; their results never arrive.
-    fn abandon(&mut self) {
+    pub(crate) fn abandon(&mut self) {
         (self.tx, self.rx) = mpsc::channel();
         self.busy = [false; SLOTS];
     }

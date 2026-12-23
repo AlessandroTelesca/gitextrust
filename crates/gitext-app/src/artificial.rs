@@ -18,6 +18,7 @@ use gitext_ui::{Icon, icons, widgets};
 use crate::Action;
 use crate::commit_window::Side;
 use crate::diff_tab::{FileList, compare_paths};
+use crate::stash_ops::StashCommand;
 use crate::ui_chrome::{menu_item, menu_separator};
 
 /// The id of the working directory row (`ObjectId.WorkTreeId`); no commit has it.
@@ -344,8 +345,8 @@ pub(crate) fn paint_row(
     }
 }
 
-/// The menu of an artificial row. GE shows "Reset changes" and "Commit" (and no Copy, branch or
-/// tag entries); stashing is not ported yet. `can_reset` says whether there is anything to reset.
+/// The menu of an artificial row. GE shows "Reset changes", "Commit" and "Stash" (and no Copy,
+/// branch or tag entries). `can_reset` says whether there is anything to reset.
 pub(crate) fn menu(ui: &mut Ui, which: Artificial, can_reset: bool, actions: &mut Vec<Action>) {
     let reset = menu_item(
         ui,
@@ -363,5 +364,8 @@ pub(crate) fn menu(ui: &mut Ui, which: Artificial, can_reset: bool, actions: &mu
         ui.close();
     }
     menu_separator(ui);
-    menu_item(ui, Some(Icon::Stash), "Stash", None, false);
+    if menu_item(ui, Some(Icon::Stash), "Stash", None, true).clicked() {
+        actions.push(Action::Stash(StashCommand::Stash));
+        ui.close();
+    }
 }

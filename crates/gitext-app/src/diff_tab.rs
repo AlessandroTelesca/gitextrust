@@ -212,7 +212,7 @@ pub(crate) fn compare_paths(a: &Path, b: &Path) -> Ordering {
 }
 
 /// GE's status icon (`FileStatusList.GetItemImageKey`).
-fn status_icon(file: &ChangedFile) -> Icon {
+pub(crate) fn status_icon(file: &ChangedFile) -> Icon {
     match file.status {
         ChangeStatus::Deleted => Icon::Removed,
         ChangeStatus::Added => Icon::Added,

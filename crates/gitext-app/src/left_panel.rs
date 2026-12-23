@@ -1,6 +1,7 @@
-//! The left panel: GE's `RepoObjectsTree` (`LeftPanel/RepoObjectsTree.axaml`), reduced to what
-//! phase A can show. A 25 px tool strip, a 26 px search row and the tree of branches, remotes and
-//! tags, every row painted by one routine (indent, chevron, icon, label, label-only selection).
+//! The left panel: GE's `RepoObjectsTree` (`LeftPanel/RepoObjectsTree.axaml`), without worktrees
+//! and submodules. A 25 px tool strip, a 26 px search row and the tree of branches, remotes, tags
+//! and stashes, every row painted by one routine (indent, chevron, icon, label, label-only
+//! selection).
 //!
 //! Colours and sizes are quoted from `Styles/GitExtensionsVisualParity.axaml`
 //! (`TreeView.gitextensions-native-tree` / `gitextensions-explorer-tree`) and the axaml above.
@@ -12,7 +13,7 @@ use egui::{
     EventFilter, FontFamily, FontId, Id, Key, Modifiers, Pos2, Rect, Role, ScrollArea, Sense,
     Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
-use gitext_git::{GitRef, ObjectId, RefKind};
+use gitext_git::{GitRef, ObjectId, RefKind, Stash};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, fonts, icons, widgets};
 
@@ -21,6 +22,11 @@ use crate::branch_menu::tree_menu;
 use crate::branch_ops::BranchCommand;
 use crate::remote_ops::RemoteCommand;
 use crate::repo::{RefNode, RepoView};
+use crate::stash_menu;
+use crate::stash_ops::{StashCommand, StashStart};
+use crate::stash_view::stash_label;
+use crate::tag_menu;
+use crate::tag_ops::TagCommand;
 use crate::ui_chrome::context_menu;
 
 /// `RowDefinitions="25,26,*"`: the tool strip row.
@@ -51,7 +57,11 @@ const ICON_SIZE: f32 = metrics::ICON_SIZE;
 /// this is `false`).
 const HIDE_INACTIVE_SELECTION: bool = true;
 
-/// The three sections phase A has.
+/// Row key of the "Stashes" header, the last section, and its toggle in the tool strip.
+const STASHES_KEY: &str = "s";
+const STASHES_TOGGLE: usize = 5;
+
+/// The sections that hold refs.
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     Branches,
@@ -123,7 +133,7 @@ const TOGGLES: [(&str, Icon, bool); 6] = [
     ("Worktrees", Icon::Worktree, false),
     ("Tags", Icon::Tag, true),
     ("Submodules", Icon::Submodules, false),
-    ("Stashes", Icon::Stash, false),
+    ("Stashes", Icon::Stash, true),
 ];
 
 /// UI state of the tree, kept in egui's temporary memory between frames.
@@ -133,7 +143,7 @@ struct TreeState {
     repo: PathBuf,
     /// Toggle buttons that are switched off (indexed like [`TOGGLES`]).
     hidden: [bool; 6],
-    /// Row keys of collapsed folders and sections (everything is expanded by default).
+    /// Row keys of collapsed folders and sections (all but the stashes are expanded at first).
     collapsed: HashSet<String>,
     /// Row key of the selected node. Kept when the grid selects a commit that is no ref tip.
     selected: Option<String>,
@@ -171,6 +181,7 @@ struct Row<'a> {
     expanded: bool,
     has_children: bool,
     leaf: Option<&'a GitRef>,
+    stash: Option<&'a Stash>,
 }
 
 fn push_children<'a>(
@@ -193,6 +204,7 @@ fn push_children<'a>(
                 expanded: false,
                 has_children: false,
                 leaf: Some(r),
+                stash: None,
             }),
             None => {
                 let expanded = !st.collapsed.contains(&key);
@@ -211,6 +223,7 @@ fn push_children<'a>(
                     expanded,
                     has_children: !child.children.is_empty(),
                     leaf: None,
+                    stash: None,
                 });
                 if expanded {
                     push_children(st, child, &key, depth + 1, section, out);
@@ -239,12 +252,50 @@ fn flatten<'a>(st: &TreeState, view: &'a RepoView) -> Vec<Row<'a>> {
             expanded,
             has_children: !node.children.is_empty(),
             leaf: None,
+            stash: None,
         });
         if expanded {
             push_children(st, node, key, 1, section, &mut out);
         }
     }
+    if !st.hidden[STASHES_TOGGLE] {
+        push_stashes(st, view, &mut out);
+    }
     out
+}
+
+/// The row key of a stash: it follows the entry when the list moves.
+fn stash_key(stash: &Stash) -> String {
+    format!("{STASHES_KEY}/{}", stash.id.to_hex())
+}
+
+fn push_stashes<'a>(st: &TreeState, view: &'a RepoView, out: &mut Vec<Row<'a>>) {
+    let expanded = !st.collapsed.contains(STASHES_KEY);
+    out.push(Row {
+        key: STASHES_KEY.to_owned(),
+        depth: 0,
+        kind: Kind::Section,
+        name: "Stashes",
+        icon: Icon::Stash,
+        expanded,
+        has_children: !view.stashes.is_empty(),
+        leaf: None,
+        stash: None,
+    });
+    if !expanded {
+        return;
+    }
+    out.extend(view.stashes.iter().map(|stash| Row {
+        key: stash_key(stash),
+        depth: 1,
+        kind: Kind::Leaf,
+        name: &stash.subject,
+        icon: Icon::Stash,
+        expanded: false,
+        has_children: false,
+        leaf: None,
+        stash: Some(stash),
+    }));
 }
 
 /// Every folder and section key (for "Collapse all").
@@ -263,6 +314,7 @@ fn all_folder_keys(view: &RepoView) -> Vec<String> {
         out.push(section.key().to_owned());
         walk(section.node(view), section.key(), &mut out);
     }
+    out.push(STASHES_KEY.to_owned());
     out
 }
 
@@ -346,6 +398,16 @@ fn search_matches(st: &TreeState, view: &RepoView, needle: &str) -> Vec<String> 
             }
             queue.push_back((key, child));
         }
+    }
+    if !st.hidden[STASHES_TOGGLE] {
+        if "stashes".contains(&needle) {
+            out.push(STASHES_KEY.to_owned());
+        }
+        let found = view
+            .stashes
+            .iter()
+            .filter(|s| stash_label(s).to_lowercase().contains(&needle));
+        out.extend(found.map(stash_key));
     }
     out
 }
@@ -677,14 +739,15 @@ fn label_font(bold: bool) -> FontId {
 /// Content width of the tree: measures only the row that is probably the widest, so a frame does
 /// not lay out every row.
 fn content_width(ui: &Ui, view: &RepoView, rows: &[Row]) -> f32 {
-    let guess = |r: &Row| r.depth as f32 * INDENT + r.name.chars().count() as f32 * 7.0;
+    let text = |r: &Row| r.stash.map_or_else(|| r.name.to_owned(), stash_label);
+    let guess = |r: &Row| r.depth as f32 * INDENT + text(r).chars().count() as f32 * 7.0;
     let Some(widest) = rows.iter().max_by(|a, b| guess(a).total_cmp(&guess(b))) else {
         return 0.0;
     };
     let bold = widest.leaf.is_some_and(|r| r.is_checked_out);
-    let galley =
-        ui.painter()
-            .layout_no_wrap(widest.name.to_owned(), label_font(bold), palette().text);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text(widest), label_font(bold), palette().text);
     // Room for the counts, which any row may have.
     let counts = if view
         .upstreams
@@ -705,7 +768,7 @@ fn content_width(ui: &Ui, view: &RepoView, rows: &[Row]) -> f32 {
         + 4.0
 }
 
-/// F2 renames and Delete deletes the selected local branch, Delete also a remote branch
+/// F2 renames and Delete deletes the selected local branch, Delete also a remote branch or a tag
 /// (GE's `OnRename`, `OnDelete`).
 fn node_hotkeys(ui: &Ui, st: &TreeState, rows: &[Row], actions: &mut Vec<Action>) {
     let Some(r) = st
@@ -713,11 +776,24 @@ fn node_hotkeys(ui: &Ui, st: &TreeState, rows: &[Row], actions: &mut Vec<Action>
         .as_ref()
         .and_then(|k| rows.iter().find(|row| &row.key == k))
         .and_then(|row| row.leaf)
-        .filter(|r| matches!(r.kind, RefKind::LocalBranch | RefKind::RemoteBranch))
+        .filter(|r| {
+            matches!(
+                r.kind,
+                RefKind::LocalBranch | RefKind::RemoteBranch | RefKind::Tag
+            )
+        })
     else {
         return;
     };
     ui.input_mut(|i| {
+        if r.kind == RefKind::Tag {
+            if i.consume_key(Modifiers::NONE, Key::Delete) {
+                actions.push(Action::Tag(TagCommand::Delete {
+                    names: vec![r.short_name().to_owned()],
+                }));
+            }
+            return;
+        }
         if r.kind == RefKind::RemoteBranch {
             if i.consume_key(Modifiers::NONE, Key::Delete) {
                 actions.push(Action::Remote(RemoteCommand::DeleteBranch {
@@ -829,9 +905,10 @@ fn tree(
             let bold = row.leaf.is_some_and(|r| r.is_checked_out);
             // GE's `BaseBranchLeafNode.DisplayText`: `name (2↑ 1↓)`.
             let counts = row.leaf.and_then(|r| view.ahead_behind_of(r));
-            let text = match &counts {
-                Some(counts) => format!("{} ({counts})", row.name),
-                None => row.name.to_owned(),
+            let text = match (&counts, row.stash) {
+                (Some(counts), _) => format!("{} ({counts})", row.name),
+                (None, Some(stash)) => stash_label(stash),
+                (None, None) => row.name.to_owned(),
             };
             let galley = ui.painter().layout_no_wrap(text, label_font(bold), p.text);
             let label_w = SELECTION_INSET
@@ -843,9 +920,11 @@ fn tree(
 
             // Interaction: the row, and on top of it the chevron of nodes with children.
             let resp = ui.interact(rect, tree_id.with(("row", &row.key)), Sense::CLICK);
-            let label = row
-                .leaf
-                .map_or_else(|| row.name.to_owned(), |r| r.full_name.clone());
+            let label = match (row.leaf, row.stash) {
+                (Some(r), _) => r.full_name.clone(),
+                (None, Some(stash)) => stash_label(stash),
+                (None, None) => row.name.to_owned(),
+            };
             let selected = st.selected.as_deref() == Some(row.key.as_str());
             resp.widget_info(|| {
                 WidgetInfo::selected(Role::TreeItem, true, selected, label.clone())
@@ -899,6 +978,27 @@ fn tree(
                     }));
                 }
                 context_menu(&resp, |ui| tree_menu(ui, r, actions));
+            }
+            if let Some(r) = row.leaf
+                && r.kind == RefKind::Tag
+            {
+                // GE's `TagNode.OnDoubleClick`.
+                if resp.double_clicked() {
+                    actions.push(Action::Branch(BranchCommand::Create {
+                        start: Some(r.target),
+                    }));
+                }
+                context_menu(&resp, |ui| tag_menu::node_menu(ui, r, actions));
+            }
+            if let Some(stash) = row.stash {
+                if resp.double_clicked() {
+                    let open = StashStart::Stash(stash.id);
+                    actions.push(Action::Stash(StashCommand::Window(open)));
+                }
+                context_menu(&resp, |ui| stash_menu::node_menu(ui, stash, actions));
+            }
+            if row.key == STASHES_KEY {
+                context_menu(&resp, |ui| stash_menu::root_menu(ui, actions));
             }
             if chevron_clicked
                 || resp.clicked()
@@ -964,6 +1064,8 @@ pub(crate) fn show(ui: &mut Ui, view: &RepoView, actions: &mut Vec<Action>) -> O
     if st.repo != view.info.work_tree {
         st = TreeState {
             repo: view.info.work_tree.clone(),
+            // As GE shows them the first time.
+            collapsed: HashSet::from([STASHES_KEY.to_owned()]),
             ..TreeState::default()
         };
     }
