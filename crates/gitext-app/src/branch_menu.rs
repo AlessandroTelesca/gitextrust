@@ -14,6 +14,7 @@ use crate::Action;
 use crate::branch_ops::BranchCommand;
 use crate::copy_menu;
 use crate::ops::{self, OpCommand};
+use crate::rebase_dialog::{self, RebaseMode, RebaseStart};
 use crate::remote_ops::RemoteCommand;
 use crate::tag_menu;
 use crate::ui_chrome::{disabled_submenu, menu_item, menu_separator, submenu};
@@ -80,6 +81,32 @@ fn delete_remote(r: &GitRef) -> Action {
     Action::Remote(RemoteCommand::DeleteBranch {
         name: r.short_name().to_owned(),
     })
+}
+
+/// The commit's "Rebase current branch on": right away, to the todo list, or with the dialog.
+fn rebase_submenu(ui: &mut Ui, id: ObjectId, onto: Option<String>, actions: &mut Vec<Action>) {
+    let text = "Rebase current branch on";
+    let Some(onto) = onto else {
+        return disabled_submenu(ui, Some(Icon::Rebase), text);
+    };
+    submenu(ui, Some(Icon::Rebase), text, |ui| {
+        let start = |mode| {
+            Some(OpCommand::Rebase(RebaseStart {
+                onto: onto.clone(),
+                at: Some(id),
+                mode,
+            }))
+        };
+        let now = start(RebaseMode::Now);
+        ops::menu_entry(ui, None, "Selected commit", None, actions, now);
+        let edit = start(RebaseMode::Interactive);
+        let text = "Selected commit interactively...";
+        ops::menu_entry(ui, None, text, None, actions, edit);
+        menu_separator(ui);
+        let dialog = start(RebaseMode::Dialog);
+        let text = "Selected commit with advanced options...";
+        ops::menu_entry(ui, None, text, None, actions, dialog);
+    });
 }
 
 /// The rows of a submenu, in a scroll area if there are many.
@@ -159,7 +186,12 @@ pub(crate) fn revision_menu(
     if !targets.is_empty() || !holds_current {
         merge_entry(ui, id, &targets, actions);
     }
-    inert(ui, Some(Icon::Rebase), "Rebase current branch on");
+    // As GE: the first of its tags and other branches, else the commit unless HEAD is on it.
+    let onto = targets
+        .first()
+        .map(|r| r.short_name().to_owned())
+        .or_else(|| (!holds_current).then(|| id.to_hex().to_string()));
+    rebase_submenu(ui, id, onto, actions);
     let reset = Some(OpCommand::ResetCurrent { commit: id });
     let text = "Reset current branch to here...";
     ops::menu_entry(ui, None, text, None, actions, reset);
@@ -269,15 +301,13 @@ pub(crate) fn tree_menu(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
     });
     let text = "Merge into current branch...";
     ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, merge);
-    inert(
-        ui,
-        Some(Icon::Rebase),
-        if remote {
-            "Rebase current branch on this remote branch..."
-        } else {
-            "Rebase current branch on this branch..."
-        },
-    );
+    let rebase = (!r.is_checked_out).then(|| rebase_dialog::dialog_on(name.to_owned(), r.target));
+    let text = if remote {
+        "Rebase current branch on this remote branch..."
+    } else {
+        "Rebase current branch on this branch..."
+    };
+    ops::menu_entry(ui, Some(Icon::Rebase), text, None, actions, rebase);
     entry(ui, Icon::Branch, "Create branch...", None, actions, || {
         BranchCommand::Create {
             start: Some(r.target),

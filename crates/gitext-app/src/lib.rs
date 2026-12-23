@@ -84,6 +84,7 @@ mod operation_notice;
 mod ops;
 mod process_dialog;
 mod process_runner;
+mod rebase_dialog;
 mod remote_dialogs;
 mod remote_ops;
 mod remotes_dialog;
@@ -102,6 +103,7 @@ mod tag_dialogs;
 mod tag_menu;
 mod tag_notes;
 mod tag_ops;
+mod todo_editor;
 mod tree_tab;
 mod ui_chrome;
 mod windows;
@@ -604,6 +606,10 @@ impl GitExtApp {
             }
             self.windows.reload();
             ctx.request_repaint();
+        } else if outcome.refresh
+            && let Some(r) = &mut self.repo
+        {
+            r.refresh_status();
         }
         if let Some((title, text, icon)) = outcome.message {
             self.dialog = Some(Dialog::Message {
@@ -632,6 +638,9 @@ impl GitExtApp {
     }
 
     fn after_remote_action(&mut self, ctx: &Context, outcome: remote_ops::Outcome) {
+        if let Some(cut) = outcome.cut {
+            self.ops.cut_off(cut);
+        }
         if outcome.reload {
             if let Some(r) = &mut self.repo {
                 r.reload_after_commit();
@@ -748,6 +757,10 @@ impl GitExtApp {
                         actions.push(Action::Remote(command));
                     }
                 }
+                if i.consume_key(shift, Key::E) {
+                    let selected = r.selected.filter(|&id| !is_artificial(id));
+                    actions.push(Action::Operation(rebase_dialog::dialog_for(selected)));
+                }
                 if i.consume_key(Modifiers::COMMAND, Key::M) {
                     actions.push(Action::Operation(OpCommand::Merge { branch: None }));
                 }
@@ -800,7 +813,7 @@ impl GitExtApp {
             let mine = |committed: bool| written.contains(&(r.info.work_tree.clone(), committed));
             if mine(true) {
                 r.reload_after_commit();
-            } else if mine(false) || regained {
+            } else if (mine(false) || regained) && !self.ops.is_previewing() {
                 r.refresh_status();
             }
             r.pump();

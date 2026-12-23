@@ -111,7 +111,8 @@ pub struct OperationState {
     /// conflict. Skip it, or continue with [`ContinueOptions::allow_empty`] to record it.
     pub empty: bool,
     /// A rebase stopped at an `edit` step: the commit is made and may be amended. Not at a
-    /// conflict of a `squash` or `fixup`, where git writes the same file.
+    /// conflict of a `squash` or `fixup`, where git writes the same file. Also for an `edit`
+    /// step that was cancelled or killed once its commit was made.
     pub editing: bool,
     /// Uncommitted changes are set aside; finishing or aborting brings them back.
     pub autostash: bool,
@@ -402,6 +403,8 @@ struct Markers {
     squash_msg: PathBuf,
     cherry_pick_head: PathBuf,
     revert_head: PathBuf,
+    /// `refs` of the common git directory, to find the format of the refs.
+    refs: PathBuf,
     /// This crate's: changes were staged before the pick or revert.
     staged: PathBuf,
     /// This crate's: the first step of the list was refused.
@@ -421,6 +424,7 @@ fn markers(runner: &GitRunner) -> Result<Markers> {
             "SQUASH_MSG",
             "CHERRY_PICK_HEAD",
             "REVERT_HEAD",
+            "refs",
             "gitextrust-staged-before",
             "gitextrust-not-applied",
         ],
@@ -437,9 +441,24 @@ fn markers(runner: &GitRunner) -> Result<Markers> {
         squash_msg: next(),
         cherry_pick_head: next(),
         revert_head: next(),
+        refs: next(),
         staged: next(),
         not_applied: next(),
     })
+}
+
+/// `CHERRY_PICK_HEAD` or `REVERT_HEAD`, whose file is `file`. Without it there is none, and git
+/// need not be asked, unless the refs are in a reftable, which keeps these two as well.
+fn pseudo_ref(
+    runner: &GitRunner,
+    files: &Markers,
+    file: &Path,
+    name: &str,
+) -> Result<Option<ObjectId>> {
+    if !file.exists() && !files.refs.with_file_name("reftable").is_dir() {
+        return Ok(None);
+    }
+    rev_id(runner, name)
 }
 
 /// Which cherry-pick or revert is in progress, and where it is.
@@ -616,7 +635,7 @@ fn never_started(runner: &GitRunner, dir: &Path) -> Result<bool> {
 }
 
 /// The operation in progress, or `None`. Works in linked work trees. Blocks for a few git
-/// commands; call it off the UI thread.
+/// commands (one if there is nothing in progress); call it off the UI thread.
 ///
 /// A `cherry-pick --no-commit` or `revert --no-commit` that stopped in a conflict is reported
 /// like the others, with [`OperationState::no_commit`].
@@ -665,18 +684,21 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
             state.current = None;
             state.partly_changed =
                 !dir.join(rebase::PREVIEW_MARK).exists() && work_tree_changed(runner)?;
-        } else if let Some(cut) = interrupted::find(runner, dir)?
-            && cut.kind != interrupted::Kind::Committed
-        {
-            state.interrupted = true;
-            state.current = cut.current();
-            state.partly_changed = matches!(
-                cut.kind,
-                interrupted::Kind::Blocked {
-                    partly_changed: true,
-                    ..
-                }
-            );
+        } else if let Some(cut) = interrupted::find(runner, dir)? {
+            if cut.kind != interrupted::Kind::Committed {
+                state.interrupted = true;
+                state.current = cut.current();
+                state.partly_changed = matches!(
+                    cut.kind,
+                    interrupted::Kind::Blocked {
+                        partly_changed: true,
+                        ..
+                    }
+                );
+            } else if cut.edit_made() {
+                state.editing = true;
+                state.current = cut.current();
+            }
         }
     } else if files.rebase_apply.is_dir() {
         let dir = &files.rebase_apply;
@@ -702,8 +724,8 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         state.current = state.merge_heads.first().copied();
         state.autostash = files.merge_autostash.exists();
     } else {
-        let picking = rev_id(runner, "CHERRY_PICK_HEAD")?;
-        let reverting = rev_id(runner, "REVERT_HEAD")?;
+        let picking = pseudo_ref(runner, &files, &files.cherry_pick_head, "CHERRY_PICK_HEAD")?;
+        let reverting = pseudo_ref(runner, &files, &files.revert_head, "REVERT_HEAD")?;
         let sequence = read_sequence(runner, &files.sequencer)?;
         state.operation = match (&sequence, picking, reverting) {
             (Some(sequence), _, _) => sequence.operation,
@@ -1006,6 +1028,13 @@ impl Before {
         // Cancelled or killed: the step it was at may have been committed.
         let interrupted = exit.is_none();
         let head = head_id(runner)?;
+        // An `edit` step that is cancelled after its commit is where git would have stopped.
+        if interrupted
+            && files.rebase_merge.is_dir()
+            && !never_started(runner, &files.rebase_merge)?
+        {
+            interrupted::keep_edit_stop(runner, &files.rebase_merge)?;
+        }
         let moved_on = interrupted && head != self.head;
         let committed = moved_on && forget_committed_pick(runner, &files)?;
         let sequence = read_sequence(runner, &files.sequencer)?;
@@ -1255,9 +1284,12 @@ fn continue_not_applied(
 ///
 /// Stops at the next conflict with [`Outcome::Conflicts`], and right away if files are still
 /// unmerged. A step that was [not applied](OperationState::not_applied) is run again, and so is
-/// the step of an [interrupted](OperationState::interrupted) rebase. Where that step must not
-/// run by itself (half a checkout, staged changes that are not its result), the call is refused
-/// with the reason, which names the commit; nothing is changed then.
+/// the step of an [interrupted](OperationState::interrupted) rebase; one that left its whole
+/// result staged is committed here, with its author and message, and an `edit` then stops
+/// ([`Outcome::Stopped`], [`OperationState::editing`]). Where that step must not run by itself
+/// (half a checkout, staged changes that are not its result, or that this git cannot tell to be
+/// its result), the call is refused with the reason, which names the commit; nothing is changed
+/// then.
 pub fn continue_operation(
     runner: &GitRunner,
     operation: Operation,
@@ -1400,10 +1432,37 @@ pub fn continue_operation(
     } else {
         Some(rebase::settle_message(runner, false)?)
     };
+    let mut output = String::new();
     if let Some((dir, cut)) = &cut {
-        interrupted::before_continue(runner, dir, cut)?;
+        let message = options.message.as_ref().map(|_| message_file.as_path());
+        if let interrupted::Next::Commit(commit) =
+            interrupted::before_continue(runner, dir, cut, message)?
+        {
+            let mut committer = quiet.clone();
+            for (name, value) in commit.env {
+                committer = committer.with_env(name, value);
+            }
+            let result = run_shown(&committer, &commit.args, context, &mut on_event);
+            // The message went into this commit.
+            let _ = std::fs::remove_file(&message_file);
+            args = vec![name, "--continue"];
+            let stops = match &result {
+                Ok(done) if done.success() => interrupted::committed(runner, dir, cut)?,
+                _ => true,
+            };
+            if stops {
+                if let Some(settled) = settled {
+                    settled.undo_unless_done()?;
+                }
+                return before.finish(runner, result);
+            }
+            output = result?.output_log;
+        }
     }
-    let result = run_shown(&quiet, &args, context, &mut on_event);
+    let result = run_shown(&quiet, &args, context, &mut on_event).map(|mut result| {
+        result.output_log.insert_str(0, &output);
+        result
+    });
     let _ = std::fs::remove_file(&message_file);
     if let Some(settled) = settled {
         settled.undo_unless_done()?;

@@ -8,6 +8,7 @@ use gitext_ui::Icon;
 use crate::artificial::is_artificial;
 use crate::branch_ops::BranchCommand;
 use crate::ops::{self, OpCommand};
+use crate::rebase_dialog;
 use crate::tag_ops::{Outcome, TagCommand};
 use crate::ui_chrome::{menu_item, menu_separator, submenu};
 use crate::{Action, Dialog, GitExtApp};
@@ -111,7 +112,8 @@ pub(crate) fn node_menu(ui: &mut Ui, tag: &GitRef, actions: &mut Vec<Action>) {
     let text = "Merge into current branch...";
     ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, Some(merge));
     let rebase = "Rebase current branch on this tag revision...";
-    menu_item(ui, Some(Icon::Rebase), rebase, None, false);
+    let onto = rebase_dialog::dialog_on(name.clone(), tag.target);
+    ops::menu_entry(ui, Some(Icon::Rebase), rebase, None, actions, Some(onto));
     let branch = Action::Branch(BranchCommand::Create {
         start: Some(tag.target),
     });

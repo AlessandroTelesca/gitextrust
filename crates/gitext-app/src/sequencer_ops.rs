@@ -1,4 +1,4 @@
-//! Merge, cherry-pick and revert, and the continue, skip, abort and "end and keep everything" of
+//! Merge, cherry-pick, revert and rebase, and the continue, skip, abort and "end and keep everything" of
 //! the operation in progress (GE's `FormMergeBranch`, `FormCherryPick`, `FormRevertCommit`,
 //! `InteractiveGitActionControl` and `MergeConflictHandler`). The layouts are in
 //! [`crate::sequencer_dialogs`], how the rebase dialog joins in [`crate::ops`].
@@ -9,7 +9,9 @@
 //! * changes staged before a cherry-pick or revert are never thrown away by them unless the user
 //!   picked that over "end the operation and keep everything" and confirmed a question that
 //!   names the files ([`StagedWork`]);
-//! * changes set aside by an autostash that nothing will apply are offered to the stash list.
+//! * changes set aside by an autostash that nothing will apply are offered to the stash list;
+//! * a rebase stopped in the middle of a step may still be running in another program: continue
+//!   and skip say so first, unless it was a cancel in this app that stopped it.
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -17,9 +19,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use egui::Context;
 use gitext_git::{
     CherryPickOptions, ContinueOptions, GitError, MergeOptions, Operation, OperationResult,
-    OperationState, Outcome as GitOutcome, ProgressEvent, RemoteContext, RevertOptions, StagedWork,
-    StatusOptions, abort_operation, cherry_pick, continue_operation, merge, operation_state,
-    pending_autostash, quit_operation, revert, save_pending_autostash, skip_operation, status,
+    OperationState, Outcome as GitOutcome, ProgressEvent, RebaseOptions, RemoteContext,
+    RevertOptions, StagedWork, StatusOptions, TodoList, abort_operation, cherry_pick,
+    continue_operation, edit_todo, merge, operation_state, pending_autostash, quit_operation,
+    rebase, revert, save_pending_autostash, skip_operation, status,
 };
 use gitext_ui::Icon;
 
@@ -29,7 +32,12 @@ use crate::op_prefs::OperationPrefs;
 use crate::ops::{OpCommand, Outcome, Target, operation_title};
 use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Window};
+use crate::rebase_dialog::{self, OldTip, OwnCut, Prepared, RebaseMode};
 use crate::sequencer_dialogs::{DialogData, DialogResult, OpDialog};
+use crate::todo_editor::{Purpose, TodoEditor};
+
+const ELSEWHERE: &str = "If this rebase is still running in a terminal or an editor, finish it \
+                         there. Continue here only if it was stopped.";
 
 /// What a command of this controller runs.
 #[derive(Clone, Debug)]
@@ -37,6 +45,11 @@ pub(crate) enum Job {
     Merge(MergeOptions),
     CherryPick(CherryPickOptions),
     Revert(RevertOptions),
+    Rebase {
+        options: RebaseOptions,
+        todo: Option<TodoList>,
+    },
+    EditTodo(TodoList),
     Continue {
         operation: Operation,
         options: ContinueOptions,
@@ -53,6 +66,7 @@ impl Job {
             Job::Merge(_) => "Merge",
             Job::CherryPick(_) => "Cherry pick",
             Job::Revert(_) => "Revert",
+            Job::Rebase { .. } | Job::EditTodo(_) => "Rebase",
             Job::Continue { operation, .. }
             | Job::Skip(operation, _)
             | Job::Abort(operation, _)
@@ -65,6 +79,8 @@ impl Job {
         let mut words = vec!["git".to_owned()];
         let mut add = |word: &str| words.push(word.to_owned());
         match self {
+            Job::Rebase { options, .. } => return rebase_dialog::command_line(options),
+            Job::EditTodo(_) => return "git rebase --edit-todo".to_owned(),
             Job::Merge(o) => {
                 add("merge");
                 add(if o.fast_forward { "--ff" } else { "--no-ff" });
@@ -126,7 +142,11 @@ impl Job {
             Job::CherryPick(o) => !o.commit,
             Job::Revert(o) => !o.commit,
             Job::Continue { no_commit, .. } => *no_commit,
-            Job::Skip(..) | Job::Abort(..) | Job::Quit(_) => false,
+            Job::Rebase { .. }
+            | Job::EditTodo(_)
+            | Job::Skip(..)
+            | Job::Abort(..)
+            | Job::Quit(_) => false,
         }
     }
 
@@ -141,6 +161,8 @@ impl Job {
             Job::Merge(options) => merge(runner, options, context, emit),
             Job::CherryPick(options) => cherry_pick(runner, options, context, emit),
             Job::Revert(options) => revert(runner, options, context, emit),
+            Job::Rebase { options, todo } => rebase(runner, options, todo.as_ref(), context, emit),
+            Job::EditTodo(todo) => edit_todo(runner, todo, context, emit),
             Job::Continue {
                 operation, options, ..
             } => continue_operation(runner, *operation, options, context, emit),
@@ -163,6 +185,11 @@ pub(crate) struct Done {
     /// The command did not return: an autostash is waiting.
     pending: bool,
     error: Option<String>,
+    /// What to say about a rebase: that it is done and where the branch was, or what a
+    /// cancelled one would lose.
+    note: Option<String>,
+    /// The step a cancel cut off.
+    cut: Option<OwnCut>,
 }
 
 impl CommandResult for Done {
@@ -185,8 +212,29 @@ fn run_job(
     context: &RemoteContext,
     emit: &mut dyn FnMut(ProgressEvent),
 ) -> Done {
-    let result = job.run(target, context, emit);
     let runner = &target.runner;
+    let old = match job {
+        Job::Rebase { options, .. } => OldTip::before_start(runner, options),
+        Job::Continue { operation, .. } | Job::Skip(operation, _)
+            if *operation == Operation::Rebase =>
+        {
+            OldTip::in_progress(runner, &target.work_tree)
+        }
+        _ => None,
+    };
+    let result = job.run(target, context, emit);
+    let mut cut = None;
+    let note = match &result {
+        // Also over where only the autostash conflicted afterwards.
+        Ok(r) if r.state.is_none() && r.outcome != GitOutcome::Failed => {
+            old.and_then(|old| old.report(runner))
+        }
+        Err(GitError::Cancelled) => rebase_dialog::cut(runner).map(|c| {
+            cut = c.own;
+            c.warning
+        }),
+        _ => None,
+    };
     let mut commit = false;
     let mut pending = false;
     match &result {
@@ -221,6 +269,8 @@ fn run_job(
         commit,
         pending,
         error,
+        note,
+        cut,
     }
 }
 
@@ -254,18 +304,31 @@ enum Verb {
 
 enum Event {
     Loaded(Result<DialogData, String>),
-    /// The state now, and the files staged.
-    State(
-        Verb,
-        Operation,
-        Result<(Option<OperationState>, Vec<String>), String>,
-    ),
+    Prepared(Box<Prepared>),
+    State(Verb, Operation, Result<Box<Read>, String>),
     Saved(Result<String, String>),
 }
 
+/// What a continue, skip, abort or quit is asked about.
+struct Read {
+    state: Option<OperationState>,
+    /// Files abort or skip would discard: the staged ones where changes were staged before, the
+    /// changed tracked ones where the work tree may be partly changed.
+    files: Vec<String>,
+    /// The step an interrupted rebase stopped in.
+    cut: Option<OwnCut>,
+}
+
 enum Question {
-    Abort(Box<OperationState>),
-    Skip(Box<OperationState>),
+    Abort(Box<OperationState>, Vec<String>),
+    Skip {
+        state: Box<OperationState>,
+        files: Vec<String>,
+        /// The rebase may still be running in another program.
+        elsewhere: bool,
+    },
+    /// Continue an interrupted rebase which this app did not cut off.
+    Elsewhere(Box<Job>),
     Quit(Box<OperationState>),
     /// Abort or skip would drop changes staged before the operation.
     Protect {
@@ -286,6 +349,25 @@ enum Question {
     Autostash {
         commit: bool,
     },
+    /// GE's question before "Selected commit" of the grid's menu rebases.
+    ConfirmRebase {
+        then: Box<Confirmed>,
+        dont_ask: bool,
+    },
+    /// The rebase rewrites commits that are on a remote.
+    Pushed {
+        job: Box<Job>,
+        count: usize,
+    },
+    /// Closing the todo list loses what was done in it.
+    DiscardTodo,
+}
+
+/// What follows the confirmation of a rebase.
+enum Confirmed {
+    /// Read the todo list.
+    Prepare(RebaseOptions),
+    Run(RebaseOptions),
 }
 
 struct Session {
@@ -297,6 +379,10 @@ struct Session {
     dialog: Option<OpDialog>,
     question: Option<Question>,
     job: Option<Job>,
+    /// A rebase from the grid's menu, without the dialog first.
+    direct: bool,
+    /// A todo list is being read: the repository holds what git needs for that.
+    previewing: bool,
     /// Whether the dialog was drawn in the last frame.
     drawn: bool,
     events: (Sender<Event>, Receiver<Event>),
@@ -310,6 +396,8 @@ pub(crate) struct SequencerOps {
     /// "Keep dialog open", as of the last frame.
     keep_open: bool,
     runner: CommandRunner<Done>,
+    /// The step the last cancel in this app cut off.
+    own_cut: Option<OwnCut>,
 }
 
 impl SequencerOps {
@@ -320,6 +408,7 @@ impl SequencerOps {
             prefs,
             keep_open: true,
             runner: CommandRunner::new(),
+            own_cut: None,
         }
     }
 
@@ -333,6 +422,15 @@ impl SequencerOps {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.loading.is_some() || s.reading)
+    }
+
+    /// A cancel, here or in another controller, cut off a step of a rebase.
+    pub(crate) fn cut_off(&mut self, cut: OwnCut) {
+        self.own_cut = Some(cut);
+    }
+
+    pub(crate) fn is_previewing(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.previewing)
     }
 
     pub(crate) fn log(&self) -> Option<&str> {
@@ -370,6 +468,8 @@ impl SequencerOps {
             dialog: None,
             question: None,
             job: None,
+            direct: false,
+            previewing: false,
             drawn: false,
             events: mpsc::channel(),
         };
@@ -392,6 +492,15 @@ impl SequencerOps {
                     DialogData::pick(runner, commit, true, prefs)
                 })
             }
+            OpCommand::Rebase(start) => {
+                let prefs = self.prefs;
+                load(&mut session, "Reading the branches…", move |runner| {
+                    rebase_dialog::load(runner, start, prefs)
+                })
+            }
+            OpCommand::RebaseTodo => load(&mut session, "Reading the todo list…", |runner| {
+                rebase_dialog::remaining(runner)
+            }),
             OpCommand::SaveAutostash => save_autostash(&mut session),
             OpCommand::OfferResolve { title, text } => {
                 session.question = Some(Question::Resolve { title, text });
@@ -422,10 +531,14 @@ impl SequencerOps {
                 Event::Loaded(data) => {
                     session.loading = None;
                     match data {
-                        Ok(data) => session.dialog = Some(OpDialog::new(data)),
+                        Ok(data) => {
+                            session.dialog = Some(OpDialog::new(data));
+                            self.rebase_right_away(&mut out);
+                        }
                         Err(e) => out.message = Some(("Git Extensions", e, Icon::Warning)),
                     }
                 }
+                Event::Prepared(prepared) => self.prepared(*prepared, &mut out),
                 Event::State(verb, operation, read) => {
                     session.reading = false;
                     self.asked(verb, operation, read, &mut out);
@@ -456,14 +569,14 @@ impl SequencerOps {
         &mut self,
         verb: Verb,
         operation: Operation,
-        read: Result<(Option<OperationState>, Vec<String>), String>,
+        read: Result<Box<Read>, String>,
         out: &mut Outcome,
     ) {
         let Some(session) = &mut self.session else {
             return;
         };
-        let (state, staged) = match read {
-            Ok(read) => read,
+        let Read { state, files, cut } = match read {
+            Ok(read) => *read,
             Err(e) => {
                 out.message = Some((operation_title(operation), e, Icon::Warning));
                 return;
@@ -476,6 +589,8 @@ impl SequencerOps {
             return;
         };
         let protect = state.staged_before && !state.unstarted;
+        // git's files do not tell a cut step from one another program is running right now.
+        let elsewhere = state.interrupted && (cut.is_none() || cut != self.own_cut);
         match verb {
             Verb::Continue if state.conflicts => {
                 session.question = Some(Question::Resolve {
@@ -496,18 +611,126 @@ impl SequencerOps {
                     },
                     no_commit: state.no_commit,
                 };
-                self.start(job, out);
+                if elsewhere {
+                    session.question = Some(Question::Elsewhere(Box::new(job)));
+                } else {
+                    self.start(job, out);
+                }
             }
             Verb::Skip | Verb::Abort if protect => {
                 session.question = Some(Question::Protect {
                     verb,
                     operation,
-                    staged,
+                    staged: files,
                 });
             }
-            Verb::Skip => session.question = Some(Question::Skip(Box::new(state))),
-            Verb::Abort => session.question = Some(Question::Abort(Box::new(state))),
+            Verb::Skip => {
+                session.question = Some(Question::Skip {
+                    state: Box::new(state),
+                    files,
+                    elsewhere,
+                });
+            }
+            Verb::Abort => session.question = Some(Question::Abort(Box::new(state), files)),
             Verb::Quit => session.question = Some(Question::Quit(Box::new(state))),
+        }
+    }
+
+    /// "Selected commit" of the grid's menu starts without the dialog's button, as in GE.
+    fn rebase_right_away(&mut self, out: &mut Outcome) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let Some(OpDialog::Rebase(dialog)) = &session.dialog else {
+            return;
+        };
+        let mode = dialog.mode;
+        if mode == RebaseMode::Dialog {
+            return;
+        }
+        session.direct = true;
+        // The dialog shows why options cannot be used.
+        let Ok(options) = dialog.options() else {
+            return;
+        };
+        if mode == RebaseMode::Interactive && !self.prefs.rebase_no_confirm {
+            session.question = Some(Question::ConfirmRebase {
+                then: Box::new(Confirmed::Prepare(options)),
+                dont_ask: false,
+            });
+        } else {
+            self.prepare(options, out);
+        }
+    }
+
+    /// Read what decides whether a rebase can start.
+    fn prepare(&mut self, options: RebaseOptions, out: &mut Outcome) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        session.previewing = options.interactive;
+        session.loading = Some("Reading the commits…");
+        let tx = session.events.0.clone();
+        let spawned = session.target.spawn(tx, move |runner| {
+            Event::Prepared(Box::new(rebase_dialog::prepare(runner, options)))
+        });
+        if let Err(e) = spawned {
+            session.loading = None;
+            out.message = Some(("Rebase", e, Icon::Warning));
+        }
+    }
+
+    fn prepared(&mut self, prepared: Prepared, out: &mut Outcome) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        session.loading = None;
+        // What looked at the repository meanwhile may have taken the preview for a rebase.
+        out.refresh |= std::mem::take(&mut session.previewing);
+        match prepared {
+            Prepared::Refused(why) => match &mut session.dialog {
+                Some(OpDialog::Rebase(dialog)) => dialog.error = Some(why),
+                _ => out.message = Some(("Rebase", why, Icon::Warning)),
+            },
+            Prepared::Run { options, pushed } => {
+                let job = Job::Rebase {
+                    options: options.clone(),
+                    todo: None,
+                };
+                if pushed > 0 {
+                    session.question = Some(Question::Pushed {
+                        job: Box::new(job),
+                        count: pushed,
+                    });
+                } else if session.direct && !self.prefs.rebase_no_confirm {
+                    session.question = Some(Question::ConfirmRebase {
+                        then: Box::new(Confirmed::Run(options)),
+                        dont_ask: false,
+                    });
+                } else {
+                    self.start(job, out);
+                }
+            }
+            Prepared::Edit { options, data } => {
+                let back = match session.dialog.take() {
+                    Some(OpDialog::Rebase(dialog)) if !session.direct => Some(dialog),
+                    _ => None,
+                };
+                let purpose = Purpose::Start { options, back };
+                let editor = TodoEditor::new(data, purpose);
+                session.dialog = Some(OpDialog::Todo(Box::new(editor)));
+                session.drawn = false;
+            }
+        }
+    }
+
+    /// The todo list is closed: back to the dialog it came from, if any.
+    fn close_todo(&mut self) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if let Some(OpDialog::Todo(editor)) = &mut session.dialog {
+            session.dialog = editor.take_back().map(OpDialog::Rebase);
         }
     }
 
@@ -537,6 +760,9 @@ impl SequencerOps {
 
     /// The command in the process window ended.
     fn finished(&mut self, done: Done, out: &mut Outcome) {
+        if let Some(cut) = done.cut {
+            self.own_cut = Some(cut);
+        }
         let Some(session) = &mut self.session else {
             return;
         };
@@ -549,6 +775,9 @@ impl SequencerOps {
             Ok(result) => result,
             Err(GitError::Cancelled) => {
                 // The window says "Aborted"; the notice shows what git left behind.
+                if let Some(note) = done.note {
+                    self.runner.note(&note);
+                }
                 session.dialog = None;
                 if done.pending {
                     session.question = Some(Question::Autostash { commit: false });
@@ -565,12 +794,29 @@ impl SequencerOps {
             }
         };
         let in_progress = result.state.is_some();
+        let up_to_date = matches!(&job, Job::Rebase { options, .. } if !options.interactive)
+            && result.outcome == GitOutcome::Finished
+            && !result.head_changed
+            && result.result.output_log.contains("is up to date");
         // A failed command leaves its dialog, to choose something else.
         if result.outcome != GitOutcome::Failed || in_progress {
             session.dialog = None;
         }
         if !self.keep_open && self.runner.window_succeeded() {
             self.runner.close_window();
+        }
+        if up_to_date {
+            let text = "Current branch a is up to date.\nNothing to rebase.".to_owned();
+            out.message = Some(("Rebase", text, Icon::Information));
+        } else if let Some(note) = &done.note
+            && result.outcome != GitOutcome::Conflicts
+        {
+            // In the window if it stays, else in a box of its own.
+            if self.runner.has_window() {
+                self.runner.note(note);
+            } else {
+                out.message = Some(("Rebase", note.clone(), Icon::Information));
+            }
         }
         match result.outcome {
             GitOutcome::Conflicts => {
@@ -586,9 +832,11 @@ impl SequencerOps {
                     }
                     text + "\n\nSolve the conflicts now?"
                 } else {
-                    "Your uncommitted changes conflicted when they were applied again. They are \
-                     also kept as an entry of the stash list.\n\nSolve the conflicts now?"
-                        .to_owned()
+                    let mut text = done.note.map_or_else(String::new, |note| note + "\n\n");
+                    text += "Your uncommitted changes conflicted when they were applied again. \
+                             They are also kept as an entry of the stash list.\n\nSolve the \
+                             conflicts now?";
+                    text
                 };
                 session.question = Some(Question::Resolve {
                     title: "Merge conflicts",
@@ -639,7 +887,7 @@ impl SequencerOps {
         let mut answer = None;
         if hold {
             ctx.request_repaint();
-        } else if let Some(question) = &session.question {
+        } else if let Some(question) = &mut session.question {
             answer = ask(ctx, question);
         } else {
             self.runner.show_prompt(ctx);
@@ -654,12 +902,48 @@ impl SequencerOps {
             match result {
                 DialogResult::Open => {}
                 DialogResult::Close => {
-                    session.dialog = None;
+                    match &session.dialog {
+                        Some(OpDialog::Todo(editor)) if editor.is_changed() => {
+                            session.question = Some(Question::DiscardTodo);
+                        }
+                        Some(OpDialog::Todo(_)) => self.close_todo(),
+                        _ => session.dialog = None,
+                    }
                     ctx.request_repaint();
                 }
                 DialogResult::Submit(job) => {
                     self.remember(&job);
                     self.start(job, &mut out);
+                    ctx.request_repaint();
+                }
+                DialogResult::Prepare(options) => {
+                    // From the button on it is the dialog's rebase, not the menu's.
+                    session.direct = false;
+                    self.remember_autostash(options.autostash);
+                    self.prepare(options, &mut out);
+                    ctx.request_repaint();
+                }
+                DialogResult::Start {
+                    options,
+                    todo,
+                    pushed,
+                } => {
+                    let job = Job::Rebase {
+                        options,
+                        todo: Some(todo),
+                    };
+                    if pushed > 0 {
+                        session.question = Some(Question::Pushed {
+                            job: Box::new(job),
+                            count: pushed,
+                        });
+                    } else {
+                        self.start(job, &mut out);
+                    }
+                    ctx.request_repaint();
+                }
+                DialogResult::SaveTodo(todo) => {
+                    self.start(Job::EditTodo(todo), &mut out);
                     ctx.request_repaint();
                 }
             }
@@ -685,7 +969,12 @@ impl SequencerOps {
                 prefs.pick_reference = o.add_reference;
             }
             Job::Revert(o) => prefs.revert_commit = o.commit,
-            Job::Continue { .. } | Job::Skip(..) | Job::Abort(..) | Job::Quit(_) => return,
+            Job::Rebase { .. }
+            | Job::EditTodo(_)
+            | Job::Continue { .. }
+            | Job::Skip(..)
+            | Job::Abort(..)
+            | Job::Quit(_) => return,
         }
         self.prefs = prefs;
         if let Some(dir) = &self.config_dir {
@@ -700,6 +989,21 @@ impl SequencerOps {
         }
     }
 
+    /// GE's `RebaseAutostash`.
+    fn remember_autostash(&mut self, autostash: bool) {
+        self.prefs.rebase_autostash = autostash;
+        self.save_rebase_prefs();
+    }
+
+    fn save_rebase_prefs(&self) {
+        if let Some(dir) = &self.config_dir {
+            let mut saved = OperationPrefs::load(dir);
+            saved.rebase_autostash = self.prefs.rebase_autostash;
+            saved.rebase_no_confirm = self.prefs.rebase_no_confirm;
+            saved.save(dir);
+        }
+    }
+
     fn answered(&mut self, answer: Option<usize>, out: &mut Outcome) {
         let Some(session) = &mut self.session else {
             return;
@@ -707,11 +1011,40 @@ impl SequencerOps {
         let first = answer == Some(0);
         match session.question.take() {
             None => {}
-            Some(Question::Abort(state)) if first => {
+            Some(Question::ConfirmRebase { then, dont_ask }) => {
+                if !first {
+                    session.dialog = None;
+                    return;
+                }
+                if dont_ask {
+                    self.prefs.rebase_no_confirm = true;
+                    self.save_rebase_prefs();
+                }
+                match *then {
+                    Confirmed::Prepare(options) => self.prepare(options, out),
+                    Confirmed::Run(options) => {
+                        let job = Job::Rebase {
+                            options,
+                            todo: None,
+                        };
+                        self.start(job, out);
+                    }
+                }
+            }
+            Some(Question::Pushed { job, .. }) => {
+                if first {
+                    self.start(*job, out);
+                } else if session.direct && !matches!(session.dialog, Some(OpDialog::Todo(_))) {
+                    session.dialog = None;
+                }
+            }
+            Some(Question::DiscardTodo) if first => self.close_todo(),
+            Some(Question::Elsewhere(job)) if first => self.start(*job, out),
+            Some(Question::Abort(state, _)) if first => {
                 let job = Job::Abort(state.operation, StagedWork::Protect);
                 self.start(job, out);
             }
-            Some(Question::Skip(state)) if first => {
+            Some(Question::Skip { state, .. }) if first => {
                 let job = Job::Skip(state.operation, StagedWork::Protect);
                 self.start(job, out);
             }
@@ -805,20 +1138,43 @@ fn read_state(session: &mut Session, verb: Verb, operation: Operation) -> Result
     session.reading = true;
     let tx = session.events.0.clone();
     session.target.spawn(tx, move |runner| {
-        let read = operation_state(runner)
-            .and_then(|state| {
-                let staged = match &state {
-                    Some(s) if s.staged_before => status(runner, &StatusOptions::default())?
-                        .staged_files()
-                        .map(|e| e.path.display().to_string())
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                Ok((state, staged))
-            })
-            .map_err(|e| error_text(&e));
+        let read = read_now(runner).map(Box::new).map_err(|e| error_text(&e));
         Event::State(verb, operation, read)
     })
+}
+
+fn read_now(runner: &gitext_git::GitRunner) -> gitext_git::Result<Read> {
+    let state = operation_state(runner)?;
+    let mut files = Vec::new();
+    let mut cut = None;
+    if let Some(s) = &state {
+        if s.staged_before {
+            files = status(runner, &StatusOptions::default())?
+                .staged_files()
+                .map(|e| e.path.display().to_string())
+                .collect();
+        } else if s.partly_changed && !s.unstarted {
+            files = status(runner, &StatusOptions::default())?
+                .entries
+                .iter()
+                .filter(|e| !e.untracked && !e.ignored)
+                .map(|e| e.path.display().to_string())
+                .collect();
+        }
+        if s.interrupted {
+            cut = OwnCut::read(runner);
+        }
+    }
+    Ok(Read { state, files, cut })
+}
+
+/// Said where git was stopped half way through a checkout and skip or abort clean up.
+fn partly_changed_text(files: &[String]) -> String {
+    format!(
+        "git was stopped while it checked out files, so the work tree may be partly changed. All \
+         changes to tracked files are discarded, your own edits among them:{}",
+        file_list(files)
+    )
 }
 
 fn file_list(files: &[String]) -> String {
@@ -835,7 +1191,7 @@ fn file_list(files: &[String]) -> String {
 }
 
 /// What aborting `state` throws away.
-fn abort_text(state: &OperationState) -> String {
+fn abort_text(state: &OperationState, files: &[String]) -> String {
     let name = state.operation.name();
     if state.unstarted {
         let mut text = "The rebase never started. Aborting only forgets it: your files stay as \
@@ -860,6 +1216,9 @@ fn abort_text(state: &OperationState) -> String {
              Conflict resolutions and changes made since it stopped are discarded."
         ),
     };
+    if state.partly_changed {
+        text += &format!("\n\n{}", partly_changed_text(files));
+    }
     if state.autostash {
         text += "\n\nThe changes set aside by the autostash are applied again.";
     }
@@ -867,26 +1226,66 @@ fn abort_text(state: &OperationState) -> String {
 }
 
 /// Draw `question`; `Some` once a button was clicked or it was closed.
-fn ask(ctx: &Context, question: &Question) -> Option<Option<usize>> {
+fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
     let choose = |title: &str, text: &str, icon, buttons: &[(&str, bool)], default| {
         dialogs::choose(ctx, title, text, icon, None, buttons, default)
     };
     match question {
-        Question::Abort(state) => {
+        Question::ConfirmRebase { then, dont_ask } => {
+            let heading = if matches!(**then, Confirmed::Prepare(_)) {
+                "Rebase branch interactively."
+            } else {
+                "Rebase branch."
+            };
+            let text = format!(
+                "{heading}\n\nAre you sure you want to rebase? This action will rewrite commit \
+                 history."
+            );
+            let buttons = [("Yes", true), ("No", true)];
+            let check = Some(("Don't ask again", dont_ask));
+            let title = "Rebase Confirmation";
+            dialogs::choose(ctx, title, &text, Icon::Warning, check, &buttons, 0)
+        }
+        Question::Pushed { count, .. } => {
+            let buttons = [("Rebase anyway", true), ("Cancel", true)];
+            let text = rebase_dialog::pushed_text(*count);
+            choose("Rewrite history", &text, Icon::Warning, &buttons, 1)
+        }
+        Question::DiscardTodo => {
+            let text = "Discard what you changed in the todo list?";
+            let buttons = [("Discard", true), ("Keep editing", true)];
+            choose("Todo list", text, Icon::Warning, &buttons, 1)
+        }
+        Question::Elsewhere(_) => {
+            let buttons = [("Continue here", true), ("Cancel", true)];
+            choose("Continue rebase", ELSEWHERE, Icon::Warning, &buttons, 1)
+        }
+        Question::Abort(state, files) => {
             let title = format!("Abort {}", state.operation.name());
             let button = format!("Abort the {}", state.operation.name());
             let buttons = [(button.as_str(), true), ("Cancel", true)];
-            choose(&title, &abort_text(state), Icon::Warning, &buttons, 1)
+            let text = abort_text(state, files);
+            choose(&title, &text, Icon::Warning, &buttons, 1)
         }
-        Question::Skip(state) => {
+        Question::Skip {
+            state,
+            files,
+            elsewhere,
+        } => {
             let what = match (&state.current, &state.subject) {
                 (Some(id), Some(subject)) => format!("{} \"{subject}\"", id.short(10)),
                 _ => "the current step".to_owned(),
             };
-            let text = format!(
-                "Skip {what}?\n\nThe commit is left out. Conflict resolutions and uncommitted \
-                 changes of this step are discarded."
-            );
+            let lost = if state.partly_changed {
+                partly_changed_text(files)
+            } else {
+                "Conflict resolutions and uncommitted changes of this step are discarded."
+                    .to_owned()
+            };
+            let mut text = format!("Skip {what}?\n\nThe commit is left out. {lost}");
+            if *elsewhere {
+                text = format!("{ELSEWHERE}\n\n{text}");
+            }
             let buttons = [("Skip commit", true), ("Cancel", true)];
             choose("Skip commit", &text, Icon::Warning, &buttons, 1)
         }

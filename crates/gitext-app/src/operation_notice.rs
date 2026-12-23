@@ -3,6 +3,8 @@
 //! however it was started. Its
 //! buttons follow the table of `OperationState`; [`crate::sequencer_ops`] carries them out.
 
+use std::borrow::Cow;
+
 use egui::{Align, Frame, Layout, Margin, Ui, vec2};
 use gitext_git::{Operation, OperationState};
 use gitext_ui::theme::{metrics, palette};
@@ -10,6 +12,7 @@ use gitext_ui::{Icon, icons};
 
 use crate::Action;
 use crate::ops::{OpCommand, operation_title};
+use crate::rebase_dialog;
 use crate::repo::RepoView;
 
 /// What the bar says about `state`.
@@ -35,6 +38,10 @@ fn headline(state: Option<&OperationState>, conflicts: bool) -> String {
 /// What the state needs said besides.
 fn note(state: &OperationState) -> Option<&'static str> {
     Some(match state {
+        // Said by `cut_note`.
+        OperationState {
+            interrupted: true, ..
+        } => return None,
         OperationState {
             operation: Operation::Am,
             ..
@@ -67,6 +74,22 @@ fn note(state: &OperationState) -> Option<&'static str> {
             no_commit: true, ..
         } => "Nothing is committed (--no-commit): the changes are left staged.",
         _ => return None,
+    })
+}
+
+/// What is said about a step that was cut off, or that another program is running right now:
+/// git's files do not tell.
+fn cut_note(state: &OperationState) -> Option<String> {
+    state.interrupted.then(|| {
+        let what = rebase_dialog::cut_name(state);
+        let mut text = format!(
+            "The rebase stopped in the middle of {what}, or is still running in another program."
+        );
+        if state.partly_changed {
+            text += " The work tree may be partly changed: Continue is refused until the files \
+                     are restored, Skip and Abort discard the changes to tracked files.";
+        }
+        text + "\n" + &rebase_dialog::cut_warning(state)
     })
 }
 
@@ -133,9 +156,13 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
                     }
                 });
             });
-            let notes = [state.and_then(note), autostash_note(state, pending)];
+            let notes = [
+                state.and_then(note).map(Cow::Borrowed),
+                state.and_then(cut_note).map(Cow::Owned),
+                autostash_note(state, pending).map(Cow::Borrowed),
+            ];
             for note in notes.into_iter().flatten() {
-                ui.add(egui::Label::new(egui::RichText::new(note).color(color)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(note.as_ref()).color(color)).wrap());
             }
         });
 }
@@ -154,10 +181,15 @@ fn buttons(ui: &mut Ui, state: &OperationState, actions: &mut Vec<Action>) {
         button(ui, "End and keep...", OpCommand::EndAndKeep(operation));
     }
     button(ui, "Abort", OpCommand::Abort(operation));
-    if operation != Operation::Merge && !state.unstarted {
+    // A cut off step without a commit has nothing to skip.
+    let skippable = !(state.interrupted && state.current.is_none());
+    if operation != Operation::Merge && !state.unstarted && skippable {
         button(ui, "Skip", OpCommand::Skip(operation));
     }
     if !state.conflicts && !state.unstarted {
         button(ui, "Continue", OpCommand::Continue(operation));
+    }
+    if operation == Operation::Rebase && !state.unstarted {
+        button(ui, "Edit todo...", OpCommand::RebaseTodo);
     }
 }

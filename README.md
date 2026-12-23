@@ -44,7 +44,6 @@ All five phases are built. This is still not the whole of Git Extensions. The me
 follow it, so you will also see entries for things that do nothing yet: menu entries are greyed out,
 and toolbar buttons say "not implemented yet" in their tooltips. Still missing, among others:
 
-- rebase (other than pull with rebase)
 - creating a repository
 - pushing multiple branches at once
 - submodule management
@@ -125,9 +124,27 @@ answer it is light.
 - **Reset** the current branch (soft, mixed, keep, merge or hard) or another one. A hard reset first
   lists what is lost; afterwards you are told where the branch was.
 - A bar above the history while a merge, rebase, cherry-pick or revert is in progress, started here
-  or in a terminal, to continue, skip, abort or end it keeping everything.
+  or in a terminal, to continue, skip, abort or (not for a rebase) end it keeping everything.
 - **Resolve merge conflicts:** open your graphical merge tool (`merge.tool`), take one side or the
   base, delete or keep, mark as solved, or save a version to a file.
+
+### Rebase
+
+- **Rebase...** (Commands menu, Ctrl+Shift+E), "Rebase current branch on" in the grid's menu
+  (right away, interactively or with the dialog), and the menus of branches and tags in the side
+  panel.
+- The dialog of Git Extensions: the new base, a specific range, interactive, keep merges,
+  autosquash, autostash, the date options and "update dependent refs" (git 2.38).
+- **Interactive rebase** with a todo list of its own, no editor needed: pick, reword, edit, squash,
+  fixup and drop by combo box or by key, reorder by button, Alt+Up/Down or dragging, messages typed
+  in place, and the message and files of each commit beside the list. Lists git cannot run are
+  refused before anything starts.
+- A warning before rewriting commits that are already on a remote. Afterwards you are told where
+  the branch was, so you can go back.
+- While it is stopped, **Rebase...** shows the steps still to come and lets you change them.
+- After a cancel, continue in gitextrust: `git rebase --continue` in a terminal would leave out the
+  step that was cut off. A rebase stopped in the middle of a step by another program may also still
+  be running there: **Continue** and **Skip** say so before they act.
 
 ### Stashes
 
