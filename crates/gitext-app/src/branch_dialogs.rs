@@ -4,11 +4,12 @@
 //! Labels, sizes and defaults follow `CommandsDialogs/Form{CreateBranch,CheckoutBranch,
 //! CheckoutRevision,DeleteBranch,RenameBranch}.axaml` of the C# port.
 
-use egui::text::{CCursor, CCursorRange};
+use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::text_edit::TextEditState;
 use egui::{
-    Align, Context, Frame, Id, Key, Layout, Margin, Popup, PopupCloseBehavior, Rect, Response,
-    ScrollArea, Sense, Shape, Stroke, Ui, pos2, vec2,
+    Align, Context, EventFilter, FontId, Frame, Id, Key, Layout, Margin, Modifiers, Popup,
+    PopupCloseBehavior, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2,
 };
 use gitext_git::{
     CheckoutTarget, LocalChanges, ObjectId, Orphan, RefKind, RefsSnapshot, RemoteCheckoutNames,
@@ -566,6 +567,11 @@ pub(crate) fn combo_arrow(ui: &mut Ui, field: Rect, id: Id, label: &str) -> Resp
     if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, p.button_hover_bg);
     }
+    paint_arrow(ui, rect);
+    response
+}
+
+fn paint_arrow(ui: &Ui, rect: Rect) {
     let c = rect.center();
     ui.painter().add(Shape::convex_polygon(
         vec![
@@ -573,10 +579,169 @@ pub(crate) fn combo_arrow(ui: &mut Ui, field: Rect, id: Id, label: &str) -> Resp
             c + vec2(3.5, -1.5),
             c + vec2(0.0, 2.0),
         ],
-        p.text,
+        palette().text,
         Stroke::NONE,
     ));
-    response
+}
+
+/// The list under a combo box, as wide as `anchor`, with the item `marked` highlighted (and
+/// scrolled to if `reveal`). Returns the item that was clicked.
+fn combo_popup(
+    popup: Popup<'_>,
+    anchor: Rect,
+    items: &[String],
+    marked: Option<usize>,
+    reveal: bool,
+) -> Option<usize> {
+    let p = palette();
+    let mut pick = None;
+    popup
+        .anchor(anchor)
+        .close_behavior(PopupCloseBehavior::CloseOnClick)
+        .width(anchor.width())
+        .frame(
+            Frame::NONE
+                .fill(p.window_bg)
+                .stroke(Stroke::new(1.0, p.text)),
+        )
+        .show(|ui| {
+            ui.set_width(anchor.width() - 2.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            widgets::scroll_area(ui, ScrollArea::vertical().max_height(240.0), |ui| {
+                for (i, item) in items.iter().enumerate() {
+                    let response = crate::dialogs::combo_item(ui, item, marked == Some(i));
+                    if reveal && marked == Some(i) {
+                        response.scroll_to_me(None);
+                    }
+                    if response.clicked() {
+                        pick = Some(i);
+                    }
+                }
+            });
+        });
+    pick
+}
+
+/// A combo box without a text field (GE's `DropDownList`), showing `shown`, which is
+/// `items[current]`. It looks like [`combo_box`]. Up and Down choose the item before and after,
+/// Enter or a click opens the list, where they move the highlight, Enter takes it and Escape
+/// leaves things as they were.
+///
+/// Returns the box, to be labelled, and the item picked. `name` names a box without a label.
+/// A box that is not `focusable` stays out of the Tab order and takes keys only while open.
+pub(crate) struct DropDown<'a> {
+    pub(crate) id: Id,
+    pub(crate) size: Vec2,
+    pub(crate) name: &'a str,
+    pub(crate) shown: &'a str,
+    pub(crate) current: Option<usize>,
+    pub(crate) focusable: bool,
+}
+
+impl DropDown<'_> {
+    pub(crate) fn show(self, ui: &mut Ui, items: &[String]) -> (Response, Option<usize>) {
+        let Self { id, .. } = self;
+        let popup = id.with("popup");
+        let marked_id = id.with("marked");
+        let (rect, _) = ui.allocate_exact_size(self.size, Sense::hover());
+        let open = Popup::is_id_open(ui.ctx(), popup);
+        let focused = self.focusable && ui.memory(|m| m.has_focus(id));
+        let mut pick = None;
+        let mut marked = ui
+            .data(|d| d.get_temp::<usize>(marked_id))
+            .filter(|_| open)
+            .or(self.current);
+        let mut reveal = false;
+        // Before the box is added: an Enter it sees would open or close the list by itself.
+        if ui.is_enabled() && (focused || open) && !items.is_empty() {
+            let (up, down, enter, escape) = ui.input_mut(|i| {
+                let mut key = |wanted: bool, key| wanted && i.consume_key(Modifiers::NONE, key);
+                (
+                    key(true, Key::ArrowUp),
+                    key(true, Key::ArrowDown),
+                    key(open, Key::Enter),
+                    key(open, Key::Escape),
+                )
+            });
+            if up || down {
+                let next = match marked {
+                    Some(at) if up => at.saturating_sub(1),
+                    Some(at) => (at + 1).min(items.len() - 1),
+                    None => 0,
+                };
+                if !open && marked != Some(next) {
+                    pick = Some(next);
+                }
+                marked = Some(next);
+                reveal = true;
+            }
+            if enter {
+                pick = marked;
+            }
+            if enter || escape {
+                Popup::close_id(ui.ctx(), popup);
+            }
+        }
+        if let Some(marked) = marked {
+            ui.data_mut(|d| d.insert_temp(marked_id, marked));
+        }
+
+        let sense = if self.focusable {
+            Sense::click()
+        } else {
+            Sense::CLICK
+        };
+        let response = ui.interact(rect, id, sense);
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, self.name);
+            info.current_text_value = Some(self.shown.to_owned());
+            info
+        });
+        if response.clicked() {
+            ui.data_mut(|d| d.remove::<usize>(marked_id));
+            if self.focusable {
+                response.request_focus();
+            }
+        }
+        if focused {
+            let filter = EventFilter {
+                vertical_arrows: true,
+                escape: open,
+                ..Default::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+        }
+
+        if ui.is_rect_visible(rect) {
+            let p = palette();
+            let visuals = ui.style().interact(&response);
+            ui.painter()
+                .rect(rect, 0.0, p.input_bg, visuals.bg_stroke, StrokeKind::Inside);
+            let left = f32::from(widgets::TEXT_BOX_MARGIN.left) + 1.0;
+            let mut job = LayoutJob::simple_singleline(
+                self.shown.to_owned(),
+                FontId::proportional(metrics::UI_FONT_SIZE),
+                p.text,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(
+                (rect.width() - left - COMBO_ARROW_WIDTH).max(0.0),
+            );
+            let galley = ui.painter().layout_job(job);
+            let pos = pos2(rect.left() + left, rect.center().y - galley.size().y / 2.0);
+            ui.painter().galley(pos, galley, p.text);
+            let arrow = Rect::from_min_max(
+                pos2(rect.right() - COMBO_ARROW_WIDTH, rect.top() + 1.0),
+                pos2(rect.right() - 1.0, rect.bottom() - 1.0),
+            );
+            paint_arrow(ui, arrow);
+        }
+
+        let list = Popup::from_toggle_button_response(&response).id(popup);
+        if let Some(clicked) = combo_popup(list, rect, items, marked, reveal) {
+            pick = Some(clicked);
+        }
+        (response, pick)
+    }
 }
 
 /// An editable combo box: a text box whose drop-down lists `items`.
@@ -612,28 +777,9 @@ pub(crate) fn combo_box_with_arrow(
         )
         .labelled_by(label);
     let arrow = combo_arrow(ui, field.rect, Id::unique((id, "arrow")), list);
-    let p = palette();
-    let mut pick = None;
-    Popup::from_toggle_button_response(&arrow)
-        .anchor(field.rect)
-        .close_behavior(PopupCloseBehavior::CloseOnClick)
-        .width(field.rect.width())
-        .frame(
-            Frame::NONE
-                .fill(p.window_bg)
-                .stroke(Stroke::new(1.0, p.text)),
-        )
-        .show(|ui| {
-            ui.set_width(field.rect.width() - 2.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            widgets::scroll_area(ui, ScrollArea::vertical().max_height(240.0), |ui| {
-                for item in items {
-                    if crate::dialogs::combo_item(ui, item, item == text).clicked() {
-                        pick = Some(item.clone());
-                    }
-                }
-            });
-        });
+    let list = Popup::from_toggle_button_response(&arrow);
+    let marked = items.iter().position(|item| item == text);
+    let pick = combo_popup(list, field.rect, items, marked, false).map(|i| items[i].clone());
     if let Some(item) = pick {
         if *text != item {
             field.mark_changed();

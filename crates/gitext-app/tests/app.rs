@@ -7114,6 +7114,44 @@ fn create_tag_here(h: &mut Harness<'_, GitExtApp>, subject: &str) {
     wait_for_label(h, Role::TextInput, "Tag name");
 }
 
+/// The text a combo box without a text field shows.
+fn shown_in(h: &Harness<'_, GitExtApp>, label: &str) -> String {
+    h.get_by_role_and_label(Role::ComboBox, label)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_combo_box_without_a_text_field_is_used_with_the_keys() {
+    let dir = make_topic_repo("op-drop-down");
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Topic file", "Create new tag here...");
+    wait_for_label(&mut h, Role::ComboBox, "Type of tag");
+    h.run();
+    assert_eq!(shown_in(&h, "Type of tag"), "Lightweight tag");
+    h.get_by_role_and_label(Role::ComboBox, "Type of tag")
+        .focus();
+    h.run();
+    key(&mut h, Key::ArrowDown);
+    assert_eq!(shown_in(&h, "Type of tag"), "Annotated tag");
+    key(&mut h, Key::ArrowUp);
+    assert_eq!(shown_in(&h, "Type of tag"), "Lightweight tag");
+
+    // Enter opens the list; Escape leaves the choice and the dialog, Enter takes it.
+    key(&mut h, Key::Enter);
+    assert!(has(&h, Role::ListBoxOption, "Annotated tag"));
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Escape);
+    assert!(!has(&h, Role::ListBoxOption, "Annotated tag"));
+    assert_eq!(shown_in(&h, "Type of tag"), "Lightweight tag");
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert!(!has(&h, Role::ListBoxOption, "Annotated tag"));
+    assert_eq!(shown_in(&h, "Type of tag"), "Annotated tag");
+}
+
 fn pick_tag_kind(h: &mut Harness<'_, GitExtApp>, kind: &str) {
     click(h, Role::ComboBox, "Type of tag");
     h.get_by_label(kind).click();
@@ -8555,7 +8593,7 @@ fn commits_are_squashed_with_a_message_and_fixed_up() {
     type_todo_message(&mut h, both, "One and two");
     // The action can be chosen in the row's combo box too.
     click(&mut h, Role::ComboBox, "Action of Three");
-    click(&mut h, Role::Button, "fixup");
+    click(&mut h, Role::ListBoxOption, "fixup");
     h.run();
     h.get_by_role_and_label(Role::ListItem, "fixup Three");
     click(&mut h, Role::Button, "Rebase");

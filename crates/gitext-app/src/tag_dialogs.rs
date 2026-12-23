@@ -11,7 +11,8 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
 use crate::branch_dialogs::{
-    combo_arrow, commit_summary, default_button, error_slot, find_commit, focus_selected, labeled,
+    DropDown, combo_arrow, commit_summary, default_button, error_slot, find_commit, focus_selected,
+    labeled,
 };
 use crate::dialogs;
 use crate::fmt;
@@ -186,16 +187,20 @@ impl CreateDialog {
             }
         });
         labeled(ui, "Type of tag", LABEL, |ui, label| {
-            egui::ComboBox::from_id_salt("create_tag_kind")
-                .width(width)
-                .selected_text(self.kind.label())
-                .show_ui(ui, |ui| {
-                    for (kind, text) in Kind::ALL {
-                        ui.selectable_value(&mut self.kind, kind, text);
-                    }
-                })
-                .response
-                .labelled_by(label);
+            let items = Kind::ALL.map(|(_, text)| text.to_owned());
+            let (response, picked) = DropDown {
+                id: ui.make_persistent_id("create_tag_kind"),
+                size: vec2(width, metrics::TEXT_BOX_HEIGHT),
+                name: "",
+                shown: self.kind.label(),
+                current: Kind::ALL.iter().position(|(kind, _)| *kind == self.kind),
+                focusable: true,
+            }
+            .show(ui, &items);
+            response.labelled_by(label);
+            if let Some(i) = picked {
+                self.kind = Kind::ALL[i].0;
+            }
         });
         labeled(ui, "Specific Key Id", LABEL, |ui, label| {
             ui.add_enabled_ui(self.kind == Kind::SignWithKey, |ui| {
@@ -254,16 +259,18 @@ impl CreateDialog {
 
 /// A combo box of the remotes.
 fn remote_combo(ui: &mut Ui, id: &'static str, remote: &mut String, names: &[String], width: f32) {
-    egui::ComboBox::from_id_salt(id)
-        .width(width)
-        .selected_text(remote.clone())
-        .show_ui(ui, |ui| {
-            for name in names {
-                ui.selectable_value(remote, name.clone(), name);
-            }
-        })
-        .response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Remote"));
+    let (_, picked) = DropDown {
+        id: ui.make_persistent_id(id),
+        size: vec2(width, metrics::TEXT_BOX_HEIGHT),
+        name: "Remote",
+        shown: remote,
+        current: names.iter().position(|name| name == remote),
+        focusable: true,
+    }
+    .show(ui, names);
+    if let Some(i) = picked {
+        remote.clone_from(&names[i]);
+    }
 }
 
 pub(crate) struct DeleteDialog {
