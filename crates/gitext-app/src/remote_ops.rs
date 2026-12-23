@@ -4,8 +4,8 @@
 //!
 //! As the branch actions, one action runs at a time, as a *session*: a dialog, with a process
 //! window over it, with a question or a password prompt on top of that. Every git command runs
-//! on a background thread; the operations that reach a remote report their progress and their
-//! password questions over a channel.
+//! on a background thread; those that reach a remote run through a
+//! [`CommandRunner`](crate::process_runner::CommandRunner).
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -14,18 +14,18 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use egui::{Context, ViewportId};
-use gitext_git::askpass;
 use gitext_git::{
-    BranchInfo, CancelToken, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner,
-    ProgressEvent, PullMode, PullOptions, PushOptions, PushStatus, RejectReason, Remote,
-    RemoteContext, StatusOptions, TagMode, Unfinished, fetch, list_branches, list_remotes,
-    prune_remote, pull, push, redact_passwords, status, unfinished,
+    BranchInfo, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner, ProgressEvent, PullMode,
+    PullOptions, PushOptions, PushStatus, RejectReason, Remote, RemoteContext, StatusOptions,
+    TagMode, Unfinished, fetch, list_branches, list_remotes, prune_remote, pull, push,
+    redact_passwords, status, unfinished,
 };
 use gitext_ui::Icon;
 
 use crate::config::{ConfigDir, PullAction, RejectedAction, RemotePrefs};
 use crate::dialogs;
-use crate::process_dialog::{CredentialPrompt, Process, ProcessResult, ProcessState};
+use crate::process_dialog::End;
+use crate::process_runner::{CommandResult, CommandRunner, Wake, Window};
 use crate::remote_dialogs::{DialogOutcome, RemoteDialog};
 use crate::repo::RepoView;
 
@@ -34,8 +34,11 @@ pub(crate) const ALL_REMOTES: &str = "[ All ]";
 /// The branch choice "every branch" of the push dialog (`FormPush.AllRefs`).
 pub(crate) const ALL_REFS: &str = "[ All ]";
 pub(crate) const HEAD: &str = "HEAD";
-/// What the commands report is taken over in portions, so that a flood cannot stall a frame.
+/// What the reading threads send is taken over in portions.
 const EVENTS_PER_FRAME: usize = 10_000;
+/// An aborted push may have been done by then: git cannot take it back.
+const ABORTED_PUSH: &str =
+    "Aborted. The remote may already have received the push; fetch to check.";
 
 /// What a menu, a button or a hotkey asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,6 +493,22 @@ fn merge_commit_exists(runner: &GitRunner, onto: &str, branch: &str) -> bool {
         .is_ok_and(|out| out.success() && !out.stdout.is_empty())
 }
 
+impl CommandResult for Done {
+    fn end(&self) -> End {
+        if self.success {
+            End::Succeeded
+        } else if self.cancelled {
+            End::Aborted
+        } else {
+            End::Failed
+        }
+    }
+
+    fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+}
+
 impl Done {
     /// Whether the pull did all it was asked to: what a repeated push needs.
     fn is_clean_pull(&self) -> bool {
@@ -704,38 +723,24 @@ enum Event {
     Loaded(RemoteCommand, Result<Arc<RemoteData>, String>),
     /// Whether the rebase of this pull would rewrite a merge commit.
     MergeCommit(PullPlan, bool),
-    Progress(u64, ProgressEvent),
-    Done(u64, Box<Done>),
 }
 
 struct Session {
     id: u64,
     runner: GitRunner,
     work_tree: PathBuf,
-    wake: Arc<dyn Fn() + Send + Sync>,
+    wake: Wake,
     /// The text of the progress box while the repository is read.
     loading: Option<&'static str>,
     data: Arc<RemoteData>,
     dialog: Option<RemoteDialog>,
-    process: Option<Process>,
+    /// What the command in the process window does.
+    job: Option<Job>,
     question: Option<Question>,
-    /// Whether the dialog and the process window were drawn in the last frame.
-    drawn: (bool, bool),
+    /// Whether the dialog was drawn in the last frame.
+    drawn: bool,
     /// Local branches to delete once this session is over.
     then_delete: Vec<String>,
-    /// Password questions of the running command, shown one at a time.
-    prompts: VecDeque<CredentialPrompt>,
-}
-
-impl Session {
-    /// Close the process window. Never while its command runs: that would go on unseen.
-    fn close_process(&mut self) {
-        let running = self.process.as_ref().is_some_and(Process::is_running);
-        debug_assert!(!running, "the session loses a running command");
-        if !running {
-            self.process = None;
-        }
-    }
 }
 
 /// What the app has to do after [`RemoteOps::poll`] or [`RemoteOps::show`].
@@ -759,14 +764,10 @@ pub(crate) struct RemoteOps {
     tx: Sender<(u64, Event)>,
     rx: Receiver<(u64, Event)>,
     opened: u64,
-    /// Numbers the commands and the password prompts.
-    serial: u64,
     config_dir: Option<ConfigDir>,
     pub(crate) prefs: RemotePrefs,
-    /// The program git and ssh ask for passwords; `None`: this program.
-    pub(crate) askpass: Option<PathBuf>,
-    /// The threads of the commands that may still be running.
-    threads: Vec<(CancelToken, JoinHandle<()>)>,
+    /// The fetches, pulls and pushes, with their process window.
+    pub(crate) runner: CommandRunner<Done>,
 }
 
 fn warning(title: &'static str, text: impl Into<String>) -> Option<(&'static str, String, Icon)> {
@@ -785,11 +786,9 @@ impl RemoteOps {
             tx,
             rx,
             opened: 0,
-            serial: 0,
             config_dir,
             prefs,
-            askpass: None,
-            threads: Vec::new(),
+            runner: CommandRunner::new(),
         }
     }
 
@@ -800,14 +799,12 @@ impl RemoteOps {
 
     /// Whether a git command is running (or the repository is being read for a dialog).
     pub(crate) fn is_busy(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| {
-            s.loading.is_some() || s.process.as_ref().is_some_and(Process::is_running)
-        })
+        self.session.as_ref().is_some_and(|s| s.loading.is_some()) || self.runner.is_running()
     }
 
     /// The output of the command in the process window.
     pub(crate) fn log(&self) -> Option<&str> {
-        Some(&self.session.as_ref()?.process.as_ref()?.log)
+        self.runner.log()
     }
 
     fn save_prefs(&self) {
@@ -816,35 +813,35 @@ impl RemoteOps {
         }
     }
 
-    /// Stop every running command and wait for it: git has a session of its own and would
-    /// outlive the application.
+    /// "Keep dialog open" of the process window, which every command shares.
+    pub(crate) fn set_keep_dialog_open(&mut self, keep: bool) {
+        self.prefs.keep_dialog_open = keep;
+        self.save_prefs();
+    }
+
+    /// Stop every running command and wait for it.
     pub(crate) fn shutdown(&mut self) {
-        // Dropping the session first cancels its open password questions.
         self.session = None;
-        for (cancel, _) in &self.threads {
-            cancel.cancel();
-        }
-        for (_, thread) in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+        self.runner.shutdown();
     }
 
     /// Something else lies over the session: its windows appear anew afterwards, one at a
     /// time, so that each lands over the ones before.
     pub(crate) fn hidden(&mut self) {
         if let Some(session) = &mut self.session {
-            session.drawn = (false, false);
+            session.drawn = false;
         }
+        self.runner.hidden();
     }
 
     /// Drop a session that belongs to another repository than the one shown.
     pub(crate) fn retain(&mut self, work_tree: Option<&Path>) {
-        if let Some(session) = self
+        if self
             .session
             .take_if(|s| Some(s.work_tree.as_path()) != work_tree)
-            && let Some(process) = session.process
+            .is_some()
         {
-            process.cancel.cancel();
+            self.runner.cancel();
         }
     }
 
@@ -886,11 +883,10 @@ impl RemoteOps {
             loading: Some("Loading…"),
             data: Arc::default(),
             dialog: None,
-            process: None,
+            job: None,
             question: None,
-            drawn: (false, false),
+            drawn: false,
             then_delete: Vec::new(),
-            prompts: VecDeque::new(),
         };
         let (runner, work_tree, tx, wake) = (
             session.runner.clone(),
@@ -899,6 +895,7 @@ impl RemoteOps {
             Arc::clone(&session.wake),
         );
         let title = command.title();
+        self.runner.cancel();
         match self.thread("git-remote-read", move || {
             let data = RemoteData::load(&runner, &work_tree)
                 .map(Arc::new)
@@ -945,25 +942,6 @@ impl RemoteOps {
                         self.advance_pull(plan, &mut out);
                     }
                 }
-                Event::Progress(serial, event) => {
-                    let Some(process) = session.process.as_mut().filter(|p| p.serial == serial)
-                    else {
-                        continue;
-                    };
-                    if let ProgressEvent::Prompt(prompt) = event {
-                        self.serial += 1;
-                        session
-                            .prompts
-                            .push_back(CredentialPrompt::new(self.serial, prompt));
-                    } else {
-                        process.progress(event);
-                    }
-                }
-                Event::Done(serial, done) => {
-                    if session.process.as_ref().is_some_and(|p| p.serial == serial) {
-                        self.finished(*done, &mut out);
-                    }
-                }
             }
         }
         if budget == 0
@@ -972,14 +950,17 @@ impl RemoteOps {
             // The rest in the next frame.
             (session.wake)();
         }
-        self.threads.retain(|(_, t)| !t.is_finished());
+        if let Some(done) = self.runner.poll() {
+            self.finished(done, &mut out);
+        }
         self.drop_finished(&mut out);
         out
     }
 
     fn drop_finished(&mut self, out: &mut Outcome) {
+        let window = self.runner.has_window();
         if let Some(session) = self.session.take_if(|s| {
-            s.loading.is_none() && s.dialog.is_none() && s.process.is_none() && s.question.is_none()
+            s.loading.is_none() && s.dialog.is_none() && !window && s.question.is_none()
         }) && !session.then_delete.is_empty()
         {
             out.delete_branches = session.then_delete;
@@ -1229,51 +1210,38 @@ impl RemoteOps {
         let Some(session) = &mut self.session else {
             return;
         };
-        self.serial += 1;
-        let serial = self.serial;
-        let cancel = CancelToken::new();
         let ff_only = session.data.config("pull.ff") == Some("only");
         let title = match &job {
             Job::Push(plan) => format!("Push to {}", plan.destination),
             Job::Prune(remote) => format!("Prune remote branches from {remote}"),
             _ => command_line(&job, ff_only),
         };
-        let command = command_line(&job, ff_only);
-        let job_runner = JobRunner {
-            runner: session.runner.clone(),
-            context: RemoteContext {
-                askpass: self.askpass.clone().or_else(askpass::current_program),
-                cancel: cancel.clone(),
+        let window = Window {
+            title,
+            command: command_line(&job, ff_only),
+            aborted_text: match job {
+                Job::Push(_) | Job::Delete { .. } => ABORTED_PUSH,
+                Job::Pull { .. } | Job::Prune(_) => "Aborted",
             },
-            ff_only,
-            current: session.data.current.clone(),
         };
-        let (tx, wake, id) = (self.tx.clone(), Arc::clone(&session.wake), session.id);
-        session.prompts.clear();
-        debug_assert!(
-            !session.process.as_ref().is_some_and(Process::is_running),
-            "one command at a time"
-        );
-        let show_log = session.process.as_ref().is_none_or(|p| p.show_log);
-        let mut process = Process::new(serial, title, &command, job.clone(), cancel.clone());
-        process.show_log = show_log;
-        session.process = Some(process);
-        let spawned = self.thread("git-remote", move || {
-            let done = job_runner.run(&job, |event| {
-                let _ = tx.send((id, Event::Progress(serial, event)));
-                wake();
+        let runner = session.runner.clone();
+        let current = session.data.current.clone();
+        let wake = Arc::clone(&session.wake);
+        session.job = Some(job.clone());
+        debug_assert!(!self.runner.is_running(), "one command at a time");
+        let spawned = self
+            .runner
+            .start("git-remote", Some(window), wake, move |context, emit| {
+                let job_runner = JobRunner {
+                    runner,
+                    context,
+                    ff_only,
+                    current,
+                };
+                job_runner.run(&job, emit)
             });
-            let _ = tx.send((id, Event::Done(serial, Box::new(done))));
-            wake();
-        });
-        match spawned {
-            Ok(thread) => self.threads.push((cancel, thread)),
-            Err(e) => {
-                out.message = warning("Git Extensions", e);
-                if let Some(session) = &mut self.session {
-                    session.process = None;
-                }
-            }
+        if let Err(e) = spawned {
+            out.message = warning("Git Extensions", e);
         }
     }
 
@@ -1282,14 +1250,10 @@ impl RemoteOps {
         let Some(session) = &mut self.session else {
             return;
         };
-        let Some(process) = &mut session.process else {
+        let Some(job) = session.job.take() else {
             return;
         };
-        // Whatever still waits for an answer is moot.
-        session.prompts.clear();
         out.reload = true;
-        process.finish(&done, done.error.as_deref());
-        let job = process.job.clone();
         match job {
             Job::Pull { plan, then_push } => {
                 if let Some((title, text)) = done.pull_report(then_push.is_some()) {
@@ -1346,15 +1310,8 @@ impl RemoteOps {
 
     /// GE's `CloseProcessDialog`: a successful command closes its window.
     fn close_if_done(&mut self) {
-        let keep = self.prefs.keep_dialog_open;
-        if let Some(session) = &mut self.session
-            && !keep
-            && session
-                .process
-                .as_ref()
-                .is_some_and(|p| p.state == ProcessState::Succeeded)
-        {
-            session.process = None;
+        if !self.prefs.keep_dialog_open && self.runner.window_succeeded() {
+            self.runner.close_window();
         }
     }
 
@@ -1427,13 +1384,13 @@ impl RemoteOps {
         if let Some(text) = session.loading
             && session.dialog.is_none()
         {
-            session.drawn = (false, false);
+            session.drawn = false;
             dialogs::progress(ctx, text);
             return out;
         }
         // What lies under another window takes no keys.
         let covered =
-            session.process.is_some() || session.question.is_some() || session.loading.is_some();
+            self.runner.has_window() || session.question.is_some() || session.loading.is_some();
         // Windows that appear in the same frame keep the order egui had for them before, which
         // may put a question under its dialog. So only one new window appears per frame, the
         // lowest first.
@@ -1441,52 +1398,27 @@ impl RemoteOps {
         let mut hold = false;
         if let Some(dialog) = &mut session.dialog {
             outcome = dialog.show(ctx, covered);
-            hold = !session.drawn.0;
+            hold = !session.drawn;
         }
-        session.drawn.0 = session.dialog.is_some();
-        let mut result = ProcessResult::Open;
-        let mut process_drawn = false;
-        if let Some(process) = &mut session.process
-            && !hold
-        {
-            let covered = session.question.is_some() || !session.prompts.is_empty();
-            let keep = self.prefs.keep_dialog_open;
-            result = process.show(ctx, keep, covered);
-            hold = !session.drawn.1;
-            process_drawn = true;
-        }
-        session.drawn.1 = process_drawn;
+        session.drawn = session.dialog.is_some();
+        let keep_open = self.runner.show_window(
+            ctx,
+            self.prefs.keep_dialog_open,
+            session.question.is_some(),
+            &mut hold,
+        );
         let mut answer = None;
         if hold {
             ctx.request_repaint();
         } else if let Some(question) = &mut session.question {
             answer = ask(ctx, question, self.prefs.default_pull);
-        } else if let Some(prompt) = session.prompts.front_mut()
-            && prompt.show(ctx)
-        {
-            session.prompts.pop_front();
-            ctx.request_repaint();
+        } else {
+            self.runner.show_prompt(ctx);
         }
 
-        match result {
-            ProcessResult::Open => {}
-            ProcessResult::Close => {
-                session.close_process();
-                ctx.request_repaint();
-            }
-            ProcessResult::Abort => {
-                if let Some(process) = &mut session.process {
-                    process.abort();
-                }
-                session.prompts.clear();
-                ctx.request_repaint();
-            }
-            ProcessResult::KeepOpen(keep) => {
-                self.prefs.keep_dialog_open = keep;
-                self.save_prefs();
-                self.close_if_done();
-                ctx.request_repaint();
-            }
+        if let Some(keep) = keep_open {
+            self.set_keep_dialog_open(keep);
+            self.close_if_done();
         }
         if !covered && !matches!(outcome, DialogOutcome::Open) {
             self.dialog_outcome(outcome, &mut out);
@@ -1612,7 +1544,7 @@ impl RemoteOps {
             }
             Some(Question::Conflicts { .. }) => {
                 if yes {
-                    session.close_process();
+                    self.runner.close_window();
                     session.dialog = None;
                     out.open_commit = true;
                 }
@@ -1620,12 +1552,6 @@ impl RemoteOps {
             Some(Question::PruneStale(remote)) if yes => self.start(Job::Prune(remote), out),
             Some(Question::PruneStale(_)) => {}
         }
-    }
-}
-
-impl Drop for RemoteOps {
-    fn drop(&mut self) {
-        self.shutdown();
     }
 }
 

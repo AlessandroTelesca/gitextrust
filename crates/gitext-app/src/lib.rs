@@ -16,6 +16,7 @@
 //! | `remote_dialogs` | the Pull, Push and Delete remote branch dialogs |
 //! | `remote_ops` | fetch, pull and push: their git commands and questions |
 //! | `process_dialog` | the window of a running fetch, pull or push, and the password prompt |
+//! | `process_runner` | one git command on a thread with that window, its questions and Abort |
 //! | [`graph_paint`] | stroking `gitext-graph` rows with egui, graph column width |
 //! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
 //! | [`left_panel`] | branches / remotes / tags tree |
@@ -64,6 +65,7 @@ pub mod grid;
 mod history_window;
 pub mod left_panel;
 mod process_dialog;
+mod process_runner;
 mod remote_dialogs;
 mod remote_ops;
 pub mod repo;
@@ -296,7 +298,7 @@ impl GitExtApp {
     /// where this program is the test binary.
     #[doc(hidden)]
     pub fn set_askpass_program(&mut self, program: PathBuf) {
-        self.remotes.askpass = Some(program);
+        self.remotes.runner.askpass = Some(program);
     }
 
     /// The titles of the open blame, file history and commit windows, oldest first.

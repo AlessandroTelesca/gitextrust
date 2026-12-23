@@ -1,5 +1,5 @@
-//! The window of a running fetch, pull or push (GE's `FormProcess` / `FormStatus`) and the
-//! password question that lies over it.
+//! The window of a running fetch, pull or push (GE's `FormProcess` / `FormStatus`) and
+//! the password question that lies over it. [`crate::process_runner`] drives both.
 
 use egui::text_edit::TextEditState;
 use egui::{Align, Context, FontFamily, FontId, Id, Key, Layout, ScrollArea, TextEdit, vec2};
@@ -9,7 +9,6 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
 use crate::dialogs;
-use crate::remote_ops::{Done, Job};
 
 /// `FormStatus.axaml`: `Width="549" Height="327"`.
 const PROCESS_WIDTH: f32 = 549.0;
@@ -17,18 +16,23 @@ const LOG_HEIGHT: f32 = 180.0;
 /// The most the log keeps of a very long output, and how much of that is its beginning.
 const MAX_LOG: usize = 4 << 20;
 const LOG_HEAD: usize = 1 << 20;
-/// An aborted push may have been done by then: git cannot take it back.
-const ABORTED_PUSH: &str =
-    "Aborted. The remote may already have received the push; fetch to check.";
 /// How much of a very long output is shown (the end of it).
 const SHOWN_LOG: usize = 200_000;
 const PROMPT_WIDTH: f32 = 420.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProcessState {
+enum ProcessState {
     Running,
     /// Cancelled, waiting for git to end.
     Aborting,
+    Succeeded,
+    Failed,
+    Aborted,
+}
+
+/// How a command ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
     Succeeded,
     Failed,
     Aborted,
@@ -77,31 +81,27 @@ impl Cut {
 }
 
 pub(crate) struct Process {
-    /// Tells the events of this command from those of an earlier one in the same window.
-    pub(crate) serial: u64,
     title: String,
-    pub(crate) job: Job,
-    pub(crate) cancel: CancelToken,
+    aborted_text: &'static str,
+    cancel: CancelToken,
     pub(crate) log: String,
     cut: Cut,
     /// The running phase and how far it got.
     phase: Option<(String, Option<u8>)>,
-    pub(crate) state: ProcessState,
+    state: ProcessState,
     pub(crate) show_log: bool,
 }
 
 impl Process {
     pub(crate) fn new(
-        serial: u64,
         title: String,
         command: &str,
-        job: Job,
+        aborted_text: &'static str,
         cancel: CancelToken,
     ) -> Self {
         Self {
-            serial,
             title: redact_passwords(&title).into_owned(),
-            job,
+            aborted_text,
             cancel,
             log: format!("{}\n", redact_passwords(command)),
             cut: Cut::default(),
@@ -113,6 +113,10 @@ impl Process {
 
     pub(crate) fn is_running(&self) -> bool {
         matches!(self.state, ProcessState::Running | ProcessState::Aborting)
+    }
+
+    pub(crate) fn succeeded(&self) -> bool {
+        self.state == ProcessState::Succeeded
     }
 
     pub(crate) fn progress(&mut self, event: ProgressEvent) {
@@ -136,30 +140,22 @@ impl Process {
         }
     }
 
-    pub(crate) fn finish(&mut self, done: &Done, error: Option<&str>) {
+    pub(crate) fn finish(&mut self, end: End, error: Option<&str>) {
         self.phase = None;
         if let Some(error) = error {
             self.push_line(&redact_passwords(error));
         }
-        self.state = if done.success {
-            ProcessState::Succeeded
-        } else if done.cancelled {
-            let text = self.aborted_text();
-            self.push_line("");
-            self.push_line(text);
-            ProcessState::Aborted
-        } else {
-            ProcessState::Failed
+        self.state = match end {
+            End::Succeeded => ProcessState::Succeeded,
+            End::Failed => ProcessState::Failed,
+            End::Aborted => {
+                self.push_line("");
+                self.push_line(self.aborted_text);
+                ProcessState::Aborted
+            }
         };
-        if !done.success {
+        if end != End::Succeeded {
             self.show_log = true;
-        }
-    }
-
-    fn aborted_text(&self) -> &'static str {
-        match self.job {
-            Job::Push(_) | Job::Delete { .. } => ABORTED_PUSH,
-            Job::Pull { .. } | Job::Prune(_) => "Aborted",
         }
     }
 
@@ -197,7 +193,7 @@ impl Process {
                     ProcessState::Aborting => (None, "Aborting…".to_owned()),
                     ProcessState::Succeeded => (Some(Icon::Information), "Done".to_owned()),
                     ProcessState::Failed => (Some(Icon::Warning), "Failed".to_owned()),
-                    ProcessState::Aborted => (Some(Icon::Warning), self.aborted_text().to_owned()),
+                    ProcessState::Aborted => (Some(Icon::Warning), self.aborted_text.to_owned()),
                 };
                 match icon {
                     Some(icon) => {
