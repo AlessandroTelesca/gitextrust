@@ -1,5 +1,6 @@
-//! The bar above the history while a merge, rebase, cherry-pick or revert is in progress or
-//! files are in conflict (GE's `InteractiveGitActionControl`), however it was started. Its
+//! The bar above the history while a merge, rebase, cherry-pick or revert is in progress,
+//! files are in conflict or an autostash waits to be saved (GE's `InteractiveGitActionControl`),
+//! however it was started. Its
 //! buttons follow the table of `OperationState`; [`crate::sequencer_ops`] carries them out.
 
 use egui::{Align, Frame, Layout, Margin, Ui, vec2};
@@ -69,11 +70,29 @@ fn note(state: &OperationState) -> Option<&'static str> {
     })
 }
 
+/// What is said about changes an autostash set aside: with a merge in progress or, `pending`,
+/// with nothing in progress that would apply them.
+fn autostash_note(state: Option<&OperationState>, pending: bool) -> Option<&'static str> {
+    if pending {
+        return Some(
+            "Your changes were stashed before the merge: they are neither in your files nor in \
+             the stash list. Committing the merge (the next commit) applies them again.",
+        );
+    }
+    state
+        .is_some_and(|s| s.operation == Operation::Merge && s.autostash)
+        .then_some(
+            "Your uncommitted changes are stashed (autostash): committing the merge applies them \
+             again.",
+        )
+}
+
 /// Draw the bar, if there is something to say.
 pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
     let state = repo.operation();
     let conflicts = repo.status().is_some_and(|s| s.has_conflicts());
-    if state.is_none() && !conflicts {
+    let pending = repo.pending_autostash();
+    if state.is_none() && !conflicts && !pending {
         return;
     }
     let p = palette();
@@ -81,6 +100,11 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
         (p.notice_conflict_bg, p.notice_conflict_fg, Icon::SolveMerge)
     } else {
         (p.notice_bg, p.notice_fg, Icon::Information)
+    };
+    let headline = if state.is_none() && !conflicts {
+        "Changes of yours are set aside (autostash).".to_owned()
+    } else {
+        headline(state, conflicts)
     };
     Frame::NONE
         .fill(fill)
@@ -94,19 +118,23 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
                 if let Some(state) = state {
                     buttons(ui, state, actions);
                 }
+                if pending && ui.button("Save to stash list").clicked() {
+                    actions.push(Action::Operation(OpCommand::SaveAutostash));
+                }
                 if conflicts && ui.button("Resolve...").clicked() {
                     actions.push(Action::Operation(OpCommand::ResolveConflicts));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(icons::image(ui.ctx(), icon));
-                    let text = egui::RichText::new(headline(state, conflicts)).color(color);
+                    let text = egui::RichText::new(headline).color(color);
                     let label = ui.add(egui::Label::new(text).truncate());
                     if let Some(subject) = state.and_then(|s| s.subject.as_deref()) {
                         label.on_hover_text(subject);
                     }
                 });
             });
-            if let Some(note) = state.and_then(note) {
+            let notes = [state.and_then(note), autostash_note(state, pending)];
+            for note in notes.into_iter().flatten() {
                 ui.add(egui::Label::new(egui::RichText::new(note).color(color)).wrap());
             }
         });

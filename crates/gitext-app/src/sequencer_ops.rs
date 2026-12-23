@@ -392,6 +392,7 @@ impl SequencerOps {
                     DialogData::pick(runner, commit, true, prefs)
                 })
             }
+            OpCommand::SaveAutostash => save_autostash(&mut session),
             OpCommand::OfferResolve { title, text } => {
                 session.question = Some(Question::Resolve { title, text });
                 Ok(())
@@ -751,19 +752,10 @@ impl SequencerOps {
                 if commit && first {
                     self.runner.close_window();
                     out.open_commit = true;
-                } else if answer == save {
-                    let tx = session.events.0.clone();
-                    let spawned = session.target.spawn(tx, |runner| {
-                        Event::Saved(
-                            save_pending_autostash(runner)
-                                .map(|id| id.short(10))
-                                .map_err(|e| error_text(&e)),
-                        )
-                    });
-                    match spawned {
-                        Ok(()) => session.reading = true,
-                        Err(e) => out.message = Some(("Autostash", e, Icon::Warning)),
-                    }
+                } else if answer == save
+                    && let Err(e) = save_autostash(session)
+                {
+                    out.message = Some(("Autostash", e, Icon::Warning));
                 }
             }
             _ => {}
@@ -780,6 +772,19 @@ impl SequencerOps {
             self.session = None;
         }
     }
+}
+
+fn save_autostash(session: &mut Session) -> Result<(), String> {
+    let tx = session.events.0.clone();
+    session.target.spawn(tx, |runner| {
+        Event::Saved(
+            save_pending_autostash(runner)
+                .map(|id| id.short(10))
+                .map_err(|e| error_text(&e)),
+        )
+    })?;
+    session.reading = true;
+    Ok(())
 }
 
 /// Read what a dialog shows, off the UI thread.
