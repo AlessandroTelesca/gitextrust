@@ -220,8 +220,8 @@ run() {
   key -k Home
   click ${GX_CLICK_START:-20 14};  grab 07-menu-start; key -k Escape
   rig_env; wtype -k F13 -s 300 -M ctrl -k o -m ctrl; sleep 2; grab 08-open-dialog; key -k Escape
-  click ${GX_CLICK_HELP:-382 14};  grab 09a-menu-help
-  click ${GX_CLICK_ABOUT:-408 181}; grab 09-about; key -k Escape
+  click ${GX_CLICK_HELP:-423 14};  grab 09a-menu-help
+  click ${GX_CLICK_ABOUT:-449 181}; grab 09-about; key -k Escape
   swaymsg "[pid=$(pid_of app)] fullscreen enable" >/dev/null; sleep 2; grab 10-tiled
   tree_info >>"$SHOTS/window-info.txt"
 }
