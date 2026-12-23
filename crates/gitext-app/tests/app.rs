@@ -11898,3 +11898,44 @@ fn escape_closes_the_folder_list_of_the_settings_before_the_dialog() {
     assert!(!settings_open(&h));
     let _ = std::fs::remove_dir_all(fx.repo);
 }
+
+#[test]
+fn the_push_dialog_keeps_its_top_edge_between_its_pages() {
+    let (mut h, dir, origin) = open_multiple_fixture("push-steady");
+    let bottom = |h: &Harness<'_, GitExtApp>| {
+        h.get_by_role_and_label(Role::Button, "Push")
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+            .y1
+    };
+    for height in [573.0, 900.0] {
+        h.set_size(Vec2::new(923.0, height as f32));
+        h.run();
+        press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+        wait_for_label(&mut h, Role::Button, "Push multiple branches");
+        h.run();
+        let top = caption_top(&h);
+        for _ in 0..2 {
+            click(&mut h, Role::Button, "Push multiple branches");
+            wait_for_label(&mut h, Role::CheckBox, "Push one");
+            h.run();
+            assert!(
+                (caption_top(&h) - top).abs() < 1.0,
+                "{height}: {top} {}",
+                caption_top(&h)
+            );
+            assert!(bottom(&h) < height - 4.0, "{height}: {}", bottom(&h));
+            click(&mut h, Role::Button, "Push branches");
+            h.run();
+            assert!(
+                (caption_top(&h) - top).abs() < 1.0,
+                "{height}: {top} {}",
+                caption_top(&h)
+            );
+        }
+        key(&mut h, Key::Escape);
+    }
+    let _ = std::fs::remove_dir_all(origin);
+    clean_up("push-steady", dir);
+}

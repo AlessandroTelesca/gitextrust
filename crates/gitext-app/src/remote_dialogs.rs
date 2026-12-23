@@ -205,7 +205,9 @@ impl RemoteDialog {
                 DELETE_WIDTH,
             ),
         };
-        let (outcome, close) = crate::dialogs::dialog(ctx, id, &title, width, |ui| {
+        // The pages of the push dialog are not equally high: it keeps its top edge.
+        let steady = matches!(self, Self::Push(_));
+        let contents = |ui: &mut Ui| {
             if covered {
                 ui.disable();
             }
@@ -218,7 +220,12 @@ impl RemoteDialog {
                 Self::Push(d) => d.show(ui, enter),
                 Self::Delete(d) => d.show(ui, enter),
             }
-        });
+        };
+        let (outcome, close) = if steady {
+            crate::dialogs::steady_dialog(ctx, id, &title, width, true, contents)
+        } else {
+            crate::dialogs::dialog(ctx, id, &title, width, contents)
+        };
         if close && matches!(outcome, DialogOutcome::Open) {
             return DialogOutcome::Close;
         }
@@ -722,9 +729,10 @@ impl PushDialog {
                     PushTab::Branch => submit |= self.branch_tab(ui),
                     PushTab::Tag => submit |= self.tag_tab(ui),
                     PushTab::Multiple => {
-                        // What the window leaves beside the rest of the dialog.
-                        let height = ui.ctx().content_rect().height() - 340.0;
-                        self.multiple.show(ui, height.clamp(90.0, 220.0));
+                        // What the window leaves below: the list's header and the buttons come
+                        // out of it too.
+                        let below = ui.ctx().content_rect().bottom() - ui.cursor().top();
+                        self.multiple.show(ui, (below - 108.0).clamp(90.0, 220.0));
                     }
                 }
             });
