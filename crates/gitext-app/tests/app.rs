@@ -6860,6 +6860,11 @@ fn selected_and_staged_files_are_stashed_from_the_window() {
     run(&dir, &["add", "gone.txt"]);
     write(&dir, "a.txt", "not staged\n");
     h.state_mut().reload_windows();
+    // Typed while the window is still reading, under load the text can get lost.
+    wait_for(&mut h, "the staged file to be read", |h| {
+        !button_disabled(h, "Stash staged changes")
+    });
+    h.run();
     replace_text_in_window_message(&mut h, "only the index");
     stash_button(&mut h, "Stash staged changes");
     wait_stashes(&mut h, &dir, 3);
