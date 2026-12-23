@@ -245,6 +245,27 @@ impl GitRunner {
         }
     }
 
+    /// [`run_ok_with_input`](Self::run_ok_with_input) without a controlling terminal, as the
+    /// operations run: a signing program that would ask on it fails instead of waiting unseen.
+    pub(crate) fn run_ok_with_input_detached<I, S>(&self, args: I, input: &[u8]) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let (mut cmd, shown) = self.command(args);
+        crate::remote::detach(&mut cmd);
+        let output = self.feed(&mut cmd, input)?;
+        if output.success() {
+            Ok(output)
+        } else {
+            Err(GitError::Failed {
+                args: shown,
+                code: output.code,
+                stderr: output.stderr_lossy(),
+            })
+        }
+    }
+
     fn feed(&self, cmd: &mut Command, input: &[u8]) -> Result<Output> {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
