@@ -212,8 +212,15 @@ impl Process {
                 ui.add(egui::Label::new(text).truncate());
             });
             if running {
-                let percent = self.phase.as_ref().and_then(|p| p.1).unwrap_or(0);
-                ui.add(egui::ProgressBar::new(f32::from(percent) / 100.0).desired_height(10.0));
+                match self.phase.as_ref().and_then(|p| p.1) {
+                    Some(percent) => {
+                        let part = f32::from(percent) / 100.0;
+                        ui.add(egui::ProgressBar::new(part).desired_height(10.0));
+                    }
+                    None => {
+                        widgets::marquee(ui, 10.0);
+                    }
+                }
             }
             ui.add_space(8.0);
             // A row of its own height, or the dialog would grow with every frame.
