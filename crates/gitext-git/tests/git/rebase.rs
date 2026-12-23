@@ -1,9 +1,9 @@
 //! Rebasing: plain, onto, interactive; stops, continue, skip, abort.
 
 use gitext_git::{
-    ContinueOptions, Operation, OperationResult, Outcome, RebaseOptions, Side, TodoCommand,
-    TodoItem, TodoList, edit_todo, rebase, rebase_todo, remaining_todo, side_labels,
-    supports_update_refs,
+    ContinueOptions, GitRunner, Operation, OperationResult, Outcome, RebaseOptions, Side,
+    StagedWork, TodoCommand, TodoItem, TodoList, abort_operation, continue_operation, edit_todo,
+    rebase, rebase_todo, remaining_todo, side_labels, skip_operation, supports_update_refs,
 };
 
 use super::ops::{Fx, context, diverged, expect, refused, runner, state_of};
@@ -589,6 +589,25 @@ fn a_linked_work_tree_has_its_own_rebase() {
 }
 
 #[test]
+fn a_branch_named_like_an_option_runs_nothing() {
+    let mut fx = diverged();
+    let name = "--exec=touch${IFS}PWNED";
+    let full = format!("refs/heads/{name}");
+    fx.git(&["update-ref", &full, "topic"]);
+    fx.change("m", "m\n", "more main");
+    for (from, interactive) in [(None, false), (Some("main~1"), false), (None, true)] {
+        let options = RebaseOptions {
+            from: from.map(str::to_owned),
+            branch: Some(full.clone()),
+            interactive,
+            ..onto("main")
+        };
+        refused(rebase(&fx.runner, &options, None, &context(), |_| {}));
+        assert!(!fx.exists("PWNED"));
+    }
+}
+
+#[test]
 fn the_todo_list_is_read_with_any_comment_string() {
     for (key, value) in [("core.commentChar", ";"), ("core.commentString", "//")] {
         let fx = series();
@@ -755,4 +774,174 @@ fn a_list_read_before_the_rebase_went_on_replaces_nothing() {
     let result = edit_todo(&fx.runner, &stale, &context(), |_| {}).unwrap();
     expect(&result, Outcome::Failed);
     assert_eq!(remaining_todo(&fx.runner).unwrap().items, now.items);
+}
+
+fn hook(fx: &Fx, name: &str, body: &str) {
+    let path = fx.path(&format!(".git/hooks/{name}"));
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+/// What is true of every rebase that never started, and that aborting it costs nothing.
+#[track_caller]
+fn forget_unstarted(fx: &Fx) {
+    let state = fx.state().expect("a rebase-merge directory");
+    assert_eq!(state.operation, Operation::Rebase);
+    assert!(state.unstarted && state.current.is_none());
+    let context = context();
+    refused(continue_operation(
+        &fx.runner,
+        Operation::Rebase,
+        &ContinueOptions::default(),
+        &context,
+        |_| {},
+    ));
+    refused(skip_operation(
+        &fx.runner,
+        Operation::Rebase,
+        StagedWork::Protect,
+        &context,
+        |_| {},
+    ));
+    let changes = fx.git(&["diff"]);
+    let (head, branch) = (fx.head(), fx.branch());
+    let result = abort_operation(
+        &fx.runner,
+        Operation::Rebase,
+        StagedWork::Protect,
+        &context,
+        |_| {},
+    )
+    .unwrap();
+    expect(&result, Outcome::Finished);
+    assert_eq!((fx.head(), fx.branch()), (head, branch));
+    assert_eq!(fx.git(&["diff"]), changes);
+}
+
+#[test]
+fn a_rebase_killed_with_only_its_autostash_is_ended() {
+    for backend in ["merge", "apply"] {
+        let mut fx = diverged();
+        fx.git(&["config", "rebase.backend", backend]);
+        fx.git(&["checkout", "-q", "topic"]);
+        fx.change("m", "m\n", "m");
+        fx.write("m", "not committed\n");
+        hook(&fx, "pre-rebase", "kill -9 $PPID");
+        let options = RebaseOptions {
+            autostash: true,
+            ..onto("main")
+        };
+        expect(&run(&fx, &options, None), Outcome::Failed);
+        assert_eq!(fx.read("m"), "m\n");
+        // git would drop the autostash where the stash list cannot take it.
+        let lock = fx.path(".git/refs/stash.lock");
+        std::fs::write(&lock, "").unwrap();
+        let protect = StagedWork::Protect;
+        let abort = abort_operation(&fx.runner, Operation::Rebase, protect, &context(), |_| {});
+        assert!(abort.is_err(), "{abort:?}");
+        assert!(fx.state().unwrap().autostash);
+        std::fs::remove_file(lock).unwrap();
+        forget_unstarted(&fx);
+        assert!(fx.state().is_none(), "{backend}");
+        fx.git(&["stash", "pop", "-q"]);
+        assert_eq!(fx.read("m"), "not committed\n");
+    }
+}
+
+/// Reads a todo list with a git that is killed while the list is read.
+fn killed_preview(fx: &Fx, options: &RebaseOptions) {
+    let bin = tempfile::tempdir().unwrap();
+    let cp = bin.path().join("cp");
+    // git is the parent of the shell that runs the editor.
+    std::fs::write(
+        &cp,
+        "#!/bin/sh\nkill -9 $(cut -d' ' -f4 /proc/$PPID/stat)\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", bin.path().display());
+    let runner: GitRunner = runner(&fx.root).with_env("PATH", path);
+    assert!(rebase_todo(&runner, options).is_err());
+    assert!(fx.exists(".git/rebase-merge/head-name"));
+}
+
+#[test]
+fn a_killed_todo_preview_costs_nothing() {
+    // The branch that is checked out, another one, and from a detached HEAD.
+    for (start, branch) in [
+        ("topic", None),
+        ("main", Some("topic")),
+        ("main^", Some("topic")),
+    ] {
+        for marked in [true, false] {
+            let fx = diverged();
+            fx.git(&["checkout", "-q", start]);
+            fx.write("f", "not committed\n");
+            let options = RebaseOptions {
+                branch: branch.map(str::to_owned),
+                ..interactive("main")
+            };
+            killed_preview(&fx, &options);
+            if !marked {
+                // Killed before git ran the editor: a detached HEAD elsewhere looks started.
+                if start == "main^" {
+                    continue;
+                }
+                std::fs::remove_file(fx.path(".git/rebase-merge/gitextrust-preview")).unwrap();
+            }
+            forget_unstarted(&fx);
+            assert_eq!(fx.read("f"), "not committed\n");
+        }
+    }
+}
+
+#[test]
+fn a_rebase_that_stopped_is_not_taken_for_unstarted() {
+    let fx = series();
+    let mut list = todo(&fx, &interactive("main"));
+    list.items.insert(0, TodoItem::new(TodoCommand::Break));
+    expect(
+        &run(&fx, &interactive("main"), Some(&list)),
+        Outcome::Stopped,
+    );
+    assert!(!fx.state().unwrap().unstarted);
+}
+
+#[test]
+fn a_commit_made_by_hand_is_not_made_again() {
+    let fx = diverged();
+    fx.git(&["checkout", "-q", "topic"]);
+    expect(&run(&fx, &interactive("main"), None), Outcome::Conflicts);
+    fx.solve("f", "solved\n");
+    fx.git(&["commit", "-q", "-m", "by hand"]);
+    assert!(!fx.state().unwrap().empty);
+    let options = ContinueOptions {
+        allow_empty: true,
+        ..ContinueOptions::default()
+    };
+    expect(&fx.resume(Operation::Rebase, &options), Outcome::Finished);
+    assert_eq!(
+        fx.subjects("HEAD"),
+        ["topic g", "by hand", "main f", "base"]
+    );
+}
+
+#[test]
+fn a_rebase_conflict_rerere_solves_stops_ready_to_continue() {
+    let fx = diverged();
+    fx.git(&["config", "rerere.enabled", "true"]);
+    fx.git(&["config", "rerere.autoupdate", "true"]);
+    fx.git(&["checkout", "-q", "topic"]);
+    let original = fx.head();
+    expect(&run(&fx, &onto("main"), None), Outcome::Conflicts);
+    fx.solve("f", "solved\n");
+    let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    fx.git(&["reset", "-q", "--hard", &original]);
+    let result = run(&fx, &onto("main"), None);
+    expect(&result, Outcome::Stopped);
+    let result = fx.resume(Operation::Rebase, &ContinueOptions::default());
+    expect(&result, Outcome::Finished);
+    assert_eq!(fx.read("f"), "solved\n");
 }

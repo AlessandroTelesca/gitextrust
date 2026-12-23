@@ -106,13 +106,16 @@ pub(crate) fn pick(
         options.add_reference,
         options.mainline,
     )?;
-    let before = Before::start(runner)?;
-    let result = run_shown(&no_editor(runner), &args, context, on_event)?;
-    before.after(runner, result)
+    let before = Before::pick(runner)?;
+    let result = run_shown(&no_editor(runner), &args, context, on_event);
+    before.finish(runner, result)
 }
 
 /// Applies the changes of [`CherryPickOptions::commits`] to HEAD, blocking like
 /// [`pull`](crate::pull), see [`OperationResult`](crate::OperationResult) for the result.
+///
+/// Changes staged before are remembered, see
+/// [`OperationState::staged_before`](crate::OperationState::staged_before).
 ///
 /// A commit that is empty, or whose changes are already there, stops with
 /// [`Outcome::Empty`](crate::Outcome::Empty) (not with `--no-commit`).

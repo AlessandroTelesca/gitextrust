@@ -694,6 +694,9 @@ pub fn rebase_todo(runner: &GitRunner, options: &RebaseOptions) -> Result<TodoLi
     result
 }
 
+/// The file in `rebase-merge` that tells a list being read from a rebase.
+pub(crate) const PREVIEW_MARK: &str = "gitextrust-preview";
+
 fn preview(runner: &GitRunner, options: &RebaseOptions, dir: &Path) -> Result<TodoList> {
     // Plain comments, so that the subjects are read right. Nothing is committed here.
     let mut args: Vec<String> = ["-c", "core.commentChar=#", "-c", "core.commentString=#"]
@@ -709,9 +712,12 @@ fn preview(runner: &GitRunner, options: &RebaseOptions, dir: &Path) -> Result<To
     let files = writer.run_ok(["ls-files", "-z"])?.stdout;
     writer.run_ok_with_input(["update-index", "--skip-worktree", "-z", "--stdin"], &files)?;
     let todo = dir.join("todo");
-    // Failing makes git give up right after writing the list.
+    // Failing makes git give up right after writing the list. If git or this program is killed
+    // first, the mark says that the directory git leaves behind is not a rebase.
     let editor = editor_command(&[
-        b"cp -- \"$1\" ",
+        b": >\"${1%/*}/",
+        PREVIEW_MARK.as_bytes(),
+        b"\"; cp -- \"$1\" ",
         &sh_quote(todo.as_os_str().as_bytes()),
         b"; false",
     ]);
@@ -781,8 +787,8 @@ pub fn rebase(
         let original = (!todo.original.is_empty()).then_some(original.as_path());
         quiet = quiet.with_env("GIT_SEQUENCE_EDITOR", replace_todo(&new, original));
     }
-    let result = run_shown(&quiet, &args, context, &mut on_event)?;
-    before.after(runner, result)
+    let result = run_shown(&quiet, &args, context, &mut on_event);
+    before.finish(runner, result)
 }
 
 /// `rebase-merge` of the rebase in progress.
@@ -854,6 +860,9 @@ pub fn edit_todo(
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<OperationResult> {
     let rebase = rebase_dir(runner)?;
+    if operation_state(runner)?.is_some_and(|s| s.unstarted) {
+        return Err(invalid("the rebase never started, abort it"));
+    }
     let date = rebase.join("cdate_is_adate").exists();
     let before = Before::start(runner)?;
     let dir = std::path::absolute(message_dir(runner)?)?;
@@ -868,8 +877,8 @@ pub fn edit_todo(
     let quiet = no_editor(runner).with_env("GIT_SEQUENCE_EDITOR", editor);
     let mut args: Vec<OsString> = INTERACTIVE_CONFIG.map(OsString::from).to_vec();
     args.extend([OsStr::new("rebase").to_owned(), "--edit-todo".into()]);
-    let result = run_shown(&quiet, &args, context, &mut on_event)?;
-    before.after(runner, result)
+    let result = run_shown(&quiet, &args, context, &mut on_event);
+    before.finish(runner, result)
 }
 
 #[cfg(test)]

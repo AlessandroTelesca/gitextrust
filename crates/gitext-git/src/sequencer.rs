@@ -3,10 +3,17 @@
 //!
 //! Port of `Commands.ContinueMerge/AbortMerge/ContinueRebase/SkipRebase/AbortRebase`,
 //! `GitModule.InTheMiddleOf*`, `MergeConflictHandler` and the buttons of `FormRebase`.
+//!
+//! git's abort and skip throw away more than a user expects. Two things git does not record are
+//! kept in files of the git directory, each tied to the cherry-pick or revert it was made for and
+//! ignored for any other: that changes were staged before it started
+//! ([`OperationState::staged_before`]), and that git refused to start the current step
+//! ([`OperationState::not_applied`]).
 
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::branch::resolve_commit;
@@ -88,6 +95,30 @@ pub struct OperationState {
     pub editing: bool,
     /// Uncommitted changes are set aside; finishing or aborting brings them back.
     pub autostash: bool,
+    /// Cherry-pick and revert: changes were staged before it started (an earlier
+    /// `--no-commit` pick, `git add`), and they still are. git's abort and skip would throw them
+    /// away, so [`abort_operation`] and [`skip_operation`] ask for [`StagedWork::Discard`];
+    /// [`quit_operation`] keeps them. Only known for an operation this crate started.
+    pub staged_before: bool,
+    /// Cherry-pick and revert: git refused to start the [current](Self::current) step, because
+    /// files were in the way. Nothing of it was done. Move them away and continue, which runs
+    /// that step. Only known for an operation this crate started or continued.
+    pub not_applied: bool,
+    /// A rebase that never took a step: it was cancelled or killed while it started, or is what
+    /// reading a todo list left behind. Only [`abort_operation`] is of use: it ends it without
+    /// touching index or work tree, an autostash goes into the stash list.
+    pub unstarted: bool,
+}
+
+/// What [`abort_operation`] and [`skip_operation`] may do with changes that were staged before
+/// the operation started, see [`OperationState::staged_before`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StagedWork {
+    /// Keep them: the call is refused if it would throw them away.
+    #[default]
+    Protect,
+    /// The user was told and wants them gone.
+    Discard,
 }
 
 /// What became of an operation.
@@ -96,11 +127,13 @@ pub enum Outcome {
     /// Done, nothing is in progress. For `merge --squash` and a `cherry-pick --no-commit` the
     /// changes are staged and not yet committed.
     Finished,
-    /// Files are unmerged. With [`OperationResult::state`] `None` they come from applying the
-    /// autostash (git keeps the stash entry then).
+    /// Files are unmerged. With [`OperationResult::state`] `None` see
+    /// [`OperationResult::squash`] and [`OperationResult::pending_autostash`] for where they
+    /// come from.
     Conflicts,
     /// Still in progress without conflicts: `merge --no-commit`, `revert --no-commit` (git
-    /// keeps `REVERT_HEAD` until the commit), a rebase `edit` or `break`.
+    /// keeps `REVERT_HEAD` until the commit), a rebase `edit` or `break`, a conflict that
+    /// `rerere.autoupdate` solved.
     Stopped,
     /// Still in progress, the current commit would be empty, see [`OperationState::empty`].
     Empty,
@@ -140,6 +173,12 @@ pub struct OperationResult {
     pub state: Option<OperationState>,
     /// HEAD is at another commit than before (`false` for "Already up to date").
     pub head_changed: bool,
+    /// A `merge --squash` waits to be committed (`SQUASH_MSG` exists). git keeps no operation
+    /// for it: [`state`](Self::state) is `None`, even with conflicts.
+    pub squash: bool,
+    /// As [`pending_autostash`]: uncommitted changes that are neither in the work tree nor in
+    /// the stash list.
+    pub pending_autostash: Option<ObjectId>,
 }
 
 impl OperationResult {
@@ -319,6 +358,14 @@ struct Markers {
     merge_head: PathBuf,
     sequencer: PathBuf,
     merge_autostash: PathBuf,
+    merge_msg: PathBuf,
+    squash_msg: PathBuf,
+    cherry_pick_head: PathBuf,
+    revert_head: PathBuf,
+    /// This crate's: changes were staged before the pick or revert.
+    staged: PathBuf,
+    /// This crate's: the first step of the list was refused.
+    not_applied: PathBuf,
 }
 
 fn markers(runner: &GitRunner) -> Result<Markers> {
@@ -330,6 +377,12 @@ fn markers(runner: &GitRunner) -> Result<Markers> {
             "MERGE_HEAD",
             "sequencer",
             "MERGE_AUTOSTASH",
+            "MERGE_MSG",
+            "SQUASH_MSG",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "gitextrust-staged-before",
+            "gitextrust-not-applied",
         ],
     )?
     .into_iter();
@@ -340,7 +393,108 @@ fn markers(runner: &GitRunner) -> Result<Markers> {
         merge_head: next(),
         sequencer: next(),
         merge_autostash: next(),
+        merge_msg: next(),
+        squash_msg: next(),
+        cherry_pick_head: next(),
+        revert_head: next(),
+        staged: next(),
+        not_applied: next(),
     })
+}
+
+/// Which cherry-pick or revert is in progress, and where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Position {
+    /// Of a file git writes once when the operation starts: another operation, also one with
+    /// the same commits, has another.
+    identity: String,
+    /// The first entry of the todo list.
+    first: Option<String>,
+}
+
+fn position(files: &Markers, sequence: Option<&Sequence>) -> Option<Position> {
+    let written_once = match sequence {
+        Some(_) => [files.sequencer.join("head"), files.sequencer.join("todo")],
+        None => [files.revert_head.clone(), files.cherry_pick_head.clone()],
+    };
+    let identity = written_once.iter().find_map(|path| {
+        let file = path.symlink_metadata().ok()?;
+        Some(format!(
+            "{}-{}-{}",
+            file.ino(),
+            file.mtime(),
+            file.mtime_nsec()
+        ))
+    })?;
+    Some(Position {
+        identity,
+        first: sequence.and_then(|s| s.commits.first().cloned()),
+    })
+}
+
+/// The two lines of one of this crate's marker files.
+fn marker_lines(path: &Path) -> Option<(String, String)> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    Some((lines.next()?.to_owned(), lines.next()?.to_owned()))
+}
+
+fn head_line(head: Option<ObjectId>) -> String {
+    head.map_or_else(|| "-".into(), |id| id.to_hex().to_string())
+}
+
+/// The staged-before mark is for this operation: HEAD is where it was (the user has not
+/// committed), and it is the operation the mark was made for. `*` stands for one that was about
+/// to start, should this program have died right then.
+fn marked_staged(files: &Markers, head: Option<ObjectId>, position: &Position) -> bool {
+    marker_lines(&files.staged).is_some_and(|(at, identity)| {
+        at == head_line(head) && (identity == "*" || identity == position.identity)
+    })
+}
+
+fn marked_not_applied(files: &Markers, position: &Position) -> bool {
+    marker_lines(&files.not_applied).is_some_and(|(identity, first)| {
+        identity == position.identity && position.first.as_deref() == Some(first.as_str())
+    })
+}
+
+/// `CHERRY_PICK_HEAD` or `REVERT_HEAD` names the first step of the list: git got to apply it.
+fn head_names_first(runner: &GitRunner, operation: Operation, position: &Position) -> Result<bool> {
+    let name = match operation {
+        Operation::Revert => "REVERT_HEAD",
+        _ => "CHERRY_PICK_HEAD",
+    };
+    Ok(match (rev_id(runner, name)?, &position.first) {
+        (Some(id), Some(first)) => id.to_hex().starts_with(first.as_str()),
+        _ => false,
+    })
+}
+
+fn remove_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// A `rebase-merge` directory without any step taken.
+fn never_started(runner: &GitRunner, dir: &Path) -> Result<bool> {
+    // git writes it early: without it, only an autostash may be there.
+    if !dir.join("head-name").exists() {
+        return Ok(true);
+    }
+    if dir.join("done").exists() {
+        return Ok(false);
+    }
+    if dir.join(rebase::PREVIEW_MARK).exists() {
+        return Ok(true);
+    }
+    // A rebase detaches HEAD before it takes its first step.
+    if runner.run(["symbolic-ref", "--quiet", "HEAD"])?.success() {
+        return Ok(true);
+    }
+    let original = state_line(dir.join("orig-head"));
+    Ok(head_id(runner)?.map(|id| id.to_hex().to_string()) == original)
 }
 
 /// The operation in progress, or `None`. Works in linked work trees. Blocks for a few git
@@ -362,6 +516,9 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         empty: false,
         editing: false,
         autostash: false,
+        staged_before: false,
+        not_applied: false,
+        unstarted: false,
     };
     // Whether the current step commits something that could turn out to be empty.
     let mut applying = false;
@@ -383,9 +540,15 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
                 Some(last.starts_with("squash ") || last.starts_with("fixup "))
             })
             .unwrap_or(false);
-        applying = dir.join("stopped-sha").exists() && !state.editing && !squashing;
+        // The prepared message goes with the commit: once the user made it, nothing is applied.
+        let waiting = files.merge_msg.exists() || files.cherry_pick_head.exists();
+        applying = waiting && dir.join("stopped-sha").exists() && !state.editing && !squashing;
         state.autostash = dir.join("autostash").exists();
         state.rebase = Some(rebase::progress(runner, dir)?);
+        state.unstarted = never_started(runner, dir)?;
+        if state.unstarted {
+            state.current = None;
+        }
     } else if files.rebase_apply.is_dir() {
         let dir = &files.rebase_apply;
         state.operation = if dir.join("applying").exists() {
@@ -402,6 +565,7 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         });
         state.current = state_line(dir.join("original-commit")).and_then(|s| s.trim().parse().ok());
         state.autostash = dir.join("autostash").exists();
+        state.unstarted = state.operation == Operation::Rebase && !dir.join("head-name").exists();
     } else if files.merge_head.exists() {
         let text = std::fs::read_to_string(&files.merge_head)?;
         state.merge_heads = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
@@ -422,13 +586,20 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         } else {
             picking
         };
-        applying = state.current.is_some();
+        let position = position(&files, sequence.as_ref());
+        if let Some(position) = &position {
+            state.staged_before =
+                marked_staged(&files, head_id(runner)?, position) && !index_is_clean(runner)?;
+            state.not_applied = marked_not_applied(&files, position)
+                && !head_names_first(runner, state.operation, position)?
+                && list_conflicts(runner)?.is_empty();
+        }
+        applying = state.current.is_some() && !state.not_applied;
         if let Some(sequence) = sequence {
             state.no_commit = sequence.options.no_commit;
             state.remaining = sequence.commits.len().saturating_sub(1);
             // Without a commit to mark the step (`--no-commit`) the list still names it.
-            if state.no_commit
-                && state.current.is_none()
+            if (state.not_applied || state.no_commit && state.current.is_none())
                 && let Some(first) = sequence.commits.first()
             {
                 state.current = rev_id(runner, &format!("{first}^{{commit}}"))?;
@@ -504,45 +675,204 @@ pub fn prepared_message(runner: &GitRunner) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// The changes stashed by `merge --autostash` (or `pull`) that are still waiting although no
+/// merge is in progress: after a squash merge that stopped, where committing it applies them, or
+/// left behind by a cancelled merge. `None` otherwise. [`save_pending_autostash`] puts them into
+/// the stash list.
+pub fn pending_autostash(runner: &GitRunner) -> Result<Option<ObjectId>> {
+    if markers(runner)?.merge_head.exists() {
+        return Ok(None);
+    }
+    rev_id(runner, "MERGE_AUTOSTASH")
+}
+
+/// Adds an autostash commit to the stash list. To be done before the file that names it is
+/// removed: git's `--quit` removes it even where it could not store it.
+fn store_autostash(runner: &GitRunner, id: ObjectId) -> Result<()> {
+    runner.clone().with_read_only(false).run_ok([
+        "stash",
+        "store",
+        "--quiet",
+        "--message=autostash",
+        &id.to_hex(),
+    ])?;
+    Ok(())
+}
+
+/// Moves `MERGE_AUTOSTASH`, if there is one, into the stash list.
+fn save_merge_autostash(runner: &GitRunner) -> Result<Option<ObjectId>> {
+    let Some(id) = rev_id(runner, "MERGE_AUTOSTASH")? else {
+        return Ok(None);
+    };
+    store_autostash(runner, id)?;
+    runner.clone().with_read_only(false).run_ok([
+        "update-ref",
+        "--no-deref",
+        "-d",
+        "MERGE_AUTOSTASH",
+        &id.to_hex(),
+    ])?;
+    Ok(Some(id))
+}
+
+/// The same for the autostash of the rebase in `dir`.
+fn save_rebase_autostash(runner: &GitRunner, dir: &Path) -> Result<()> {
+    let file = dir.join("autostash");
+    let Some(rev) = state_line(file.clone()) else {
+        return Ok(());
+    };
+    store_autostash(runner, commit_id(runner, rev.trim())?)?;
+    remove_file(&file)
+}
+
+/// Moves the [pending autostash](pending_autostash) into the stash list, changing neither index
+/// nor work tree (a later commit no longer applies it). Returns the id of the stash entry. On
+/// failure the autostash stays where it was.
+pub fn save_pending_autostash(runner: &GitRunner) -> Result<ObjectId> {
+    let none = || invalid("no autostash is waiting");
+    pending_autostash(runner)?.ok_or_else(none)?;
+    save_merge_autostash(runner)?.ok_or_else(none)
+}
+
+/// The conflicts the index remembers as solved, a record each.
+fn resolved(runner: &GitRunner) -> Result<Vec<u8>> {
+    Ok(runner.run_ok(["ls-files", "--resolve-undo", "-z"])?.stdout)
+}
+
 /// What was there before a command, to tell what it did.
 pub(crate) struct Before {
     head: Option<ObjectId>,
     /// An operation or conflicts that are not the command's doing.
     busy: bool,
+    resolved: Vec<u8>,
+    position: Option<Position>,
+    /// Changes staged before the pick or revert are to be remembered after the command.
+    staged: bool,
+    /// The staged-before mark as it was, where [`pick`](Self::pick) put its own.
+    replaced: Option<Option<Vec<u8>>>,
 }
 
 impl Before {
-    /// Before a command that starts an operation.
-    pub(crate) fn start(runner: &GitRunner) -> Result<Self> {
+    fn look(runner: &GitRunner, busy: bool) -> Result<Self> {
+        let files = markers(runner)?;
+        let sequence = read_sequence(runner, &files.sequencer)?;
         Ok(Before {
             head: head_id(runner)?,
-            busy: operation_state(runner)?.is_some() || !list_conflicts(runner)?.is_empty(),
+            busy,
+            resolved: resolved(runner)?,
+            position: position(&files, sequence.as_ref()),
+            staged: false,
+            replaced: None,
         })
+    }
+
+    /// Before a command that starts an operation.
+    pub(crate) fn start(runner: &GitRunner) -> Result<Self> {
+        let busy = operation_state(runner)?.is_some() || !list_conflicts(runner)?.is_empty();
+        Before::look(runner, busy)
+    }
+
+    /// Before a `cherry-pick` or `revert`: marks changes that are staged already.
+    pub(crate) fn pick(runner: &GitRunner) -> Result<Self> {
+        let mut before = Before::start(runner)?;
+        let dirty = match before.head {
+            Some(_) => !index_is_clean(runner)?,
+            None => !runner.run_ok(["ls-files", "-z"])?.stdout.is_empty(),
+        };
+        if dirty {
+            let mark = markers(runner)?.staged;
+            before.staged = true;
+            before.replaced = Some(std::fs::read(&mark).ok());
+            std::fs::write(mark, format!("{}\n*\n", head_line(before.head)))?;
+        }
+        Ok(before)
     }
 
     /// Before a command that works on the operation in progress.
     fn resume(runner: &GitRunner) -> Result<Self> {
-        Ok(Before {
-            head: head_id(runner)?,
-            busy: false,
-        })
+        let mut before = Before::look(runner, false)?;
+        if let Some(position) = &before.position {
+            before.staged = marked_staged(&markers(runner)?, before.head, position);
+        }
+        Ok(before)
+    }
+
+    /// Brings the marks up to date; `result` is `None` if the command was cancelled.
+    fn remember(&self, runner: &GitRunner, result: Option<&RemoteResult>) -> Result<()> {
+        let files = markers(runner)?;
+        let sequence = read_sequence(runner, &files.sequencer)?;
+        let Some(now) = position(&files, sequence.as_ref()) else {
+            remove_file(&files.staged)?;
+            return remove_file(&files.not_applied);
+        };
+        let succeeded = result.is_some_and(RemoteResult::success);
+        // Nothing moved: git refused the command. A pick that succeeded next to an operation
+        // that was waiting added staged changes, which are not that operation's.
+        if self.position.as_ref() == Some(&now) && !(self.replaced.is_some() && succeeded) {
+            if let Some(old) = &self.replaced {
+                match old {
+                    Some(old) => std::fs::write(&files.staged, old)?,
+                    None => remove_file(&files.staged)?,
+                }
+            }
+            return Ok(());
+        }
+        if self.staged {
+            let head = head_line(head_id(runner)?);
+            std::fs::write(&files.staged, format!("{head}\n{}\n", now.identity))?;
+        } else {
+            remove_file(&files.staged)?;
+        }
+        // git exits with 1 for a step that conflicts or turns out empty, else it never started.
+        let gave_up = !succeeded && result.is_none_or(|r| r.exit != Some(1));
+        if let (Some(sequence), Some(first)) = (&sequence, &now.first)
+            && gave_up
+            && !head_names_first(runner, sequence.operation, &now)?
+            && list_conflicts(runner)?.is_empty()
+        {
+            std::fs::write(&files.not_applied, format!("{}\n{first}\n", now.identity))?;
+        } else {
+            remove_file(&files.not_applied)?;
+        }
+        Ok(())
+    }
+
+    /// What the command did, or its failure after the marks were seen to.
+    pub(crate) fn finish(
+        &self,
+        runner: &GitRunner,
+        result: Result<RemoteResult>,
+    ) -> Result<OperationResult> {
+        match result {
+            Ok(result) => self.after(runner, result),
+            Err(e) => {
+                // The error of the command is the one to report.
+                let _ = self.remember(runner, None);
+                Err(e)
+            }
+        }
     }
 
     /// What `result` of a command means.
-    pub(crate) fn after(
-        &self,
-        runner: &GitRunner,
-        result: RemoteResult,
-    ) -> Result<OperationResult> {
+    fn after(&self, runner: &GitRunner, result: RemoteResult) -> Result<OperationResult> {
+        self.remember(runner, Some(&result))?;
         let state = operation_state(runner)?;
         let conflicts = !list_conflicts(runner)?.is_empty();
+        // git stops with an error where `rerere.autoupdate` solved every conflict.
+        let solved_for_us =
+            !result.success() && state.as_ref().is_some_and(|s| !s.not_applied) && {
+                let before: Vec<&[u8]> = self.resolved.split(|&b| b == 0).collect();
+                resolved(runner)?
+                    .split(|&b| b == 0)
+                    .any(|record| !before.contains(&record))
+            };
         let outcome = if !result.success() && self.busy {
             Outcome::Failed
         } else if conflicts {
             Outcome::Conflicts
         } else if state.as_ref().is_some_and(|s| s.empty) {
             Outcome::Empty
-        } else if !result.success() {
+        } else if !result.success() && !solved_for_us {
             Outcome::Failed
         } else if state.is_some() {
             Outcome::Stopped
@@ -560,6 +890,8 @@ impl Before {
             outcome,
             state,
             head_changed: head_id(runner)? != self.head,
+            squash: markers(runner)?.squash_msg.exists(),
+            pending_autostash: pending_autostash(runner)?,
         })
     }
 }
@@ -620,6 +952,7 @@ fn quit_sequence(
 fn continue_without_commit(
     runner: &GitRunner,
     operation: Operation,
+    not_applied: bool,
     context: &RemoteContext,
     on_event: &mut dyn FnMut(ProgressEvent),
 ) -> Result<RemoteResult> {
@@ -634,7 +967,8 @@ fn continue_without_commit(
         return quit_sequence(runner, operation, context, on_event);
     };
     let mut rest = Vec::new();
-    for short in sequence.commits.iter().skip(1) {
+    // The first entry was dealt with, unless git refused to start it.
+    for short in sequence.commits.iter().skip(usize::from(!not_applied)) {
         rest.push(commit_id(runner, short)?);
     }
     let quit = quit_sequence(runner, operation, context, on_event)?;
@@ -653,11 +987,40 @@ fn continue_without_commit(
     run_shown(runner, &args, context, on_event)
 }
 
+/// `--continue` takes it that the first step of the list was dealt with and leaves it out. For a
+/// step git refused to start, the line is put there twice: one is left out, the other one runs.
+fn continue_not_applied(
+    runner: &GitRunner,
+    operation: Operation,
+    context: &RemoteContext,
+    on_event: &mut dyn FnMut(ProgressEvent),
+) -> Result<RemoteResult> {
+    let args = [operation.name(), "--continue"];
+    // With staged changes git refuses before it gets to the list.
+    if !index_is_clean(runner)? {
+        return run_shown(runner, &args, context, on_event);
+    }
+    let todo = markers(runner)?.sequencer.join("todo");
+    let original = std::fs::read(&todo)?;
+    let first = original
+        .split_inclusive(|&b| b == b'\n')
+        .next()
+        .unwrap_or_default();
+    let doubled = [first, &original].concat();
+    std::fs::write(&todo, &doubled)?;
+    let result = run_shown(runner, &args, context, on_event);
+    // git did not touch the list.
+    if std::fs::read(&todo).is_ok_and(|now| now == doubled) {
+        std::fs::write(&todo, &original)?;
+    }
+    result
+}
+
 /// Continues the operation in progress after its conflicts were resolved (or after an `edit`,
 /// `break` or failed step of a rebase). `operation` must be what [`operation_state`] reports.
 ///
 /// Stops at the next conflict with [`Outcome::Conflicts`], and right away if files are still
-/// unmerged.
+/// unmerged. A step that was [not applied](OperationState::not_applied) is run again.
 pub fn continue_operation(
     runner: &GitRunner,
     operation: Operation,
@@ -666,6 +1029,9 @@ pub fn continue_operation(
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<OperationResult> {
     let state = expect(runner, operation)?;
+    if state.unstarted {
+        return Err(invalid("the rebase never started, abort it"));
+    }
     let before = Before::resume(runner)?;
     let mut quiet = no_editor(runner);
     let name = operation.name();
@@ -674,8 +1040,16 @@ pub fn continue_operation(
         if options.message.is_some() {
             return Err(invalid("nothing is committed with --no-commit"));
         }
-        let result = continue_without_commit(&quiet, operation, context, &mut on_event)?;
-        return before.after(runner, result);
+        let skipped = state.not_applied;
+        let result = continue_without_commit(&quiet, operation, skipped, context, &mut on_event);
+        return before.finish(runner, result);
+    }
+    if state.not_applied {
+        if options.message.is_some() {
+            return Err(invalid(NOTHING_TO_COMMIT));
+        }
+        let result = continue_not_applied(&quiet, operation, context, &mut on_event);
+        return before.finish(runner, result);
     }
 
     let message_file = git_paths(runner, &["GITEXTRUST_MESSAGE"])?
@@ -731,20 +1105,23 @@ pub fn continue_operation(
             args.push("--cleanup=strip".into());
             args.push("--no-edit".into());
         }
-        let committed = run_shown(&quiet, &args, context, &mut on_event)?;
+        let committed = run_shown(&quiet, &args, context, &mut on_event);
         let _ = std::fs::remove_file(&message_file);
-        if !committed.success() {
-            return before.after(runner, committed);
-        }
+        let committed = match committed {
+            Ok(committed) if committed.success() => committed,
+            failed => return before.finish(runner, failed),
+        };
         // A single pick or revert is over with the commit.
         return match operation_state(runner)? {
             Some(s) if s.operation == operation => {
                 let args = [name, "--continue"];
-                let mut result = run_shown(&quiet, &args, context, &mut on_event)?;
-                result.output_log.insert_str(0, &committed.output_log);
-                before.after(runner, result)
+                let result = run_shown(&quiet, &args, context, &mut on_event).map(|mut result| {
+                    result.output_log.insert_str(0, &committed.output_log);
+                    result
+                });
+                before.finish(runner, result)
             }
-            _ => before.after(runner, committed),
+            _ => before.finish(runner, Ok(committed)),
         };
     }
 
@@ -773,7 +1150,19 @@ pub fn continue_operation(
     }
     let result = run_shown(&quiet, &args, context, &mut on_event);
     let _ = std::fs::remove_file(&message_file);
-    before.after(runner, result?)
+    before.finish(runner, result)
+}
+
+/// Refuses a command that would throw away changes staged before the operation started.
+fn protect(state: &OperationState, staged: StagedWork) -> Result<()> {
+    if state.staged_before && staged == StagedWork::Protect {
+        return Err(invalid(format!(
+            "changes were staged before the {} started and would be lost; quit it instead to \
+             keep them",
+            state.operation.name()
+        )));
+    }
+    Ok(())
 }
 
 /// Drops the current commit and goes on (`rebase --skip`, `cherry-pick --skip`,
@@ -781,39 +1170,85 @@ pub fn continue_operation(
 ///
 /// **git throws away the uncommitted changes of the current step**: a rebase resets every
 /// tracked file to HEAD; cherry-pick and revert reset the conflicted and staged files. With
-/// `--no-commit` that includes what the earlier commits of the sequence staged.
+/// `--no-commit` that includes what the earlier commits of the sequence staged. Changes
+/// [staged before](OperationState::staged_before) the operation need [`StagedWork::Discard`].
 pub fn skip_operation(
     runner: &GitRunner,
     operation: Operation,
+    staged: StagedWork,
     context: &RemoteContext,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<OperationResult> {
     if operation == Operation::Merge {
         return Err(invalid("a merge has nothing to skip"));
     }
-    expect(runner, operation)?;
-    let before = Before::resume(runner)?;
+    let state = expect(runner, operation)?;
+    if state.unstarted {
+        return Err(invalid("the rebase never started, abort it"));
+    }
+    protect(&state, staged)?;
+    let mut before = Before::resume(runner)?;
+    before.staged &= staged == StagedWork::Protect;
     let args = [operation.name(), "--skip"];
-    let result = run_shown(&no_editor(runner), &args, context, &mut on_event)?;
-    before.after(runner, result)
+    let result = run_shown(&no_editor(runner), &args, context, &mut on_event);
+    before.finish(runner, result)
 }
 
 /// Gives the operation up and goes back to where it started (`git <operation> --abort`); an
 /// autostash is applied again.
 ///
 /// **git discards the changes made while it was stopped** (conflict resolutions; a rebase resets
-/// all tracked files).
+/// all tracked files). Changes [staged before](OperationState::staged_before) the operation need
+/// [`StagedWork::Discard`]. A rebase that [never started](OperationState::unstarted) is only
+/// forgotten (`rebase --quit`): index and work tree stay, an autostash goes into the stash list.
 pub fn abort_operation(
+    runner: &GitRunner,
+    operation: Operation,
+    staged: StagedWork,
+    context: &RemoteContext,
+    mut on_event: impl FnMut(ProgressEvent),
+) -> Result<OperationResult> {
+    let state = expect(runner, operation)?;
+    if !state.unstarted {
+        protect(&state, staged)?;
+    }
+    let before = Before::resume(runner)?;
+    if state.unstarted {
+        let files = markers(runner)?;
+        for dir in [&files.rebase_merge, &files.rebase_apply] {
+            save_rebase_autostash(runner, dir)?;
+        }
+    }
+    let how = if state.unstarted { "--quit" } else { "--abort" };
+    let args = [operation.name(), how];
+    let result = run_shown(&no_editor(runner), &args, context, &mut on_event);
+    before.finish(runner, result)
+}
+
+/// Ends a merge, cherry-pick or revert and leaves index, work tree and HEAD as they are
+/// (`git <operation> --quit`): what was applied or staged stays, conflicts included, and the
+/// commits still to come are forgotten. The prepared message stays for the commit dialog, the
+/// autostash of a merge goes into the stash list.
+pub fn quit_operation(
     runner: &GitRunner,
     operation: Operation,
     context: &RemoteContext,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<OperationResult> {
+    if matches!(operation, Operation::Rebase | Operation::Am) {
+        return Err(invalid(format!(
+            "a {} cannot be left as it is",
+            operation.name()
+        )));
+    }
     expect(runner, operation)?;
-    let before = Before::resume(runner)?;
-    let args = [operation.name(), "--abort"];
-    let result = run_shown(&no_editor(runner), &args, context, &mut on_event)?;
-    before.after(runner, result)
+    let mut before = Before::resume(runner)?;
+    before.staged = false;
+    if operation == Operation::Merge {
+        save_merge_autostash(runner)?;
+    }
+    let result = quit_sequence(&no_editor(runner), operation, context, &mut on_event);
+    before.finish(runner, result)
 }
 
 /// The directory this crate keeps the messages of an interactive rebase in.

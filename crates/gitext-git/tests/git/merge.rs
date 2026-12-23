@@ -2,7 +2,8 @@
 
 use gitext_git::{
     CancelToken, ContinueOptions, GitError, MergeOptions, Operation, OperationResult, Outcome,
-    RemoteContext, merge, prepared_message, skip_operation,
+    RemoteContext, StagedWork, merge, pending_autostash, prepared_message, quit_operation,
+    save_pending_autostash, skip_operation,
 };
 
 use super::ops::{Fx, context, diverged, expect, refused, state_of};
@@ -214,6 +215,7 @@ fn refusals_leave_everything_alone() {
     refused(skip_operation(
         &fx.runner,
         Operation::Merge,
+        StagedWork::Protect,
         &context(),
         |_| {},
     ));
@@ -221,6 +223,7 @@ fn refusals_leave_everything_alone() {
     refused(gitext_git::abort_operation(
         &fx.runner,
         Operation::Merge,
+        StagedWork::Protect,
         &context(),
         |_| {},
     ));
@@ -250,6 +253,85 @@ fn a_cancelled_token_runs_nothing() {
     assert_eq!(fx.subjects("HEAD"), ["base"]);
 }
 
+/// `topic` changes `f`; `main` does too, and has `g` with a change that is not committed.
+fn autostash_fixture(conflicting: bool) -> Fx {
+    let mut fx = Fx::new();
+    fx.change("f", "base\n", "base");
+    fx.change("g", "base\n", "g");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.change(if conflicting { "f" } else { "h" }, "topic\n", "topic");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.change("f", "main\n", "main");
+    fx.write("g", "not committed\n");
+    fx
+}
+
+fn hook(fx: &Fx, name: &str) {
+    let path = fx.path(&format!(".git/hooks/{name}"));
+    std::fs::write(&path, "#!/bin/sh\nkill -9 $PPID\n").unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn an_autostash_left_by_a_killed_merge_is_reported_and_saved() {
+    let fx = autostash_fixture(false);
+    hook(&fx, "pre-merge-commit");
+    let with_stash = MergeOptions {
+        autostash: true,
+        ..options("topic")
+    };
+    let result = run(&fx, &with_stash);
+    expect(&result, Outcome::Failed);
+    assert!(result.state.is_none() && !result.squash);
+    let pending = result.pending_autostash.expect("an autostash");
+    assert_eq!(pending_autostash(&fx.runner).unwrap(), Some(pending));
+    assert_eq!(fx.read("g"), "base\n");
+    let index = fx.git(&["ls-files", "--stage"]);
+
+    // Where the stash list cannot take it, it stays where it is.
+    let lock = fx.path(".git/refs/stash.lock");
+    std::fs::write(&lock, "").unwrap();
+    assert!(save_pending_autostash(&fx.runner).is_err());
+    assert_eq!(pending_autostash(&fx.runner).unwrap(), Some(pending));
+    std::fs::remove_file(lock).unwrap();
+
+    assert_eq!(save_pending_autostash(&fx.runner).unwrap(), pending);
+    assert_eq!(fx.git(&["rev-parse", "stash@{0}"]), pending.to_string());
+    assert_eq!(pending_autostash(&fx.runner).unwrap(), None);
+    assert_eq!(fx.git(&["ls-files", "--stage"]), index);
+    fx.git(&["reset", "-q", "--hard"]);
+    fx.git(&["stash", "pop", "-q"]);
+    assert_eq!(fx.read("g"), "not committed\n");
+    refused(save_pending_autostash(&fx.runner));
+}
+
+#[test]
+fn the_conflicts_without_a_state_can_be_told_apart() {
+    let squash = |autostash| MergeOptions {
+        squash: true,
+        autostash,
+        ..options("topic")
+    };
+    let fx = autostash_fixture(true);
+    let result = run(&fx, &squash(true));
+    expect(&result, Outcome::Conflicts);
+    assert!(result.state.is_none() && result.squash);
+    assert!(result.pending_autostash.is_some());
+    assert!(fx.git(&["stash", "list"]).is_empty());
+    // Committing the squash applies it.
+    fx.solve("f", "solved\n");
+    fx.git(&["commit", "-q", "-m", "squashed"]);
+    assert_eq!(fx.read("g"), "not committed\n");
+    assert_eq!(pending_autostash(&fx.runner).unwrap(), None);
+
+    let fx = autostash_fixture(true);
+    fx.git(&["checkout", "-q", "g"]);
+    let result = run(&fx, &squash(false));
+    expect(&result, Outcome::Conflicts);
+    assert!(result.state.is_none() && result.squash && result.pending_autostash.is_none());
+    // An autostash that conflicts when applied: see `a_conflicting_autostash_is_reported`.
+}
+
 #[test]
 fn prepared_messages_keep_lines_that_look_like_comments() {
     for comment in ["#", ";"] {
@@ -270,4 +352,23 @@ fn prepared_messages_keep_lines_that_look_like_comments() {
             "{comment}"
         );
     }
+}
+
+#[test]
+fn quitting_a_merge_keeps_what_it_staged_and_its_autostash() {
+    let fx = autostash_fixture(false);
+    let held = MergeOptions {
+        autostash: true,
+        no_commit: true,
+        ..options("topic")
+    };
+    expect(&run(&fx, &held), Outcome::Stopped);
+    let index = fx.git(&["ls-files", "--stage"]);
+    let message = prepared_message(&fx.runner).unwrap();
+    let result = quit_operation(&fx.runner, Operation::Merge, &context(), |_| {}).unwrap();
+    expect(&result, Outcome::Finished);
+    assert!(result.state.is_none() && result.pending_autostash.is_none());
+    assert_eq!(fx.git(&["ls-files", "--stage"]), index);
+    assert_eq!(prepared_message(&fx.runner).unwrap(), message);
+    assert_eq!(fx.git(&["stash", "list", "--format=%gs"]), "autostash");
 }
