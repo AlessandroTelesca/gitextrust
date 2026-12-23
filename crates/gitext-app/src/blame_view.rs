@@ -19,7 +19,7 @@ use gitext_git::{
 };
 use gitext_ui::diff_view::{DiffViewState, ViewMessage, show_message};
 use gitext_ui::text_view::{Annotation, TextDocument, TextView};
-use gitext_ui::theme::BLAME_AGE_COLORS;
+use gitext_ui::theme::BLAME_AGE_COUNT;
 use gitext_ui::widgets;
 
 use crate::browse::{Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note};
@@ -367,9 +367,9 @@ fn label(commit: &BlameCommit, origin: &Path, blamed: &Path) -> String {
 /// The age colour of a commit (`BlameControl.CalculateBlameGutterData`): seven equal spans from
 /// the oldest commit of the file, or three years ago, to now; 0 is the oldest.
 fn age_bucket(time: i64, oldest: i64, now: i64) -> usize {
-    let interval = ((now - oldest + 1) / BLAME_AGE_COLORS.len() as i64).max(1);
+    let interval = ((now - oldest + 1) / BLAME_AGE_COUNT as i64).max(1);
     let bucket = (time - oldest).max(0) / interval;
-    (bucket as usize).min(BLAME_AGE_COLORS.len() - 1)
+    (bucket as usize).min(BLAME_AGE_COUNT - 1)
 }
 
 /// Size of the blamed file; `None` leaves the error to `git blame`.
@@ -423,7 +423,7 @@ fn build_document(blame: Blame, path: &Path) -> BlameDocument {
             Some(commit) => Annotation {
                 label: label(commit, &line.origin.path, path),
                 group,
-                marker: Some(BLAME_AGE_COLORS[age_bucket(commit.author_time, oldest, now)]),
+                marker: Some(age_bucket(commit.author_time, oldest, now)),
             },
             None => Annotation {
                 label: String::new(),

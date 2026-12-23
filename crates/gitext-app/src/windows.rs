@@ -474,7 +474,7 @@ mod tests {
         let ctx = Context::default();
         ctx.set_embed_viewports(false);
         gitext_ui::fonts::install(&ctx);
-        gitext_ui::theme::apply(&ctx);
+        gitext_ui::theme::apply(&ctx, gitext_ui::theme::Theme::Light);
         let dir = std::env::temp_dir().join("gitextrust-no-such-repository");
         let info = RepoInfo {
             work_tree: dir.clone(),

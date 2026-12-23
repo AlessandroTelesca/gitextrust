@@ -40,7 +40,7 @@ use egui::{
 
 use crate::intraline;
 use crate::text_view::Annotations;
-use crate::theme::{metrics, palette};
+use crate::theme::{BLAME_AGE_COUNT, metrics, palette};
 use crate::widgets;
 
 /// Columns between tab stops (`IndentationSize = 4`,
@@ -690,6 +690,8 @@ pub(crate) struct Row<'a> {
     pub bg: Option<Color32>,
     /// Background across the line-number gutter.
     pub gutter_bg: Option<Color32>,
+    /// Line number colour on `gutter_bg`, if it is not the view's.
+    pub number_fg: Option<Color32>,
     pub numbers: [Option<u32>; 2],
     /// Char ranges of `text` on another background.
     pub marks: (&'a [Range<u32>], Color32),
@@ -761,6 +763,8 @@ impl Rows for DiffDocument {
             text: &line.text,
             bg,
             gutter_bg,
+            number_fg: matches!(line.kind, DiffLineKind::Added | DiffLineKind::Removed)
+                .then_some(p.line_number_changed_fg),
             numbers: [line.old_no, line.new_no],
             marks: (self.dim.get(&index).map_or(&[][..], Vec::as_slice), mark_bg),
             head: (line.kind == DiffLineKind::HunkHeader)
@@ -811,7 +815,7 @@ impl Metrics {
 fn measure(ui: &Ui, info: &RowsInfo, rows: &dyn Rows, options: &ViewOptions) -> Metrics {
     let font = FontId::monospace(metrics::DIFF_FONT_SIZE);
     let (row, cell) = ui.fonts_mut(|f| {
-        let sample = f.layout_no_wrap("M".repeat(100), font.clone(), Color32::BLACK);
+        let sample = f.layout_no_wrap("M".repeat(100), font.clone(), Color32::PLACEHOLDER);
         (f.row_height(&font).ceil(), sample.size().x / 100.0)
     });
     let annotations = rows.annotations().map_or(0.0, |a| {
@@ -1213,7 +1217,7 @@ fn paint(
             let color = if state.cursor == Some(line) || state.is_selected(line) {
                 p.line_number_selected_fg
             } else {
-                info.number_fg
+                row.number_fg.unwrap_or(info.number_fg)
             };
             // Left-aligned at the margin and at the middle of the rest
             // (`DiffViewerLineNumberControl.GetTwoColumnGeometry`).
@@ -1333,7 +1337,7 @@ fn paint_annotation(
     }
     if let Some(marker) = annotation.marker {
         let strip = Rect::from_x_y_ranges(rect.left()..=rect.left() + MARKER_WIDTH, rect.y_range());
-        painter.rect_filled(strip, 0.0, marker);
+        painter.rect_filled(strip, 0.0, p.blame_age[marker % BLAME_AGE_COUNT]);
     }
     if annotations.starts_block(line) && !annotation.label.is_empty() {
         let pos = pos2(rect.left() + MARKER_WIDTH + LABEL_PAD, rect.center().y);
@@ -1588,7 +1592,7 @@ mod tests {
                 move |ui, shown: &mut Shown| {
                     if !std::mem::replace(&mut installed, true) {
                         crate::fonts::install(ui.ctx());
-                        crate::theme::apply(ui.ctx());
+                        crate::theme::apply(ui.ctx(), crate::theme::Theme::Light);
                         ui.ctx().request_repaint();
                         return;
                     }

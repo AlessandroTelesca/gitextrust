@@ -17,7 +17,7 @@ use egui::{
 
 use crate::fonts;
 use crate::icons::{self, Icon};
-use crate::theme::{RefKind, lerp, metrics, palette};
+use crate::theme::{RefKind, icon_tint, lerp, metrics, palette};
 
 // ---------------------------------------------------------------------------------------------
 // Toolbar
@@ -145,11 +145,7 @@ fn toolbar_button_impl(
             (rect.center().y - metrics::ICON_SIZE / 2.0).round(),
         );
         let icon_rect = Rect::from_min_size(icon_pos, Vec2::splat(metrics::ICON_SIZE));
-        let tint = if enabled {
-            Color32::WHITE
-        } else {
-            Color32::from_white_alpha(90)
-        };
+        let tint = icon_tint(enabled);
         let texture = icons::texture(ui.ctx(), icon);
         painter.image(
             texture.id(),
@@ -929,11 +925,7 @@ fn paint_capsule(
 
     // Text.
     if layout.show_text && !text.is_empty() {
-        let text_color = if options.fill {
-            base
-        } else {
-            lerp(base, Color32::BLACK, 0.25)
-        };
+        let text_color = p.ref_label_text(kind, options.fill);
         let pos = pos2(
             capsule.left() + layout.text_x,
             (capsule.center().y - layout.galley.size().y / 2.0).round(),
@@ -979,7 +971,7 @@ mod tests {
     fn text_box_geometry(frameless: bool) -> (Rect, Rect) {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx);
-        crate::theme::apply(&ctx);
+        crate::theme::apply(&ctx, crate::theme::Theme::Light);
         let mut text = String::from("Hello");
         let mut boxr = Rect::NOTHING;
         let mut out = None;
@@ -1035,7 +1027,7 @@ mod tests {
     fn ref_label_is_findable_by_text() {
         let mut harness = Harness::new_ui(|ui| {
             crate::fonts::install(ui.ctx());
-            crate::theme::apply(ui.ctx());
+            crate::theme::apply(ui.ctx(), crate::theme::Theme::Light);
             ui.horizontal(|ui| {
                 ref_label(ui, "main", RefKind::Head);
                 ref_label(ui, "origin/main", RefKind::RemoteBranch);
@@ -1152,7 +1144,7 @@ mod tests {
         let mut f = Some(f);
         let mut harness = Harness::new_ui(move |ui| {
             crate::fonts::install(ui.ctx());
-            crate::theme::apply(ui.ctx());
+            crate::theme::apply(ui.ctx(), crate::theme::Theme::Light);
             if let Some(f) = f.take() {
                 f(ui.painter());
             }
@@ -1276,7 +1268,7 @@ mod tests {
     fn scroll_area_colours_only_the_bars() {
         let mut seen = None;
         let mut harness = Harness::new_ui(|ui| {
-            crate::theme::apply(ui.ctx());
+            crate::theme::apply(ui.ctx(), crate::theme::Theme::Light);
             let before = ui.style().visuals.clone();
             let mut inside = None;
             scroll_area(ui, ScrollArea::vertical().id_salt("t"), |ui| {
@@ -1313,7 +1305,7 @@ mod tests {
     fn splitter_panel_runs_and_restores_style() {
         let mut seen = None;
         let mut harness = Harness::new_ui(|ui| {
-            crate::theme::apply(ui.ctx());
+            crate::theme::apply(ui.ctx(), crate::theme::Theme::Light);
             let before = ui.style().visuals.widgets.hovered.fg_stroke;
             let mut inside = None;
             splitter_panel(ui, Panel::left("left"), |ui| {

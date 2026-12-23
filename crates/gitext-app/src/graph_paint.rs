@@ -107,7 +107,7 @@ mod tests {
         for i in 0..14u32 {
             assert_eq!(
                 lane_color(LaneColor::Slot(i)),
-                theme::LANE_COLORS[i as usize % theme::LANE_COLORS.len()]
+                palette().lanes[i as usize % theme::LANE_COLOR_COUNT]
             );
         }
         assert_eq!(
@@ -141,7 +141,7 @@ mod tests {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 23.0));
         let count = |row: &PaintRow| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                paint_graph_row(ui.painter(), rect, row, metrics, Color32::BLACK);
+                paint_graph_row(ui.painter(), rect, row, metrics, palette().text);
             });
             out.textures_delta.clear();
             out.shapes.len()

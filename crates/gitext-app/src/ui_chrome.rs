@@ -16,22 +16,17 @@ use egui::{
     PanelState, Popup, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Style, Ui,
     UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
-use gitext_ui::theme::{metrics, palette};
+use gitext_ui::theme::{icon_tint, metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
 use crate::artificial::{commit_button, is_artificial};
 use crate::branch_menu;
 use crate::branch_ops::BranchCommand;
 use crate::browse::Tab;
-use crate::config::PullAction;
+use crate::config::{PullAction, ThemeChoice};
 use crate::remote_ops::RemoteCommand;
 use crate::repo::{LoadState, RepoView, Tracking};
 use crate::{APP_TITLE, Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
-
-/// Build a [`Color32`] from `0xRRGGBB`.
-const fn rgb(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
 
 // ---------------------------------------------------------------------------------------------
 // Metrics and colours that are local to the chrome
@@ -59,12 +54,6 @@ const MENU_ARROW_SPACE: f32 = 18.0;
 const MENU_MIN_WIDTH: f32 = 180.0;
 /// Height of a dropdown separator (`Separator Height=6`, `:2227`).
 const MENU_SEPARATOR_HEIGHT: f32 = 6.0;
-/// Open top-level header: vertical gradient `#FCFCFC` to `#F8F8F8` with a `#808080` border
-/// (`GitExtensionsNativeMenuOpenBackgroundBrush` / `...OpenBorderBrush`, axaml:446-450).
-const MENU_OPEN_TOP: Color32 = rgb(0xFCFCFC);
-const MENU_OPEN_BOTTOM: Color32 = rgb(0xF8F8F8);
-const MENU_OPEN_BORDER: Color32 = rgb(0x808080);
-
 /// Width of the drop-down part of a toolbar split button.
 const SPLIT_ARROW_WIDTH: f32 = 9.0;
 /// Height of the combo/text boxes of the filter strip (`ItemHeight="23"`, `FilterToolBar.axaml`).
@@ -94,31 +83,14 @@ const DEFAULT_SPLIT_FRACTION: f32 = (metrics::REVISION_GRID_HEIGHT + metrics::CO
 const MIN_SPLIT_PANE: f32 = 60.0;
 const GRID_PANEL: &str = "revision_grid";
 
-/// Dashboard (`CommandsDialogs/BrowseDialog/DashboardControl/Dashboard.axaml:12-15`,
-/// `DashboardTheme.cs:17-27`).
-const DASH_LOGO_BG: Color32 = rgb(0x137AD4);
-const DASH_START_BG: Color32 = rgb(0xDBEBF8);
-const DASH_CONTRIBUTE_BG: Color32 = rgb(0xE6F1FA);
-const DASH_LINK_TEXT: Color32 = rgb(0x1E1E1E);
-/// `Color.DarkGoldenrod`, the link hover colour (`AccentedText`).
-const DASH_LINK_HOVER: Color32 = rgb(0xB8860B);
-/// `Color.DimGray`, section captions (`SecondaryHeadingText`).
-const DASH_CAPTION: Color32 = rgb(0x696969);
-/// `DashboardGroupHeadingBrush` (`UserRepositoriesList.axaml:22`).
-const DASH_HEADING: Color32 = rgb(0x003399);
 /// Fixed width of the left strip (`ColumnDefinitions="7.142857*,213,85.71428*,7.142857*"`).
 const DASH_STRIP_WIDTH: f32 = 213.0;
 const DASH_LOGO_HEIGHT: f32 = 68.0;
 /// `pnlHeader Height="73"` and the search box column (`ColumnDefinitions="445"`).
 const DASH_LIST_HEADER_HEIGHT: f32 = 73.0;
 const DASH_SEARCH_WIDTH: f32 = 445.0;
-/// The native search input of the Dashboard (`GitExtensionsNativeSearchInputTheme`,
-/// `GitExtensionsVisualParity.axaml:167-230`): a light rim, a white inner rim and an underline
-/// that grows from 1 px to 2 px with the focus; square corners, no hover state, text inset 2 px.
-const DASH_SEARCH_RIM: Color32 = rgb(0xECECEC);
-const DASH_SEARCH_INNER_RIM: Color32 = rgb(0xFFFFFF);
-const DASH_SEARCH_UNDERLINE: Color32 = rgb(0x838383);
-const DASH_SEARCH_UNDERLINE_FOCUS: Color32 = rgb(0x0067C0);
+/// Text inset of the native search input of the Dashboard; it has square corners and no hover
+/// state (`GitExtensionsVisualParity.axaml:167-230`).
 const DASH_SEARCH_INSET: i8 = 2;
 /// Left inset of the icon in a recent repository row.
 const RECENT_ICON_INSET: f32 = 8.0;
@@ -183,10 +155,10 @@ fn header_shape(rect: Rect, open: bool) -> Shape {
         let mut mesh = egui::Mesh::default();
         let uv = egui::epaint::WHITE_UV;
         for (pos, color) in [
-            (rect.left_top(), MENU_OPEN_TOP),
-            (rect.right_top(), MENU_OPEN_TOP),
-            (rect.right_bottom(), MENU_OPEN_BOTTOM),
-            (rect.left_bottom(), MENU_OPEN_BOTTOM),
+            (rect.left_top(), p.menu_open_top),
+            (rect.right_top(), p.menu_open_top),
+            (rect.right_bottom(), p.menu_open_bottom),
+            (rect.left_bottom(), p.menu_open_bottom),
         ] {
             mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
         }
@@ -196,7 +168,7 @@ fn header_shape(rect: Rect, open: bool) -> Shape {
             Shape::rect_stroke(
                 rect,
                 0.0,
-                Stroke::new(1.0, MENU_OPEN_BORDER),
+                Stroke::new(1.0, p.menu_open_border),
                 StrokeKind::Inside,
             ),
         ])
@@ -377,11 +349,7 @@ fn menu_row(
                 icons::texture(ui.ctx(), icon).id(),
                 icon_rect,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                if enabled {
-                    Color32::WHITE
-                } else {
-                    Color32::from_white_alpha(90)
-                },
+                icon_tint(enabled),
             );
         }
         let caption_pos = pos2(
@@ -504,6 +472,7 @@ pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Actio
                 bar_menu(ui, "Repository", |ui| {
                     repository_menu(ui, has_repo, actions);
                 });
+                bar_menu(ui, "View", |ui| view_menu(ui, app, actions));
                 bar_menu(ui, "Commands", |ui| commands_menu(ui, app, actions));
                 bar_menu(ui, "Plugins", |ui| {
                     stub_entries(ui, &[(Some(Icon::Settings), "Plugins settings...")]);
@@ -609,6 +578,35 @@ fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
         actions.push(Action::CloseRepo);
         ui.close();
     }
+}
+
+/// GE's View menu, so far only with the theme (which GE sets in its settings dialog).
+fn view_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
+    let chosen = app.appearance.choice();
+    for (choice, text) in [
+        (ThemeChoice::System, "System theme"),
+        (ThemeChoice::Light, "Light theme"),
+        (ThemeChoice::Dark, "Dark theme"),
+    ] {
+        if menu_radio(ui, text, choice == chosen).clicked() {
+            actions.push(Action::Theme(choice));
+            ui.close();
+        }
+    }
+}
+
+/// A dropdown item of a choice: the chosen one has a dot in the image column.
+fn menu_radio(ui: &mut Ui, text: &str, selected: bool) -> Response {
+    let response = menu_item(ui, None, text, None, true);
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, text));
+    if selected && ui.is_rect_visible(response.rect) {
+        let center = pos2(
+            response.rect.left() + MENU_ICON_X + metrics::ICON_SIZE / 2.0,
+            response.rect.center().y,
+        );
+        ui.painter().circle_filled(center, 3.0, palette().text);
+    }
+    response
 }
 
 fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
@@ -836,11 +834,7 @@ fn paint_split_button(
             icons::texture(ui.ctx(), icon).id(),
             icon_rect,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            if enabled {
-                Color32::WHITE
-            } else {
-                Color32::from_white_alpha(90)
-            },
+            icon_tint(enabled),
         );
         if let Some(galley) = galley {
             painter.galley(
@@ -1430,11 +1424,7 @@ fn tab_header(ui: &mut Ui, icon: Icon, text: &str, selected: bool) -> Response {
         icons::texture(ui.ctx(), icon).id(),
         icon_rect,
         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-        if enabled {
-            Color32::WHITE
-        } else {
-            Color32::from_white_alpha(90)
-        },
+        icon_tint(enabled),
     );
     painter.galley(
         pos2(
@@ -1549,9 +1539,9 @@ fn dashboard_link(ui: &mut Ui, icon: Option<Icon>, text: &str, enabled: bool) ->
         let color = if !enabled {
             palette().text_muted
         } else if response.hovered() || response.has_focus() {
-            DASH_LINK_HOVER
+            palette().dash_link_hover
         } else {
-            DASH_LINK_TEXT
+            palette().dash_link_text
         };
         let painter = ui.painter();
         if let Some(icon) = icon {
@@ -1562,11 +1552,7 @@ fn dashboard_link(ui: &mut Ui, icon: Option<Icon>, text: &str, enabled: bool) ->
                     Vec2::splat(metrics::ICON_SIZE),
                 ),
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                if enabled {
-                    Color32::WHITE
-                } else {
-                    Color32::from_white_alpha(90)
-                },
+                icon_tint(enabled),
             );
         }
         painter.galley(
@@ -1594,7 +1580,7 @@ fn recent_row(ui: &mut Ui, text: &str) -> Response {
         let painter = ui.painter();
         // `DashboardRepositoryHoverBrush` (`UserRepositoriesList.axaml:12`).
         if response.hovered() || response.has_focus() {
-            painter.rect_filled(rect, 0.0, DASH_START_BG);
+            painter.rect_filled(rect, 0.0, palette().dash_row_hover_bg);
         }
         painter.image(
             icons::texture(ui.ctx(), Icon::RecentRepos).id(),
@@ -1603,12 +1589,12 @@ fn recent_row(ui: &mut Ui, text: &str) -> Response {
                 Vec2::splat(metrics::ICON_SIZE),
             ),
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            Color32::WHITE,
+            icon_tint(true),
         );
         painter.galley(
             pos2(rect.left() + 32.0, rect.center().y - galley.size().y / 2.0),
             galley,
-            DASH_LINK_TEXT,
+            palette().dash_link_text,
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1635,15 +1621,16 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let start = Rect::from_min_max(logo.left_bottom(), pos2(strip.right(), contribute_top));
     let contribute = Rect::from_min_max(pos2(strip.left(), contribute_top), strip.max);
     let painter = ui.painter();
-    painter.rect_filled(logo, 0.0, DASH_LOGO_BG);
-    painter.rect_filled(start, 0.0, DASH_START_BG);
-    painter.rect_filled(contribute, 0.0, DASH_CONTRIBUTE_BG);
+    let p = palette();
+    painter.rect_filled(logo, 0.0, p.dash_logo_bg);
+    painter.rect_filled(start, 0.0, p.dash_start_bg);
+    painter.rect_filled(contribute, 0.0, p.dash_contribute_bg);
     painter.text(
         pos2(logo.left() + 20.0, logo.center().y - 4.0),
         Align2::LEFT_CENTER,
         APP_TITLE,
         FontId::new(22.0, FontFamily::Proportional),
-        Color32::WHITE,
+        p.dash_logo_fg,
     );
 
     // Start: create / open / clone (only Open works yet).
@@ -1668,7 +1655,7 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
             ))
             .layout(Layout::top_down(Align::Min)),
         |ui| {
-            ui.label(RichText::new("Contribute").color(DASH_CAPTION));
+            ui.label(RichText::new("Contribute").color(palette().dash_caption));
             ui.add_space(8.0);
             if dashboard_link(ui, Some(Icon::Branch), "Develop", true).clicked() {
                 open_url(DASH_REPO_URL);
@@ -1696,7 +1683,7 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
             ui.label(
                 RichText::new("Recent repositories")
                     .size(22.0)
-                    .color(DASH_HEADING),
+                    .color(palette().dash_heading),
             );
         },
     );
@@ -1709,7 +1696,7 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
         ),
     );
     let p = palette();
-    ui.painter().rect_filled(search_rect, 0.0, p.window_bg);
+    ui.painter().rect_filled(search_rect, 0.0, p.input_bg);
     let search_id = Id::unique("dashboard_search");
     let mut edit = widgets::text_box_frameless(&mut app.dashboard_search)
         .frame(Frame::NONE.inner_margin(Margin::same(DASH_SEARCH_INSET)))
@@ -1723,16 +1710,16 @@ fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let mut search_ui = ui.new_child(UiBuilder::new().max_rect(search_rect));
     let resp = search_ui.add(edit).accessible_name("Search repositories");
     for (rect, rim) in [
-        (search_rect, DASH_SEARCH_RIM),
-        (search_rect.shrink(1.0), DASH_SEARCH_INNER_RIM),
+        (search_rect, p.dash_search_rim),
+        (search_rect.shrink(1.0), p.dash_search_inner_rim),
     ] {
         ui.painter()
             .rect_stroke(rect, 0.0, Stroke::new(1.0, rim), StrokeKind::Inside);
     }
     let (underline, height) = if resp.has_focus() {
-        (DASH_SEARCH_UNDERLINE_FOCUS, 2.0)
+        (p.dash_search_underline_focus, 2.0)
     } else {
-        (DASH_SEARCH_UNDERLINE, 1.0)
+        (p.dash_search_underline, 1.0)
     };
     ui.painter().rect_filled(
         Rect::from_min_max(

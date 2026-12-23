@@ -38,8 +38,9 @@ pub struct Annotation {
     /// Lines of the same origin (commit) share a group. A label starts each block, and pointing
     /// at a line highlights every line of its group.
     pub group: u64,
-    /// Colour of the strip at the left edge, e.g. one of [`crate::theme::BLAME_AGE_COLORS`].
-    pub marker: Option<Color32>,
+    /// Age of the line for the strip at the left edge: an index into
+    /// [`crate::theme::Palette::blame_age`]. An index, not a colour: the theme can change.
+    pub marker: Option<usize>,
 }
 
 /// The annotations of a [`TextDocument`] with what the column needs to paint them.
@@ -153,6 +154,7 @@ impl Rows for TextDocument {
             text: &self.lines[line],
             bg: None,
             gutter_bg: None,
+            number_fg: None,
             numbers: [u32::try_from(line + 1).ok(), None],
             marks: (&[], Color32::TRANSPARENT),
             head: None,
@@ -242,7 +244,7 @@ mod tests {
         Annotation {
             label: label.into(),
             group,
-            marker: Some(crate::theme::BLAME_AGE_COLORS[3]),
+            marker: Some(3),
         }
     }
 

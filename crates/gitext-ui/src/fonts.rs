@@ -141,7 +141,7 @@ mod kittest_tests {
             f.layout_no_wrap(
                 "Git Extensions".to_owned(),
                 FontId::new(12.0, family),
-                egui::Color32::BLACK,
+                egui::Color32::PLACEHOLDER,
             )
             .size()
             .x
@@ -159,7 +159,7 @@ mod kittest_tests {
         let default_mono = text_width(&ctx, FontFamily::Monospace);
 
         install(&ctx);
-        crate::theme::apply(&ctx);
+        crate::theme::apply(&ctx, crate::theme::Theme::Light);
         harness.run();
 
         let families = ctx.fonts(|f| f.families());
@@ -182,7 +182,7 @@ mod kittest_tests {
                 f.layout_no_wrap(
                     s.to_owned(),
                     FontId::new(12.0, FontFamily::Monospace),
-                    egui::Color32::BLACK,
+                    egui::Color32::PLACEHOLDER,
                 )
                 .size()
                 .x
