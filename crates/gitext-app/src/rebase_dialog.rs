@@ -735,14 +735,15 @@ pub(crate) fn cut_warning(state: &OperationState) -> String {
 #[derive(Clone, Debug)]
 pub(crate) struct Cut {
     pub(crate) own: Option<OwnCut>,
-    pub(crate) warning: String,
+    /// `None` where the step made its commit.
+    pub(crate) warning: Option<String>,
 }
 
 /// Read after a command was cancelled; `None` if no step of a rebase was cut off.
 pub(crate) fn cut(runner: &GitRunner) -> Option<Cut> {
     let state = operation_state(runner).ok().flatten()?;
-    state.interrupted.then(|| Cut {
+    (state.interrupted || state.unsettled).then(|| Cut {
         own: OwnCut::read(runner),
-        warning: cut_warning(&state),
+        warning: state.interrupted.then(|| cut_warning(&state)),
     })
 }

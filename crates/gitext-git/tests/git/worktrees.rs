@@ -1,7 +1,6 @@
 //! Linked work trees.
 
 use std::io::ErrorKind;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use gitext_git::{
@@ -83,15 +82,9 @@ fn adding_and_listing() {
     assert!(find(&from_there, &fresh).current && !from_there[0].current);
 
     // A git without `-z` says the same, as long as no path has a line break.
-    let bin = tempfile::tempdir().unwrap();
-    let fake = bin.path().join("git");
-    std::fs::write(
-        &fake,
-        "#!/bin/sh\nfor a; do [ \"$a\" = -z ] && exit 129; done\nexec git \"$@\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let old = list_worktrees(&runner.clone().with_program(&fake)).unwrap();
+    let shim = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/git/git-shim.sh");
+    let without_z = runner.clone().with_program(shim);
+    let old = list_worktrees(&without_z.with_env("GITEXT_SHIM_NO_Z", "1")).unwrap();
     assert_eq!(old.len(), 4);
     assert_eq!(find(&old, &detached), find(&list, &detached));
     assert_eq!(find(&old, &existing), find(&list, &existing));

@@ -8877,6 +8877,30 @@ impl Elsewhere {
         this
     }
 
+    /// `git rebase -i main`, held in the editor of a `reword` of its first step, whose commit
+    /// it has made by then.
+    fn reword(dir: &Path) -> Self {
+        let child = Command::new("git")
+            .args(["rebase", "-q", "-i", "main"])
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_SEQUENCE_EDITOR", "sed -i '1s/^pick/reword/'")
+            .env("GIT_EDITOR", "sh -c 'touch .git/in-editor; exec sleep 60'")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let this = Self(child);
+        let start = std::time::Instant::now();
+        while !dir.join(".git/in-editor").exists() {
+            assert!(start.elapsed().as_secs() < 30, "the editor");
+            std::thread::yield_now();
+        }
+        this
+    }
+
     fn is_running(&mut self) -> bool {
         self.0.try_wait().unwrap().is_none()
     }
@@ -9579,5 +9603,184 @@ fn the_remotes_dialog_is_refused_while_a_stash_command_runs() {
             !has(h, Role::Button, "Save changes")
         });
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_step_another_program_has_committed_is_taken_over_only_after_a_question() {
+    let dir = make_rebase_repo("rb-unsettled");
+    let mut other = Elsewhere::reword(&dir);
+    let done = std::fs::read(dir.join(".git/rebase-merge/done")).unwrap();
+    let mut h = open_ops(&dir);
+
+    // Cancel is the default of each.
+    click(&mut h, Role::Button, "Continue");
+    label_with(&mut h, ELSEWHERE);
+    dismiss(&mut h, "Continue here", Key::Enter);
+    click(&mut h, Role::Button, "Skip");
+    label_with(&mut h, ELSEWHERE);
+    dismiss(&mut h, "Skip commit", Key::Enter);
+    click(&mut h, Role::Button, "Abort");
+    let text = label_with(&mut h, ELSEWHERE);
+    assert!(text.contains("Abort the rebase?"), "{text}");
+    dismiss(&mut h, "Abort the rebase", Key::Enter);
+    assert!(other.is_running());
+    assert_eq!(
+        std::fs::read(dir.join(".git/rebase-merge/done")).unwrap(),
+        done
+    );
+
+    drop(other);
+    click(&mut h, Role::Button, "Continue");
+    click(&mut h, Role::Button, "Continue here");
+    rebase_report(&mut h);
+    assert_eq!(series_of(&dir).len(), 3);
+    assert_no_rebase_state(&dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_own_cancel_after_the_commit_of_a_step_is_continued_without_a_question() {
+    let dir = make_rebase_repo("rb-own-unsettled");
+    hook(
+        &dir.join(".git/hooks"),
+        "post-commit",
+        "touch .git/in-hook; exec sleep 60",
+    );
+    let mut h = open_ops(&dir);
+    rebase_on_row(&mut h, "Main moves", "Selected commit");
+    click(&mut h, Role::Button, "Yes");
+    wait_until(&mut h, "the hook", |_| dir.join(".git/in-hook").exists());
+    click(&mut h, Role::Button, "Abort");
+    wait_until(&mut h, "the cancel", |app| {
+        !app.is_operation_busy() && app.process_log().is_some_and(|l| l.contains("Aborted"))
+    });
+    click(&mut h, Role::Button, "OK");
+    h.run();
+    std::fs::remove_file(dir.join(".git/hooks/post-commit")).unwrap();
+
+    click(&mut h, Role::Button, "Continue");
+    rebase_report(&mut h);
+    assert_eq!(series_of(&dir), ["One", "Two", "Three"].map(rewritten));
+    assert_no_rebase_state(&dir);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_cut_off_step_without_a_commit_offers_no_skip() {
+    let dir = make_rebase_repo("rb-no-skip");
+    let stop = "sequence.editor=sed -i '1i break'";
+    run(&dir, &["-c", stop, "rebase", "-q", "-i", "main"]);
+    // As if a `label` after the stop had been cut off.
+    let done = dir.join(".git/rebase-merge/done");
+    let steps = std::fs::read_to_string(&done).unwrap();
+    std::fs::write(&done, steps + "label here\n").unwrap();
+    let mut h = open_ops(&dir);
+    label_with(&mut h, "stopped in the middle of the step that was cut off");
+    assert!(has(&h, Role::Button, "Continue"));
+    assert!(has(&h, Role::Button, "Abort"));
+    assert!(!has(&h, Role::Button, "Skip"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_left_panel_rebases_onto_a_branch_and_a_tag_and_names_the_branch_up_to_date() {
+    let dir = make_rebase_repo("rb-panel");
+    run(&dir, &["tag", "onto-here", "main"]);
+    let old = commit_of(&dir, "topic");
+    let mut h = open_ops(&dir);
+    for (node, item) in [
+        ("refs/heads/main", "Rebase current branch on this branch..."),
+        (
+            "refs/tags/onto-here",
+            "Rebase current branch on this tag revision...",
+        ),
+    ] {
+        run(&dir, &["reset", "-q", "--hard", &old]);
+        key(&mut h, Key::F5);
+        wait_until(&mut h, "the history", loaded);
+        h.run();
+        if node.starts_with("refs/tags/") {
+            click(&mut h, Role::TreeItem, "Tags");
+        }
+        pick_from_menu(&mut h, Role::TreeItem, node, item);
+        wait_for_label(&mut h, Role::Button, "Rebase");
+        h.run();
+        click(&mut h, Role::Button, "Rebase");
+        rebase_report(&mut h);
+        assert_eq!(series_of(&dir), ["One", "Two", "Three"].map(rewritten));
+    }
+
+    pick_from_menu(
+        &mut h,
+        Role::TreeItem,
+        "refs/heads/main",
+        "Rebase current branch on this branch...",
+    );
+    wait_for_label(&mut h, Role::Button, "Rebase");
+    h.run();
+    click(&mut h, Role::Button, "Rebase");
+    let text = close_message(&mut h);
+    assert_eq!(
+        text,
+        "Current branch topic is up to date.\nNothing to rebase."
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// git lets all of these through, from a rebase or a merge started in a terminal too.
+#[test]
+fn nothing_else_is_checked_out_while_an_operation_is_in_progress() {
+    let dir = make_rebase_repo("rb-no-checkout");
+    run(&dir, &["branch", "-q", "other", "main~1"]);
+    run(&dir, &["tag", "base", "main~1"]);
+    let stop = "sequence.editor=sed -i '1i break'";
+    run(&dir, &["-c", stop, "rebase", "-q", "-i", "main"]);
+    let head = commit_of(&dir, "HEAD");
+    let mut h = open_ops(&dir);
+    let refused = |h: &mut Harness<'_, GitExtApp>, operation: &str| {
+        let text = close_message(h);
+        assert!(
+            text.starts_with(&format!("A {operation} is in progress")),
+            "{text}"
+        );
+        assert!(text.contains("Continue or Abort in the bar"), "{text}");
+        h.run();
+        if has(h, Role::Button, "Close") {
+            click(h, Role::Button, "Close");
+        }
+        h.run();
+    };
+
+    double_click(&mut h, (Role::TreeItem, "refs/heads/other"));
+    refused(&mut h, "rebase");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    replace_text(&mut h, "Branch name", "new");
+    click(&mut h, Role::Button, "Create branch");
+    refused(&mut h, "rebase");
+    click(&mut h, Role::TreeItem, "Tags");
+    let item = "Checkout tag revision...";
+    pick_from_menu(&mut h, Role::TreeItem, "refs/tags/base", item);
+    wait_for_label(&mut h, Role::Button, "Checkout");
+    h.run();
+    click(&mut h, Role::Button, "Checkout");
+    refused(&mut h, "rebase");
+    assert_eq!(head_branch(&dir), "HEAD");
+    assert_eq!(commit_of(&dir, "HEAD"), head);
+    assert_eq!(branches(&dir), ["main", "other", "topic"]);
+
+    // A merge without a conflict: git would drop it.
+    run(&dir, &["rebase", "--abort"]);
+    run(&dir, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
+    key(&mut h, Key::F5);
+    wait_until(&mut h, "the history", loaded);
+    h.run();
+    double_click(&mut h, (Role::TreeItem, "refs/heads/other"));
+    wait_for_label(&mut h, Role::Button, "Checkout");
+    h.run();
+    click(&mut h, Role::Button, "Checkout");
+    refused(&mut h, "merge");
+    assert_eq!(head_branch(&dir), "topic");
+    assert!(git_keeps(&dir, "MERGE_HEAD"));
     let _ = std::fs::remove_dir_all(dir);
 }

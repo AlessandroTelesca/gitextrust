@@ -13,10 +13,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::{Context, ViewportId};
 use gitext_git::{
-    CheckoutTarget, GitError, GitRunner, LocalChanges, ObjectId, Orphan, RefFilter, RefsSnapshot,
-    RemoteCheckoutNames, StatusOptions, checkout, create_branch, delete_branches, is_merged,
-    merge_base, remote_checkout_names, rename_branch, stash_pop, status, validate_branch_name,
-    validate_rename,
+    CheckoutTarget, GitError, GitRunner, LocalChanges, ObjectId, Operation, Orphan, RefFilter,
+    RefsSnapshot, RemoteCheckoutNames, StatusOptions, checkout, create_branch, delete_branches,
+    is_merged, merge_base, operation_state, remote_checkout_names, rename_branch, stash_pop,
+    status, validate_branch_name, validate_rename,
 };
 use gitext_ui::Icon;
 
@@ -228,7 +228,35 @@ fn reset_warning(
     )))
 }
 
+/// git lets a checkout through in the middle of most operations, which then go on wherever it
+/// led, or are gone. Why nothing else is checked out now, if one is in progress, also one started
+/// in a terminal. Asked on the worker thread, right before the checkout.
+fn checkout_refusal(runner: &GitRunner) -> Result<Option<String>, GitError> {
+    Ok(operation_state(runner)?.map(|state| {
+        let name = state.operation.name();
+        let way = if state.operation == Operation::Am {
+            "Continue or abort it with \"git am\" in a terminal first."
+        } else if state.unstarted {
+            "Forget it first, with Abort in the bar above the history."
+        } else {
+            "Finish it first, with Continue or Abort in the bar above the history."
+        };
+        let article = if state.operation == Operation::Am {
+            "An"
+        } else {
+            "A"
+        };
+        format!(
+            "{article} {name} is in progress: checking out something else now would disturb it. \
+             {way}"
+        )
+    }))
+}
+
 fn run_checkout(runner: &GitRunner, request: CheckoutRequest) -> Result<Event, GitError> {
+    if let Some(why) = checkout_refusal(runner)? {
+        return Ok(Event::Failed("Checkout branch", why, None));
+    }
     if let CheckoutTarget::Remote {
         new_local: Some(local),
         reset: false,
@@ -289,10 +317,17 @@ fn perform(runner: &GitRunner, request: Request) -> Event {
         } => match validate_branch_name(runner, &name) {
             Err(reason) => Ok(Event::NameRefused(name, reason)),
             Ok(_) => {
-                let refused = match orphan {
-                    Orphan::ClearFiles => changes_an_orphan_would_drop(runner),
-                    Orphan::No | Orphan::KeepFiles => Ok(None),
+                // An orphan branch is always checked out.
+                let busy = if checkout || orphan != Orphan::No {
+                    checkout_refusal(runner)
+                } else {
+                    Ok(None)
                 };
+                let refused = busy.and_then(|busy| match (busy, orphan) {
+                    (Some(why), _) => Ok(Some(why)),
+                    (None, Orphan::ClearFiles) => changes_an_orphan_would_drop(runner),
+                    (None, Orphan::No | Orphan::KeepFiles) => Ok(None),
+                });
                 refused.and_then(|refused| match refused {
                     Some(text) => Ok(Event::Failed(title, text, None)),
                     None => create_branch(runner, &name, &start, checkout, orphan)

@@ -284,6 +284,8 @@ impl Case {
         // An `edit` that made its commit is where git would have stopped.
         let edit = target.command == TodoCommand::Edit;
         assert_eq!(state.editing, done && edit, "{case}: {state:?}");
+        // Its commit is made and not recorded; the library has made a stop of an `edit`.
+        assert_eq!(state.unsettled, done && !edit, "{case}: {state:?}");
 
         match action {
             Action::Abort => {

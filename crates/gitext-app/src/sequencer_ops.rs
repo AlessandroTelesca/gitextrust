@@ -229,7 +229,7 @@ fn run_job(
         Ok(r) if r.state.is_none() && r.outcome != GitOutcome::Failed => {
             old.and_then(|old| old.report(runner))
         }
-        Err(GitError::Cancelled) => rebase_dialog::cut(runner).map(|c| {
+        Err(GitError::Cancelled) => rebase_dialog::cut(runner).and_then(|c| {
             cut = c.own;
             c.warning
         }),
@@ -320,14 +320,19 @@ struct Read {
 }
 
 enum Question {
-    Abort(Box<OperationState>, Vec<String>),
+    Abort {
+        state: Box<OperationState>,
+        files: Vec<String>,
+        /// The rebase may still be running in another program.
+        elsewhere: bool,
+    },
     Skip {
         state: Box<OperationState>,
         files: Vec<String>,
         /// The rebase may still be running in another program.
         elsewhere: bool,
     },
-    /// Continue an interrupted rebase which this app did not cut off.
+    /// Continue a rebase with an unfinished step which this app did not cut off.
     Elsewhere(Box<Job>),
     Quit(Box<OperationState>),
     /// Abort or skip would drop changes staged before the operation.
@@ -590,7 +595,8 @@ impl SequencerOps {
         };
         let protect = state.staged_before && !state.unstarted;
         // git's files do not tell a cut step from one another program is running right now.
-        let elsewhere = state.interrupted && (cut.is_none() || cut != self.own_cut);
+        let unfinished = state.interrupted || state.unsettled;
+        let elsewhere = unfinished && (cut.is_none() || cut != self.own_cut);
         match verb {
             Verb::Continue if state.conflicts => {
                 session.question = Some(Question::Resolve {
@@ -631,7 +637,13 @@ impl SequencerOps {
                     elsewhere,
                 });
             }
-            Verb::Abort => session.question = Some(Question::Abort(Box::new(state), files)),
+            Verb::Abort => {
+                session.question = Some(Question::Abort {
+                    state: Box::new(state),
+                    files,
+                    elsewhere,
+                });
+            }
             Verb::Quit => session.question = Some(Question::Quit(Box::new(state))),
         }
     }
@@ -806,7 +818,10 @@ impl SequencerOps {
             self.runner.close_window();
         }
         if up_to_date {
-            let text = "Current branch a is up to date.\nNothing to rebase.".to_owned();
+            // git's own line names the branch, or HEAD.
+            let mut lines = result.result.output_log.lines();
+            let said = lines.rfind(|l| l.contains("is up to date"));
+            let text = format!("{}\nNothing to rebase.", said.unwrap_or_default().trim());
             out.message = Some(("Rebase", text, Icon::Information));
         } else if let Some(note) = &done.note
             && result.outcome != GitOutcome::Conflicts
@@ -1040,7 +1055,7 @@ impl SequencerOps {
             }
             Some(Question::DiscardTodo) if first => self.close_todo(),
             Some(Question::Elsewhere(job)) if first => self.start(*job, out),
-            Some(Question::Abort(state, _)) if first => {
+            Some(Question::Abort { state, .. }) if first => {
                 let job = Job::Abort(state.operation, StagedWork::Protect);
                 self.start(job, out);
             }
@@ -1161,7 +1176,7 @@ fn read_now(runner: &gitext_git::GitRunner) -> gitext_git::Result<Read> {
                 .map(|e| e.path.display().to_string())
                 .collect();
         }
-        if s.interrupted {
+        if s.interrupted || s.unsettled {
             cut = OwnCut::read(runner);
         }
     }
@@ -1260,11 +1275,18 @@ fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
             let buttons = [("Continue here", true), ("Cancel", true)];
             choose("Continue rebase", ELSEWHERE, Icon::Warning, &buttons, 1)
         }
-        Question::Abort(state, files) => {
+        Question::Abort {
+            state,
+            files,
+            elsewhere,
+        } => {
             let title = format!("Abort {}", state.operation.name());
             let button = format!("Abort the {}", state.operation.name());
             let buttons = [(button.as_str(), true), ("Cancel", true)];
-            let text = abort_text(state, files);
+            let mut text = abort_text(state, files);
+            if *elsewhere {
+                text = format!("{ELSEWHERE}\n\n{text}");
+            }
             choose(&title, &text, Icon::Warning, &buttons, 1)
         }
         Question::Skip {

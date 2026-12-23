@@ -143,6 +143,11 @@ pub struct OperationState {
     /// step is not part of [`remaining_todo`](crate::remaining_todo). Told from git's files, so
     /// also for a rebase started elsewhere; a user's `exec` that was cut off counts as failed.
     pub interrupted: bool,
+    /// A step of a rebase made its commit, and git has not recorded it: the rebase was cancelled
+    /// or killed right then, **or another program is still in that step** (`git rebase` in a
+    /// terminal with the editor open for a `reword`). git's files do not tell which. Ask before
+    /// [`continue_operation`], [`skip_operation`] or [`abort_operation`] take it over.
+    pub unsettled: bool,
 }
 
 /// What [`abort_operation`] and [`skip_operation`] may do with changes that were staged before
@@ -662,6 +667,7 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         unstarted: false,
         partly_changed: false,
         interrupted: false,
+        unsettled: false,
     };
     // Whether the current step commits something that could turn out to be empty.
     let mut applying = false;
@@ -701,9 +707,12 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
                         ..
                     }
                 );
-            } else if cut.edit_made() {
-                state.editing = true;
-                state.current = cut.current();
+            } else {
+                state.unsettled = true;
+                if cut.edit_made() {
+                    state.editing = true;
+                    state.current = cut.current();
+                }
             }
         }
     } else if files.rebase_apply.is_dir() {
@@ -1297,6 +1306,14 @@ fn continue_not_applied(
 /// (half a checkout, staged changes that are not its result, or that this git cannot tell to be
 /// its result), the call is refused with the reason, which names the commit; nothing is changed
 /// then.
+///
+/// Refused too, as [`skip_operation`] is, where HEAD is no longer the operation's: git itself would
+/// go on there and change what is checked out. A rebase works on a detached HEAD, so not on a
+/// branch, nor where HEAD was checked out elsewhere since (as its reflog tells; commits, amends
+/// and resets made at a stop are kept). A cut off `squash` or `fixup` needs HEAD to be the commit
+/// it melds into. A series of picks or reverts not after another branch was checked out. A
+/// [message](ContinueOptions::message) is refused for a commit that more `squash` or `fixup`
+/// steps go into, as git would drop it.
 pub fn continue_operation(
     runner: &GitRunner,
     operation: Operation,
@@ -1632,6 +1649,8 @@ fn protect(state: &OperationState, staged: StagedWork) -> Result<()> {
 ///
 /// An [interrupted](OperationState::interrupted) rebase skips the commit of the step that was
 /// cut off; a step without a commit (`label`, `reset`, ...) cannot be skipped.
+///
+/// Refused where HEAD is no longer the operation's, as [`continue_operation`] is.
 pub fn skip_operation(
     runner: &GitRunner,
     operation: Operation,
@@ -1689,7 +1708,8 @@ pub fn skip_operation(
 /// forgotten (`rebase --quit`): index and work tree stay, an autostash goes into the stash list.
 /// The log says if the work tree [may be partly changed](OperationState::partly_changed). If
 /// HEAD is left detached at a partly rebased commit (git's `apply` backend, started elsewhere),
-/// the outcome is [`Outcome::Failed`] and the log says where the branch was.
+/// the outcome is [`Outcome::Failed`] and the log says where the branch was. Refused for a
+/// rebase of a detached HEAD while a branch is checked out, which git would reset.
 pub fn abort_operation(
     runner: &GitRunner,
     operation: Operation,

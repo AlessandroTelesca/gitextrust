@@ -532,8 +532,8 @@ impl Done {
             title = "Pull not finished";
             parts.push(text);
         }
-        if let Some(cut) = &self.cut {
-            parts.push(&cut.warning);
+        if let Some(warning) = self.cut.as_ref().and_then(|c| c.warning.as_deref()) {
+            parts.push(warning);
         }
         if self.stash_kept {
             title = "Auto stash";
