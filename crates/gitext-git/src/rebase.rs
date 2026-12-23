@@ -250,7 +250,7 @@ pub struct TodoList {
 }
 
 /// The quoted path of a file in `dir`, without the closing quote and the file name.
-fn quoted_prefix(dir: &Path) -> Vec<u8> {
+pub(crate) fn quoted_prefix(dir: &Path) -> Vec<u8> {
     let mut path = dir.as_os_str().as_bytes().to_vec();
     path.push(b'/');
     let mut quoted = sh_quote(&path);
@@ -263,7 +263,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// The number in `<prefix><n><suffix>'` of a line.
-fn marker(line: &[u8], prefix: &[u8], suffix: &str) -> Option<u32> {
+pub(crate) fn marker(line: &[u8], prefix: &[u8], suffix: &str) -> Option<u32> {
     let mut rest = line;
     while let Some(at) = find(rest, prefix) {
         rest = &rest[at + prefix.len()..];
@@ -275,11 +275,11 @@ fn marker(line: &[u8], prefix: &[u8], suffix: &str) -> Option<u32> {
     None
 }
 
-const BEFORE: &[u8] = b"exec git rev-parse -q --verify HEAD";
-const CHECK: &[u8] = b"exec test \"$(git rev-parse -q --verify HEAD)\" != \"$(cat -- ";
-const AMEND: &[u8] = b"exec test \"$(git rev-parse -q --verify HEAD^)\" != \"$(cat -- ";
+pub(crate) const BEFORE: &[u8] = b"exec git rev-parse -q --verify HEAD";
+pub(crate) const CHECK: &[u8] = b"exec test \"$(git rev-parse -q --verify HEAD)\" != \"$(cat -- ";
+pub(crate) const AMEND: &[u8] = b"exec test \"$(git rev-parse -q --verify HEAD^)\" != \"$(cat -- ";
 
-fn parse_line(line: &str) -> Result<TodoItem> {
+pub(crate) fn parse_line(line: &str) -> Result<TodoItem> {
     use TodoCommand as C;
     let bad = || GitError::Parse(format!("todo line: {line}"));
     let (word, mut rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -349,7 +349,7 @@ fn parse_line(line: &str) -> Result<TodoItem> {
 }
 
 /// The lines of a todo file that are steps.
-fn steps(file: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn steps(file: &[u8]) -> impl Iterator<Item = &[u8]> {
     file.split(|&b| b == b'\n')
         .map(|line| line.trim_ascii())
         // Every command is a lower case word; whatever else is a comment, and what begins one
@@ -528,6 +528,11 @@ fn render(items: &[TodoItem], dir: &Path, committer_date_is_author_date: bool) -
                 line.extend(sh_quote(skipped.as_os_str().as_bytes()));
                 line.extend_from_slice(b" || ");
             }
+            // Says when the amend is through: one that was cut off is run again.
+            let ran = sh_quote(dir.join(format!("{number}.ran")).as_os_str().as_bytes());
+            line.extend_from_slice(b"{ rm -f -- ");
+            line.extend_from_slice(&ran);
+            line.extend_from_slice(b"; ");
             if committer_date_is_author_date {
                 line.extend_from_slice(
                     b"GIT_COMMITTER_DATE=\"$(git log -1 --no-show-signature --format=%aD)\" ",
@@ -538,6 +543,9 @@ fn render(items: &[TodoItem], dir: &Path, committer_date_is_author_date: bool) -
                   --cleanup=whitespace -F ",
             );
             line.extend(sh_quote(file.as_os_str().as_bytes()));
+            line.extend_from_slice(b"; s=$?; : >");
+            line.extend_from_slice(&ran);
+            line.extend_from_slice(b"; exit $s; }");
             add(&line);
             number += 1;
         }

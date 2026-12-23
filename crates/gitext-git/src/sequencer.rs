@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use crate::branch::resolve_commit;
 use crate::conflicts::list_conflicts;
 use crate::error::{GitError, Result};
+use crate::interrupted;
 use crate::object_id::ObjectId;
 use crate::progress::ProgressEvent;
 use crate::rebase::{self, MESSAGE_DIR};
@@ -80,16 +81,19 @@ pub struct RebaseProgress {
 /// | [`not_applied`](Self::not_applied) | runs the step, once the files are out of the way | gives the step up | yes | yes |
 /// | [`editing`](Self::editing), or stopped without any of these | yes | rebase, pick, revert | yes | not for a rebase |
 /// | [`unstarted`](Self::unstarted) | no | no | yes: only forgets it | no |
+/// | [`interrupted`](Self::interrupted) | runs the step, or refuses with the reason | gives its commit up; refused for a step without one | yes | not for a rebase |
 ///
 /// [`staged_before`](Self::staged_before): skip and abort ask first ([`StagedWork`]).
 /// [`partly_changed`](Self::partly_changed): warn that the work tree may hold half of a checkout.
+/// Skip and abort then discard the changes to tracked files.
 /// [`Operation::Am`] is only shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationState {
     /// Which one. A rebase wins over the merge or cherry-pick it may be in the middle of.
     pub operation: Operation,
     /// The commit being applied; for a merge the (first) merged commit. `None` between two
-    /// steps (rebase `break`), or once the user committed it by hand.
+    /// steps (rebase `break`), or once the user committed it by hand. For an
+    /// [interrupted](Self::interrupted) rebase the commit of the step that was cut off.
     pub current: Option<ObjectId>,
     /// Subject of [`current`](Self::current).
     pub subject: Option<String>,
@@ -126,9 +130,17 @@ pub struct OperationState {
     pub unstarted: bool,
     /// An [unstarted](Self::unstarted) rebase whose work tree differs from HEAD, and which is not
     /// what reading a todo list left: git may have been stopped while it checked out the new
-    /// base. **The work tree may be partly changed.** Which files are git's and which are the
-    /// user's own edits cannot be told apart, so nothing is discarded.
+    /// base. Or an [interrupted](Self::interrupted) one stopped while it checked out the files
+    /// of a step: continuing is refused until they are restored. **The work tree may be partly
+    /// changed.** Which files are git's and which are the user's own edits cannot be told apart,
+    /// so nothing is discarded.
     pub partly_changed: bool,
+    /// A rebase was cancelled, killed or crashed in the middle of a step, which is not done.
+    /// git's own `--continue` would leave it out; [`continue_operation`] runs it again (or
+    /// commits what it left staged), and refuses with the reason where that is not safe. The
+    /// step is not part of [`remaining_todo`](crate::remaining_todo). Told from git's files, so
+    /// also for a rebase started elsewhere; a user's `exec` that was cut off counts as failed.
+    pub interrupted: bool,
 }
 
 /// What [`abort_operation`] and [`skip_operation`] may do with changes that were staged before
@@ -276,11 +288,11 @@ pub(crate) fn no_editor(runner: &GitRunner) -> GitRunner {
         .with_env("GIT_MERGE_AUTOEDIT", "no")
 }
 
-fn head_id(runner: &GitRunner) -> Result<Option<ObjectId>> {
+pub(crate) fn head_id(runner: &GitRunner) -> Result<Option<ObjectId>> {
     rev_id(runner, "HEAD")
 }
 
-fn rev_id(runner: &GitRunner, name: &str) -> Result<Option<ObjectId>> {
+pub(crate) fn rev_id(runner: &GitRunner, name: &str) -> Result<Option<ObjectId>> {
     let out = runner.run(["rev-parse", "--verify", "--quiet", name])?;
     Ok(ObjectId::from_hex(out.stdout.trim_ascii()))
 }
@@ -301,13 +313,13 @@ fn subject_of(runner: &GitRunner, id: &ObjectId) -> Result<Option<String>> {
 }
 
 /// The index records exactly what HEAD has.
-fn index_is_clean(runner: &GitRunner) -> Result<bool> {
+pub(crate) fn index_is_clean(runner: &GitRunner) -> Result<bool> {
     let out = runner.run(["diff-index", "--cached", "--quiet", "HEAD", "--"])?;
     Ok(out.success())
 }
 
 /// The first line of a state file, without the newline.
-fn state_line(path: PathBuf) -> Option<String> {
+pub(crate) fn state_line(path: PathBuf) -> Option<String> {
     let text = std::fs::read(path).ok()?;
     let line = text.split(|&b| b == b'\n').next()?;
     Some(String::from_utf8_lossy(line).into_owned())
@@ -540,7 +552,9 @@ fn forget_committed_pick(runner: &GitRunner, files: &Markers) -> Result<bool> {
         ])
     };
     let (picked, head) = (who("CHERRY_PICK_HEAD")?, who("HEAD")?);
-    let committed = picked.success() && picked.stdout == head.stdout;
+    // The commit before may be its twin (same author, date and subject): a step that was not
+    // committed has its changes staged.
+    let committed = picked.success() && picked.stdout == head.stdout && index_is_clean(runner)?;
     if committed {
         runner.clone().with_read_only(false).run_ok([
             "update-ref",
@@ -589,18 +603,16 @@ fn never_started(runner: &GitRunner, dir: &Path) -> Result<bool> {
     if !dir.join("head-name").exists() {
         return Ok(true);
     }
+    let attached = runner.run(["symbolic-ref", "--quiet", "HEAD"])?.success();
+    let original = state_line(dir.join("orig-head"));
+    let unmoved = head_id(runner)?.map(|id| id.to_hex().to_string()) == original;
     if dir.join("done").exists() {
-        return Ok(false);
-    }
-    if dir.join(rebase::PREVIEW_MARK).exists() {
-        return Ok(true);
+        // git notes the picks it need not do before it checks out the new base: HEAD is still
+        // on the branch, and no step has a number.
+        return Ok(attached && unmoved && !dir.join("msgnum").exists());
     }
     // A rebase detaches HEAD before it takes its first step.
-    if runner.run(["symbolic-ref", "--quiet", "HEAD"])?.success() {
-        return Ok(true);
-    }
-    let original = state_line(dir.join("orig-head"));
-    Ok(head_id(runner)?.map(|id| id.to_hex().to_string()) == original)
+    Ok(dir.join(rebase::PREVIEW_MARK).exists() || attached || unmoved)
 }
 
 /// The operation in progress, or `None`. Works in linked work trees. Blocks for a few git
@@ -626,6 +638,7 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
         not_applied: false,
         unstarted: false,
         partly_changed: false,
+        interrupted: false,
     };
     // Whether the current step commits something that could turn out to be empty.
     let mut applying = false;
@@ -652,6 +665,18 @@ pub fn operation_state(runner: &GitRunner) -> Result<Option<OperationState>> {
             state.current = None;
             state.partly_changed =
                 !dir.join(rebase::PREVIEW_MARK).exists() && work_tree_changed(runner)?;
+        } else if let Some(cut) = interrupted::find(runner, dir)?
+            && cut.kind != interrupted::Kind::Committed
+        {
+            state.interrupted = true;
+            state.current = cut.current();
+            state.partly_changed = matches!(
+                cut.kind,
+                interrupted::Kind::Blocked {
+                    partly_changed: true,
+                    ..
+                }
+            );
         }
     } else if files.rebase_apply.is_dir() {
         let dir = &files.rebase_apply;
@@ -729,7 +754,7 @@ pub(crate) fn rebase_head_name(line: Option<String>) -> Option<String> {
 }
 
 /// What begins a comment in the messages git prepares (`core.commentString`).
-fn comment_string(runner: &GitRunner) -> Result<String> {
+pub(crate) fn comment_string(runner: &GitRunner) -> Result<String> {
     let out = runner.run([
         "config",
         "--null",
@@ -1229,7 +1254,10 @@ fn continue_not_applied(
 /// `break` or failed step of a rebase). `operation` must be what [`operation_state`] reports.
 ///
 /// Stops at the next conflict with [`Outcome::Conflicts`], and right away if files are still
-/// unmerged. A step that was [not applied](OperationState::not_applied) is run again.
+/// unmerged. A step that was [not applied](OperationState::not_applied) is run again, and so is
+/// the step of an [interrupted](OperationState::interrupted) rebase. Where that step must not
+/// run by itself (half a checkout, staged changes that are not its result), the call is refused
+/// with the reason, which names the commit; nothing is changed then.
 pub fn continue_operation(
     runner: &GitRunner,
     operation: Operation,
@@ -1240,6 +1268,12 @@ pub fn continue_operation(
     let state = expect(runner, operation)?;
     if state.unstarted {
         return Err(invalid("the rebase never started, abort it"));
+    }
+    let cut = find_cut(runner, operation)?;
+    if let Some((_, cut)) = &cut
+        && let Some(why) = cut.refusal()
+    {
+        return Err(invalid(why.to_owned()));
     }
     let before = Before::resume(runner)?;
     let mut quiet = no_editor(runner);
@@ -1357,11 +1391,39 @@ pub fn continue_operation(
         // Keep lines of the message that start with `#`.
         args.splice(0..0, ["-c", "commit.cleanup=whitespace"]);
     }
-    let settled = rebase::settle_message(runner, false)?;
+    // A step that runs again looks at HEAD itself.
+    let rerun = cut
+        .as_ref()
+        .is_some_and(|(_, c)| c.kind == interrupted::Kind::Rerun);
+    let settled = if rerun {
+        None
+    } else {
+        Some(rebase::settle_message(runner, false)?)
+    };
+    if let Some((dir, cut)) = &cut {
+        interrupted::before_continue(runner, dir, cut)?;
+    }
     let result = run_shown(&quiet, &args, context, &mut on_event);
     let _ = std::fs::remove_file(&message_file);
-    settled.undo_unless_done()?;
+    if let Some(settled) = settled {
+        settled.undo_unless_done()?;
+    }
     before.finish(runner, result)
+}
+
+/// `rebase-merge` and its step that was cut off, see [`interrupted`].
+fn find_cut(
+    runner: &GitRunner,
+    operation: Operation,
+) -> Result<Option<(PathBuf, interrupted::Cut)>> {
+    if operation != Operation::Rebase {
+        return Ok(None);
+    }
+    let dir = markers(runner)?.rebase_merge;
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    Ok(interrupted::find(runner, &dir)?.map(|cut| (dir, cut)))
 }
 
 /// Refuses a command that would throw away changes staged before the operation started.
@@ -1383,6 +1445,9 @@ fn protect(state: &OperationState, staged: StagedWork) -> Result<()> {
 /// tracked file to HEAD; cherry-pick and revert reset the conflicted and staged files. With
 /// `--no-commit` that includes what the earlier commits of the sequence staged. Changes
 /// [staged before](OperationState::staged_before) the operation need [`StagedWork::Discard`].
+///
+/// An [interrupted](OperationState::interrupted) rebase skips the commit of the step that was
+/// cut off; a step without a commit (`label`, `reset`, ...) cannot be skipped.
 pub fn skip_operation(
     runner: &GitRunner,
     operation: Operation,
@@ -1401,9 +1466,32 @@ pub fn skip_operation(
     let mut before = Before::resume(runner)?;
     before.staged &= staged == StagedWork::Protect;
     let args = [operation.name(), "--skip"];
-    let settled = rebase::settle_message(runner, true)?;
+    let cut = find_cut(runner, operation)?;
+    if let Some((_, cut)) = &cut
+        && let Some(why) = cut.skip_refusal()
+    {
+        return Err(invalid(why));
+    }
+    // A step that made its commit is not skipped: its message is still to be set.
+    let made = cut
+        .as_ref()
+        .is_some_and(|(_, c)| c.kind == interrupted::Kind::Committed);
+    let settled = if made {
+        None
+    } else {
+        Some(rebase::settle_message(runner, true)?)
+    };
+    let skip = match &cut {
+        Some((dir, cut)) => interrupted::before_skip(runner, dir, cut)?,
+        None => None,
+    };
     let result = run_shown(&no_editor(runner), &args, context, &mut on_event);
-    settled.undo_unless_done()?;
+    if let Some(skip) = skip {
+        skip.undo_unless_done(runner)?;
+    }
+    if let Some(settled) = settled {
+        settled.undo_unless_done()?;
+    }
     before.finish(runner, result)
 }
 
