@@ -259,3 +259,44 @@ fn a_branch_named_like_an_option_is_not_added() {
     assert!(is_invalid(result));
     assert!(!dir.exists());
 }
+
+#[test]
+fn changes_git_was_told_to_overlook_count_too() {
+    let (r, runner, trees) = repo();
+    for (flag, name) in [
+        ("--assume-unchanged", "assumed"),
+        ("--skip-worktree", "skipped"),
+    ] {
+        let dir = trees.path().join(name);
+        add(&runner, &dir, &new_branch(name));
+        let there = |args: &[&str]| super::git_in(&dir, args);
+        there(&["update-index", flag, "f"]);
+        // Flagged and not changed: nothing to lose.
+        let unchanged = trees.path().join(format!("{name}-clean"));
+        add(&runner, &unchanged, &new_branch(&format!("{name}-clean")));
+        super::git_in(&unchanged, &["update-index", flag, "f"]);
+        assert_eq!(
+            remove_worktree(&runner, &unchanged, RemoveForce::No).unwrap(),
+            WorktreeRemoval::Removed
+        );
+        std::fs::write(dir.join("f"), "precious\n").unwrap();
+        assert_eq!(there(&["status", "--porcelain"]), "");
+        let result = remove_worktree(&runner, &dir, RemoveForce::No).unwrap();
+        assert!(
+            matches!(&result, WorktreeRemoval::Dirty(message) if message.contains('f')),
+            "{name}: {result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("f")).unwrap(),
+            "precious\n"
+        );
+        // The flag is still set.
+        assert_eq!(there(&["status", "--porcelain"]), "");
+        assert_eq!(
+            remove_worktree(&runner, &dir, RemoveForce::Dirty).unwrap(),
+            WorktreeRemoval::Removed
+        );
+        assert!(!dir.exists());
+    }
+    assert!(r.path().join("f").exists());
+}

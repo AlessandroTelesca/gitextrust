@@ -22,6 +22,7 @@ use crate::commit::printed;
 use crate::error::{GitError, Result};
 use crate::object_id::ObjectId;
 use crate::path;
+use crate::reset::overlooked;
 use crate::runner::{GitRunner, Output};
 
 /// One work tree of a repository.
@@ -311,7 +312,8 @@ pub fn add_worktree(runner: &GitRunner, dir: &Path, target: &WorktreeTarget) -> 
 ///
 /// `dir` must be absolute, as [`Worktree::path`] is: git would take a relative one for the end of
 /// any work tree's path. Untracked files make a work tree [dirty](WorktreeRemoval::Dirty) even
-/// where `status.showUntrackedFiles` hides them.
+/// where `status.showUntrackedFiles` hides them, and so do changed files git was told to
+/// overlook (`assume-unchanged`, `skip-worktree`), which git itself would delete.
 ///
 /// Refuses the work tree the runner works in (git itself would remove it). git refuses the main
 /// one. A work tree whose directory is already gone can be removed too.
@@ -331,6 +333,11 @@ pub fn remove_worktree(
         if inside(toplevel(runner)?) || inside(Some(runner.cwd().to_owned())) {
             return Err(invalid("cannot remove the work tree that is open"));
         }
+    }
+    if force == RemoveForce::No
+        && let Some(message) = overlooked_changes(runner, dir)?
+    {
+        return Ok(WorktreeRemoval::Dirty(message));
     }
     // With `status.showUntrackedFiles=no` git would not see the untracked files, and delete them.
     let mut args: Vec<&std::ffi::OsStr> = vec![
@@ -363,6 +370,32 @@ pub fn remove_worktree(
     } else {
         Err(failed("worktree remove", &out))
     }
+}
+
+/// What to say about the linked work tree `dir` if it has changes git does not look at.
+fn overlooked_changes(runner: &GitRunner, dir: &Path) -> Result<Option<String>> {
+    let target = canonical(dir);
+    let linked = target.is_some()
+        && dir.join(".git").is_file()
+        && list_worktrees(runner)?
+            .iter()
+            .any(|w| !w.main && canonical(&w.path) == target);
+    if !linked {
+        return Ok(None);
+    }
+    let changed = overlooked(&runner.clone().rooted_at(dir), None)?;
+    if changed.is_empty() {
+        return Ok(None);
+    }
+    let mut message = format!(
+        "'{}' contains changed files git was told to overlook (assume-unchanged or \
+         skip-worktree):",
+        dir.display()
+    );
+    for path in changed {
+        message.push_str(&format!("\n{}", path.display()));
+    }
+    Ok(Some(message))
 }
 
 /// `git worktree prune`: forgets the work trees whose directory is gone (locked ones stay).

@@ -112,6 +112,12 @@ impl GitRunner {
         self
     }
 
+    /// The same runner for the work tree (or repository) at `cwd`.
+    pub(crate) fn rooted_at(mut self, cwd: impl Into<PathBuf>) -> Self {
+        self.cwd = cwd.into();
+        self
+    }
+
     /// The same runner without `LC_ALL=C`, for commands that run the user's hooks (commit):
     /// a hook written in a scripting language may fail on non-ASCII text in the C locale.
     pub(crate) fn with_user_locale(mut self) -> Self {

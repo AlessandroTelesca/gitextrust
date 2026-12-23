@@ -201,9 +201,9 @@ fn overwritten(runner: &GitRunner, target: ObjectId) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// The changed files whose changes git was told not to look at, as far as `reset --hard` to
-/// `target` can touch them.
-fn overlooked(runner: &GitRunner, target: ObjectId) -> Result<Vec<PathBuf>> {
+/// The changed files whose changes git was told not to look at; with a `target`, as far as
+/// `reset --hard` to it can touch them.
+pub(crate) fn overlooked(runner: &GitRunner, target: Option<ObjectId>) -> Result<Vec<PathBuf>> {
     let listed = runner.run_ok(["ls-files", "-v", "-z"])?.stdout;
     // `<tag> <path>`: lower case is assume-unchanged, `S` skip-worktree.
     let mut hidden: Vec<(&[u8], bool)> = listed
@@ -219,7 +219,9 @@ fn overlooked(runner: &GitRunner, target: ObjectId) -> Result<Vec<PathBuf>> {
             there.is_ok_and(|m| !m.is_dir()).then_some((name, skipped))
         })
         .collect();
-    if hidden.iter().any(|&(_, skipped)| skipped) {
+    if let Some(target) = target
+        && hidden.iter().any(|&(_, skipped)| skipped)
+    {
         // A skipped file is left alone while the target has what the index has.
         let out = runner.run_ok([
             "diff-index",
@@ -298,7 +300,7 @@ pub fn reset_preview(runner: &GitRunner, target: &str) -> Result<ResetPreview> {
         .filter(|e| e.staged.is_some() || e.unstaged.is_some() || e.conflict.is_some())
         .map(|e| e.path)
         .collect();
-    for path in overlooked(runner, target)? {
+    for path in overlooked(runner, Some(target))? {
         if !uncommitted.contains(&path) {
             uncommitted.push(path);
         }
