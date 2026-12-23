@@ -12,8 +12,8 @@
 //! What is in progress is read with the status of the work tree
 //! ([`crate::repo::RepoView::operation`]) and shown by [`crate::operation_notice`].
 //!
-//! An `edit` stop wants "Amend commit", which the commit dialog does not offer while anything is
-//! in progress (`CommitWindow::can_amend`); see `OperationState::editing`.
+//! At an `edit` stop (`OperationState::editing`) the commit dialog offers "Amend commit", which
+//! it does in no other state of an operation; the bar then continues the rebase.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::Action;
 use crate::conflicts_dialog::ConflictsDialog;
 use crate::op_prefs::OperationPrefs;
 use crate::process_runner::Wake;
-use crate::rebase_dialog::RebaseStart;
+use crate::rebase_dialog::{OwnCut, RebaseStart};
 use crate::repo::RepoView;
 use crate::reset_branch::ResetBranchOps;
 use crate::sequencer_ops::SequencerOps;
@@ -56,8 +56,9 @@ pub(crate) enum OpCommand {
     /// The rebase dialog, or what "Selected commit" of the grid's menu does.
     Rebase(RebaseStart),
     /// The steps left of the stopped rebase.
-    #[allow(dead_code)] // The bar's button comes with the next commit.
     RebaseTodo,
+    /// Put the autostash nothing will apply into the stash list.
+    SaveAutostash,
     /// Ask whether to solve the conflicts another command ran into.
     OfferResolve {
         title: &'static str,
@@ -199,6 +200,11 @@ impl Ops {
     }
 
     /// Whether a todo list is being read, which looks like a rebase in the git directory.
+    /// A cancel outside [`Ops`] (of a pull) cut off a step of a rebase.
+    pub(crate) fn cut_off(&mut self, cut: OwnCut) {
+        self.sequencer.cut_off(cut);
+    }
+
     pub(crate) fn is_previewing(&self) -> bool {
         self.sequencer.is_previewing()
     }

@@ -203,20 +203,31 @@ struct WorkState {
     /// `None` if git could not list them.
     stashes: Option<Vec<Stash>>,
     operation: Option<OperationState>,
+    autostash: bool,
 }
 
-fn read_work_state(runner: &GitRunner) -> WorkState {
+/// Whether an autostash waits that no merge in progress will apply.
+fn autostash_waits(runner: &GitRunner, info: &RepoInfo) -> bool {
+    // Asked on every refresh: git only when a file says so. A repository with the reftable
+    // format has no such file.
+    (info.git_dir.join("MERGE_AUTOSTASH").exists() || info.common_dir.join("reftable").is_dir())
+        && gitext_git::pending_autostash(runner).is_ok_and(|id| id.is_some())
+}
+
+fn read_work_state(runner: &GitRunner, info: &RepoInfo) -> WorkState {
     let config = |key: &str| {
         runner
             .run(["config", "--get", key])
             .map(|out| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
             .unwrap_or_default()
     };
+    let operation = gitext_git::operation_state(runner).ok().flatten();
     WorkState {
         status: status(runner, &StatusOptions::default()).map_err(|e| e.to_string()),
         user: (config("user.name"), config("user.email")),
         stashes: list_stashes(runner).ok(),
-        operation: gitext_git::operation_state(runner).ok().flatten(),
+        autostash: operation.is_none() && autostash_waits(runner, info),
+        operation,
     }
 }
 
@@ -231,6 +242,8 @@ struct Work {
     user: (String, String),
     /// The merge, rebase, cherry-pick or revert in progress.
     operation: Option<OperationState>,
+    /// An autostash waits that nothing in progress will apply.
+    autostash: bool,
     /// The read in progress.
     rx: Option<Receiver<WorkState>>,
     /// Asked for again while reading: what is being read may be old already.
@@ -432,10 +445,11 @@ impl RepoView {
         self.work.again = false;
         let (tx, rx) = mpsc::channel();
         let (runner, wake) = (self.runner.clone(), Arc::clone(&self.wake));
+        let info = self.info.clone();
         let spawned = std::thread::Builder::new()
             .name("git-status".into())
             .spawn(move || {
-                let _ = tx.send(read_work_state(&runner));
+                let _ = tx.send(read_work_state(&runner, &info));
                 wake();
             });
         self.work.rx = spawned.is_ok().then_some(rx);
@@ -460,6 +474,7 @@ impl RepoView {
             self.stashes = Arc::new(stashes);
         }
         self.work.operation = read.operation;
+        self.work.autostash = read.autostash;
         let shown = self.work.status.as_deref();
         self.browse
             .set_status(shown.ok_or_else(|| error.unwrap_or_default()));
@@ -477,6 +492,11 @@ impl RepoView {
     /// The operation in progress, as of the last read of the status.
     pub(crate) fn operation(&self) -> Option<&OperationState> {
         self.work.operation.as_ref()
+    }
+
+    /// Whether changes set aside by an autostash wait with nothing in progress.
+    pub(crate) fn pending_autostash(&self) -> bool {
+        self.work.autostash
     }
 
     /// The change counts of an artificial row, once the status is known.

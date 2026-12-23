@@ -143,7 +143,8 @@ answer it is light.
   the branch was, so you can go back.
 - While it is stopped, **Rebase...** shows the steps still to come and lets you change them.
 - After a cancel, continue in gitextrust: `git rebase --continue` in a terminal would leave out the
-  step that was cut off.
+  step that was cut off. A rebase stopped in the middle of a step by another program may also still
+  be running there: **Continue** and **Skip** say so before they act.
 
 ### Stashes
 

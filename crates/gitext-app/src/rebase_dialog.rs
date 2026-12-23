@@ -12,11 +12,13 @@
 //! Not ported from GE: the help picture and the button to choose the "From" commit from a list.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::SystemTime;
 
 use egui::{Context, TextEdit, Ui, vec2};
 use gitext_git::{
-    GitRunner, ObjectId, Operation, RebaseOptions, TodoList, operation_state, rebase_todo,
-    remaining_todo, supports_update_refs,
+    GitRunner, ObjectId, Operation, OperationState, RebaseOptions, TodoList, operation_state,
+    rebase_todo, remaining_todo, supports_update_refs,
 };
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
@@ -360,13 +362,14 @@ pub(crate) fn remaining(runner: &GitRunner) -> Result<DialogData, String> {
         return Err("The rebase never started: abort it.".to_owned());
     }
     let list = remaining_todo(runner).map_err(|e| error_text(&e))?;
-    let what = match &state.rebase {
-        Some(p) => format!(
-            "Rebase in progress (step {} of {}). Commits to re-apply",
-            p.done, p.total
-        ),
-        None => "Commits to re-apply".to_owned(),
+    let mut what = match &state.rebase {
+        Some(p) => format!("Rebase in progress (step {} of {}). ", p.done, p.total),
+        None => String::new(),
     };
+    if state.interrupted {
+        what += "The step that was cut off is not listed: Continue runs it first. ";
+    }
+    what += "Commits to re-apply";
     Ok(DialogData::Remaining(todo_data(
         runner, list, None, None, what,
     )?))
@@ -691,14 +694,55 @@ impl OldTip {
     }
 }
 
-/// What is said after a rebase was cancelled in the middle of a step.
-pub(crate) fn cut_warning(runner: &GitRunner) -> Option<String> {
+/// A step this app cut off itself, by a cancel: continuing it needs no question. Told by git's
+/// list of the steps taken, which any step run since, here or elsewhere, has written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnCut {
+    file: PathBuf,
+    steps: Vec<u8>,
+    written: Option<SystemTime>,
+}
+
+impl OwnCut {
+    pub(crate) fn read(runner: &GitRunner) -> Option<Self> {
+        let path = output(runner, &["rev-parse", "--git-path", "rebase-merge/done"]).ok()?;
+        let file = runner.cwd().join(path);
+        let steps = std::fs::read(&file).ok()?;
+        let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        Some(Self {
+            file,
+            steps,
+            written,
+        })
+    }
+}
+
+/// How the step an interrupted rebase stopped in is called.
+pub(crate) fn cut_name(state: &OperationState) -> String {
+    match (&state.current, &state.subject) {
+        (Some(id), Some(subject)) => format!("commit {} \"{subject}\"", id.short(10)),
+        _ => "the step that was cut off".to_owned(),
+    }
+}
+
+/// git's own `--continue` drops the step.
+pub(crate) fn cut_warning(state: &OperationState) -> String {
+    let lost = cut_name(state);
+    format!("Continue here, not in a terminal: git itself would leave out {lost}.")
+}
+
+/// What a cancel in this app left: the cut to remember, and what to say about it.
+#[derive(Clone, Debug)]
+pub(crate) struct Cut {
+    pub(crate) own: Option<OwnCut>,
+    pub(crate) warning: String,
+}
+
+/// Read after a command was cancelled; `None` if no step of a rebase was cut off.
+pub(crate) fn cut(runner: &GitRunner) -> Option<Cut> {
     let state = operation_state(runner).ok().flatten()?;
-    state.interrupted.then(|| {
-        let lost = match (&state.current, &state.subject) {
-            (Some(id), Some(subject)) => format!("commit {} \"{subject}\"", id.short(10)),
-            _ => "the step that was cut off".to_owned(),
-        };
-        format!("Continue here, not in a terminal: git itself would leave out {lost}.")
+    state.interrupted.then(|| Cut {
+        own: OwnCut::read(runner),
+        warning: cut_warning(&state),
     })
 }

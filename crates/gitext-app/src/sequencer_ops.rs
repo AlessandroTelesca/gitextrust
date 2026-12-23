@@ -9,7 +9,9 @@
 //! * changes staged before a cherry-pick or revert are never thrown away by them unless the user
 //!   picked that over "end the operation and keep everything" and confirmed a question that
 //!   names the files ([`StagedWork`]);
-//! * changes set aside by an autostash that nothing will apply are offered to the stash list.
+//! * changes set aside by an autostash that nothing will apply are offered to the stash list;
+//! * a rebase stopped in the middle of a step may still be running in another program: continue
+//!   and skip say so first, unless it was a cancel in this app that stopped it.
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -30,9 +32,12 @@ use crate::op_prefs::OperationPrefs;
 use crate::ops::{OpCommand, Outcome, Target, operation_title};
 use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Window};
-use crate::rebase_dialog::{self, OldTip, Prepared, RebaseMode};
+use crate::rebase_dialog::{self, OldTip, OwnCut, Prepared, RebaseMode};
 use crate::sequencer_dialogs::{DialogData, DialogResult, OpDialog};
 use crate::todo_editor::{Purpose, TodoEditor};
+
+const ELSEWHERE: &str = "If this rebase is still running in a terminal or an editor, finish it \
+                         there. Continue here only if it was stopped.";
 
 /// What a command of this controller runs.
 #[derive(Clone, Debug)]
@@ -183,6 +188,8 @@ pub(crate) struct Done {
     /// What to say about a rebase: that it is done and where the branch was, or what a
     /// cancelled one would lose.
     note: Option<String>,
+    /// The step a cancel cut off.
+    cut: Option<OwnCut>,
 }
 
 impl CommandResult for Done {
@@ -216,12 +223,16 @@ fn run_job(
         _ => None,
     };
     let result = job.run(target, context, emit);
+    let mut cut = None;
     let note = match &result {
         // Also over where only the autostash conflicted afterwards.
         Ok(r) if r.state.is_none() && r.outcome != GitOutcome::Failed => {
             old.and_then(|old| old.report(runner))
         }
-        Err(GitError::Cancelled) => rebase_dialog::cut_warning(runner),
+        Err(GitError::Cancelled) => rebase_dialog::cut(runner).map(|c| {
+            cut = c.own;
+            c.warning
+        }),
         _ => None,
     };
     let mut commit = false;
@@ -259,6 +270,7 @@ fn run_job(
         pending,
         error,
         note,
+        cut,
     }
 }
 
@@ -293,18 +305,30 @@ enum Verb {
 enum Event {
     Loaded(Result<DialogData, String>),
     Prepared(Box<Prepared>),
-    /// The state now, and the files staged.
-    State(
-        Verb,
-        Operation,
-        Result<(Option<OperationState>, Vec<String>), String>,
-    ),
+    State(Verb, Operation, Result<Box<Read>, String>),
     Saved(Result<String, String>),
 }
 
+/// What a continue, skip, abort or quit is asked about.
+struct Read {
+    state: Option<OperationState>,
+    /// Files abort or skip would discard: the staged ones where changes were staged before, the
+    /// changed tracked ones where the work tree may be partly changed.
+    files: Vec<String>,
+    /// The step an interrupted rebase stopped in.
+    cut: Option<OwnCut>,
+}
+
 enum Question {
-    Abort(Box<OperationState>),
-    Skip(Box<OperationState>),
+    Abort(Box<OperationState>, Vec<String>),
+    Skip {
+        state: Box<OperationState>,
+        files: Vec<String>,
+        /// The rebase may still be running in another program.
+        elsewhere: bool,
+    },
+    /// Continue an interrupted rebase which this app did not cut off.
+    Elsewhere(Box<Job>),
     Quit(Box<OperationState>),
     /// Abort or skip would drop changes staged before the operation.
     Protect {
@@ -372,6 +396,8 @@ pub(crate) struct SequencerOps {
     /// "Keep dialog open", as of the last frame.
     keep_open: bool,
     runner: CommandRunner<Done>,
+    /// The step the last cancel in this app cut off.
+    own_cut: Option<OwnCut>,
 }
 
 impl SequencerOps {
@@ -382,6 +408,7 @@ impl SequencerOps {
             prefs,
             keep_open: true,
             runner: CommandRunner::new(),
+            own_cut: None,
         }
     }
 
@@ -395,6 +422,11 @@ impl SequencerOps {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.loading.is_some() || s.reading)
+    }
+
+    /// A cancel, here or in another controller, cut off a step of a rebase.
+    pub(crate) fn cut_off(&mut self, cut: OwnCut) {
+        self.own_cut = Some(cut);
     }
 
     pub(crate) fn is_previewing(&self) -> bool {
@@ -469,6 +501,7 @@ impl SequencerOps {
             OpCommand::RebaseTodo => load(&mut session, "Reading the todo list…", |runner| {
                 rebase_dialog::remaining(runner)
             }),
+            OpCommand::SaveAutostash => save_autostash(&mut session),
             OpCommand::OfferResolve { title, text } => {
                 session.question = Some(Question::Resolve { title, text });
                 Ok(())
@@ -536,14 +569,14 @@ impl SequencerOps {
         &mut self,
         verb: Verb,
         operation: Operation,
-        read: Result<(Option<OperationState>, Vec<String>), String>,
+        read: Result<Box<Read>, String>,
         out: &mut Outcome,
     ) {
         let Some(session) = &mut self.session else {
             return;
         };
-        let (state, staged) = match read {
-            Ok(read) => read,
+        let Read { state, files, cut } = match read {
+            Ok(read) => *read,
             Err(e) => {
                 out.message = Some((operation_title(operation), e, Icon::Warning));
                 return;
@@ -556,6 +589,8 @@ impl SequencerOps {
             return;
         };
         let protect = state.staged_before && !state.unstarted;
+        // git's files do not tell a cut step from one another program is running right now.
+        let elsewhere = state.interrupted && (cut.is_none() || cut != self.own_cut);
         match verb {
             Verb::Continue if state.conflicts => {
                 session.question = Some(Question::Resolve {
@@ -576,17 +611,27 @@ impl SequencerOps {
                     },
                     no_commit: state.no_commit,
                 };
-                self.start(job, out);
+                if elsewhere {
+                    session.question = Some(Question::Elsewhere(Box::new(job)));
+                } else {
+                    self.start(job, out);
+                }
             }
             Verb::Skip | Verb::Abort if protect => {
                 session.question = Some(Question::Protect {
                     verb,
                     operation,
-                    staged,
+                    staged: files,
                 });
             }
-            Verb::Skip => session.question = Some(Question::Skip(Box::new(state))),
-            Verb::Abort => session.question = Some(Question::Abort(Box::new(state))),
+            Verb::Skip => {
+                session.question = Some(Question::Skip {
+                    state: Box::new(state),
+                    files,
+                    elsewhere,
+                });
+            }
+            Verb::Abort => session.question = Some(Question::Abort(Box::new(state), files)),
             Verb::Quit => session.question = Some(Question::Quit(Box::new(state))),
         }
     }
@@ -715,6 +760,9 @@ impl SequencerOps {
 
     /// The command in the process window ended.
     fn finished(&mut self, done: Done, out: &mut Outcome) {
+        if let Some(cut) = done.cut {
+            self.own_cut = Some(cut);
+        }
         let Some(session) = &mut self.session else {
             return;
         };
@@ -991,11 +1039,12 @@ impl SequencerOps {
                 }
             }
             Some(Question::DiscardTodo) if first => self.close_todo(),
-            Some(Question::Abort(state)) if first => {
+            Some(Question::Elsewhere(job)) if first => self.start(*job, out),
+            Some(Question::Abort(state, _)) if first => {
                 let job = Job::Abort(state.operation, StagedWork::Protect);
                 self.start(job, out);
             }
-            Some(Question::Skip(state)) if first => {
+            Some(Question::Skip { state, .. }) if first => {
                 let job = Job::Skip(state.operation, StagedWork::Protect);
                 self.start(job, out);
             }
@@ -1036,19 +1085,10 @@ impl SequencerOps {
                 if commit && first {
                     self.runner.close_window();
                     out.open_commit = true;
-                } else if answer == save {
-                    let tx = session.events.0.clone();
-                    let spawned = session.target.spawn(tx, |runner| {
-                        Event::Saved(
-                            save_pending_autostash(runner)
-                                .map(|id| id.short(10))
-                                .map_err(|e| error_text(&e)),
-                        )
-                    });
-                    match spawned {
-                        Ok(()) => session.reading = true,
-                        Err(e) => out.message = Some(("Autostash", e, Icon::Warning)),
-                    }
+                } else if answer == save
+                    && let Err(e) = save_autostash(session)
+                {
+                    out.message = Some(("Autostash", e, Icon::Warning));
                 }
             }
             _ => {}
@@ -1065,6 +1105,19 @@ impl SequencerOps {
             self.session = None;
         }
     }
+}
+
+fn save_autostash(session: &mut Session) -> Result<(), String> {
+    let tx = session.events.0.clone();
+    session.target.spawn(tx, |runner| {
+        Event::Saved(
+            save_pending_autostash(runner)
+                .map(|id| id.short(10))
+                .map_err(|e| error_text(&e)),
+        )
+    })?;
+    session.reading = true;
+    Ok(())
 }
 
 /// Read what a dialog shows, off the UI thread.
@@ -1085,20 +1138,43 @@ fn read_state(session: &mut Session, verb: Verb, operation: Operation) -> Result
     session.reading = true;
     let tx = session.events.0.clone();
     session.target.spawn(tx, move |runner| {
-        let read = operation_state(runner)
-            .and_then(|state| {
-                let staged = match &state {
-                    Some(s) if s.staged_before => status(runner, &StatusOptions::default())?
-                        .staged_files()
-                        .map(|e| e.path.display().to_string())
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                Ok((state, staged))
-            })
-            .map_err(|e| error_text(&e));
+        let read = read_now(runner).map(Box::new).map_err(|e| error_text(&e));
         Event::State(verb, operation, read)
     })
+}
+
+fn read_now(runner: &gitext_git::GitRunner) -> gitext_git::Result<Read> {
+    let state = operation_state(runner)?;
+    let mut files = Vec::new();
+    let mut cut = None;
+    if let Some(s) = &state {
+        if s.staged_before {
+            files = status(runner, &StatusOptions::default())?
+                .staged_files()
+                .map(|e| e.path.display().to_string())
+                .collect();
+        } else if s.partly_changed && !s.unstarted {
+            files = status(runner, &StatusOptions::default())?
+                .entries
+                .iter()
+                .filter(|e| !e.untracked && !e.ignored)
+                .map(|e| e.path.display().to_string())
+                .collect();
+        }
+        if s.interrupted {
+            cut = OwnCut::read(runner);
+        }
+    }
+    Ok(Read { state, files, cut })
+}
+
+/// Said where git was stopped half way through a checkout and skip or abort clean up.
+fn partly_changed_text(files: &[String]) -> String {
+    format!(
+        "git was stopped while it checked out files, so the work tree may be partly changed. All \
+         changes to tracked files are discarded, your own edits among them:{}",
+        file_list(files)
+    )
 }
 
 fn file_list(files: &[String]) -> String {
@@ -1115,7 +1191,7 @@ fn file_list(files: &[String]) -> String {
 }
 
 /// What aborting `state` throws away.
-fn abort_text(state: &OperationState) -> String {
+fn abort_text(state: &OperationState, files: &[String]) -> String {
     let name = state.operation.name();
     if state.unstarted {
         let mut text = "The rebase never started. Aborting only forgets it: your files stay as \
@@ -1140,6 +1216,9 @@ fn abort_text(state: &OperationState) -> String {
              Conflict resolutions and changes made since it stopped are discarded."
         ),
     };
+    if state.partly_changed {
+        text += &format!("\n\n{}", partly_changed_text(files));
+    }
     if state.autostash {
         text += "\n\nThe changes set aside by the autostash are applied again.";
     }
@@ -1177,21 +1256,36 @@ fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
             let buttons = [("Discard", true), ("Keep editing", true)];
             choose("Todo list", text, Icon::Warning, &buttons, 1)
         }
-        Question::Abort(state) => {
+        Question::Elsewhere(_) => {
+            let buttons = [("Continue here", true), ("Cancel", true)];
+            choose("Continue rebase", ELSEWHERE, Icon::Warning, &buttons, 1)
+        }
+        Question::Abort(state, files) => {
             let title = format!("Abort {}", state.operation.name());
             let button = format!("Abort the {}", state.operation.name());
             let buttons = [(button.as_str(), true), ("Cancel", true)];
-            choose(&title, &abort_text(state), Icon::Warning, &buttons, 1)
+            let text = abort_text(state, files);
+            choose(&title, &text, Icon::Warning, &buttons, 1)
         }
-        Question::Skip(state) => {
+        Question::Skip {
+            state,
+            files,
+            elsewhere,
+        } => {
             let what = match (&state.current, &state.subject) {
                 (Some(id), Some(subject)) => format!("{} \"{subject}\"", id.short(10)),
                 _ => "the current step".to_owned(),
             };
-            let text = format!(
-                "Skip {what}?\n\nThe commit is left out. Conflict resolutions and uncommitted \
-                 changes of this step are discarded."
-            );
+            let lost = if state.partly_changed {
+                partly_changed_text(files)
+            } else {
+                "Conflict resolutions and uncommitted changes of this step are discarded."
+                    .to_owned()
+            };
+            let mut text = format!("Skip {what}?\n\nThe commit is left out. {lost}");
+            if *elsewhere {
+                text = format!("{ELSEWHERE}\n\n{text}");
+            }
             let buttons = [("Skip commit", true), ("Cancel", true)];
             choose("Skip commit", &text, Icon::Warning, &buttons, 1)
         }

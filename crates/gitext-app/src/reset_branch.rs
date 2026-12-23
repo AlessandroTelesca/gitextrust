@@ -4,22 +4,33 @@
 //! What can cost the user work:
 //!
 //! * a hard reset is confirmed with what `reset_preview` says is lost (uncommitted files,
-//!   overwritten untracked files, commits without a ref), Cancel being the default; the
-//!   preview is read again before the reset, and a new difference is asked about again;
+//!   overwritten untracked files, commits without a ref);
+//! * **unlike GE, which only asks before a hard reset**, the other modes are confirmed too when
+//!   they would lose something ([`Cost`]): staged content that is nowhere else (mixed and keep:
+//!   the file was changed or deleted again after staging; merge: every staged change, and what
+//!   was done by hand to a conflicted file), ignored files the commit has files for (keep and
+//!   merge overwrite them without a word), and whatever is in progress, which a reset ends
+//!   without aborting it. `--soft` touches neither index nor work tree. Where git refuses the
+//!   mode anyway (soft and keep during a merge or with conflicts) nothing is asked;
+//! * in all these questions Cancel is the default, and what they say is read again before the
+//!   reset: a difference is asked about again;
 //! * a reset of the current branch is refused if another one was checked out, or a commit was
 //!   made, since the dialog opened;
 //! * another branch is only moved backwards or sideways after a question (or GE's "Force"
 //!   box), and never while it is checked out somewhere;
 //! * every move says where the branch was, to go back.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::{Context, Frame, Margin, ScrollArea, Ui, vec2};
 use gitext_git::{
     BranchInfo, CommandCache, GitRunner, ObjectId, Operation, ResetMode, ResetPreview, Revision,
-    branch_checked_out_in, is_merged, list_branches, move_branch, operation_state, read_revision,
-    reset, reset_preview,
+    branch_checked_out_in, is_merged, list_branches, list_conflicts, move_branch, operation_state,
+    read_revision, reset, reset_preview,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
@@ -27,6 +38,7 @@ use gitext_ui::{Icon, widgets};
 use crate::ConfigDir;
 use crate::branch_dialogs::{combo_box_with_arrow, error_line, group, labeled};
 use crate::branch_ops::BranchCommand;
+use crate::conflicts_dialog::is_untouched;
 use crate::dialogs;
 use crate::op_prefs::OperationPrefs;
 use crate::ops::{Outcome, Target};
@@ -121,11 +133,147 @@ struct Moved {
 }
 
 enum Confirm {
-    Hard {
-        preview: ResetPreview,
+    /// Of the current branch; `changed` when it was asked about before.
+    Cost {
+        cost: Box<Cost>,
         changed: bool,
     },
     NotForward(String),
+}
+
+/// What resetting the current branch would cost, for the question before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Cost {
+    mode: ResetMode,
+    /// In progress, and how many commits of it are still to come.
+    operation: Option<(Operation, usize)>,
+    /// Hard only.
+    hard: Option<ResetPreview>,
+    /// Files whose staged content would be nowhere else.
+    staged: Vec<PathBuf>,
+    /// Merge mode: conflicted files with changes made by hand.
+    resolved: Vec<PathBuf>,
+    /// Keep and merge: ignored files where the commit has files.
+    ignored: Vec<PathBuf>,
+}
+
+impl Cost {
+    fn nothing(mode: ResetMode) -> Self {
+        Self {
+            mode,
+            operation: None,
+            hard: None,
+            staged: Vec::new(),
+            resolved: Vec::new(),
+            ignored: Vec::new(),
+        }
+    }
+
+    fn read(runner: &GitRunner, target: ObjectId, mode: ResetMode) -> Result<Self, String> {
+        let text = |e| error_text(&e);
+        let mut cost = Self::nothing(mode);
+        let state = operation_state(runner).map_err(text)?;
+        cost.operation = state.map(|s| (s.operation, s.remaining));
+        let conflicts = list_conflicts(runner).map_err(text)?;
+        // git refuses these itself: nothing happens, so there is nothing to ask.
+        let merging = matches!(cost.operation, Some((Operation::Merge, _)));
+        if matches!(mode, ResetMode::Soft | ResetMode::Keep) && (merging || !conflicts.is_empty()) {
+            return Ok(Self::nothing(mode));
+        }
+        let target = target.to_hex().to_string();
+        match mode {
+            ResetMode::Soft => {}
+            ResetMode::Hard => {
+                cost.hard = Some(reset_preview(runner, &target).map_err(text)?);
+                return Ok(cost);
+            }
+            ResetMode::Mixed | ResetMode::Keep | ResetMode::Merge => {
+                // Staged, and not what the commit has anyway. `d`: an entry the index does
+                // not have (a staged deletion) or has in conflict holds no staged content.
+                let staged = names(runner, &["--cached", "--diff-filter=du"])?;
+                let differs: HashSet<PathBuf> =
+                    names(runner, &["--cached", "--diff-filter=du", &target])?
+                        .into_iter()
+                        .collect();
+                // Mixed and keep leave the file: only what differs from it is lost.
+                let changed: Option<HashSet<PathBuf>> = match mode {
+                    ResetMode::Merge => None,
+                    _ => Some(names(runner, &[])?.into_iter().collect()),
+                };
+                cost.staged = staged
+                    .into_iter()
+                    .filter(|p| differs.contains(p))
+                    .filter(|p| changed.as_ref().is_none_or(|c| c.contains(p)))
+                    .collect();
+            }
+        }
+        if mode == ResetMode::Merge {
+            cost.resolved = conflicts
+                .into_iter()
+                .filter(|file| !is_untouched(runner, file))
+                .map(|file| file.path)
+                .collect();
+        }
+        if matches!(mode, ResetMode::Keep | ResetMode::Merge) {
+            let preview = reset_preview(runner, &target).map_err(text)?;
+            for path in preview.overwritten_untracked {
+                // git itself refuses to overwrite a file that is not ignored.
+                if holds_ignored(runner, &path)? {
+                    cost.ignored.push(path);
+                }
+            }
+        }
+        Ok(cost)
+    }
+
+    fn needs_question(&self) -> bool {
+        self.operation.is_some()
+            || self.hard.is_some()
+            || !self.staged.is_empty()
+            || !self.resolved.is_empty()
+            || !self.ignored.is_empty()
+    }
+}
+
+fn paths(output: &[u8]) -> impl Iterator<Item = PathBuf> + '_ {
+    output
+        .split(|&b| b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| PathBuf::from(OsStr::from_bytes(name)))
+}
+
+/// The files of `git diff` with `args`.
+fn names(runner: &GitRunner, args: &[&str]) -> Result<Vec<PathBuf>, String> {
+    let mut command = vec![
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "-z",
+    ];
+    command.extend(args);
+    command.push("--");
+    let out = runner.run_ok(command).map_err(|e| error_text(&e))?;
+    Ok(paths(&out.stdout).collect())
+}
+
+/// Whether `path` is, or holds, an ignored file.
+fn holds_ignored(runner: &GitRunner, path: &Path) -> Result<bool, String> {
+    let args: [&OsStr; 7] = [
+        "ls-files".as_ref(),
+        "-z".as_ref(),
+        "--others".as_ref(),
+        "--ignored".as_ref(),
+        "--exclude-standard".as_ref(),
+        "--".as_ref(),
+        path.as_os_str(),
+    ];
+    let out = runner
+        .clone()
+        .with_env("GIT_LITERAL_PATHSPECS", "1")
+        .run_ok(args)
+        .map_err(|e| error_text(&e))?;
+    Ok(!out.stdout.is_empty())
 }
 
 enum Event {
@@ -212,24 +360,22 @@ fn read_commit(runner: &GitRunner, id: ObjectId) -> Result<Revision, String> {
         .ok_or_else(|| format!("Commit {id} does not exist."))
 }
 
-/// Reset the current branch, unless `head` is not where the dialog saw it, or (for a hard
-/// reset) what is lost is not what `shown` said.
+/// Reset the current branch, unless `head` is not where the dialog saw it, or what it costs
+/// was not agreed to: `shown` is what the user was asked about.
 fn reset_current(
     runner: &GitRunner,
     head: &Head,
     target: ObjectId,
     mode: ResetMode,
-    shown: Option<&ResetPreview>,
+    shown: Option<&Cost>,
 ) -> Event {
     let moved = (|| {
         if Head::read(runner)? != *head {
             return Err("The current branch changed meanwhile, nothing was reset.".to_owned());
         }
-        if let Some(shown) = shown {
-            let now = reset_preview(runner, &target.to_hex()).map_err(|e| error_text(&e))?;
-            if now != *shown {
-                return Ok(Err(now));
-            }
+        let cost = Cost::read(runner, target, mode)?;
+        if cost.needs_question() && shown != Some(&cost) {
+            return Ok(Err(cost));
         }
         let done = reset(runner, &target.to_hex(), mode).map_err(|e| error_text(&e))?;
         Ok(Ok(Moved {
@@ -241,9 +387,9 @@ fn reset_current(
     })();
     match moved {
         Ok(Ok(moved)) => Event::Moved(Ok(moved)),
-        Ok(Err(preview)) => Event::Confirm(Confirm::Hard {
-            preview,
-            changed: true,
+        Ok(Err(cost)) => Event::Confirm(Confirm::Cost {
+            cost: Box::new(cost),
+            changed: shown.is_some(),
         }),
         Err(e) => Event::Moved(Err(e)),
     }
@@ -453,16 +599,7 @@ impl ResetBranchOps {
             Some(ResetDialog::Current(d)) => {
                 let (head, target, mode) = (d.head.clone(), d.commit.id, d.mode);
                 session.target.spawn(tx, move |runner| {
-                    if mode != ResetMode::Hard {
-                        return reset_current(runner, &head, target, mode, None);
-                    }
-                    match reset_preview(runner, &target.to_hex()) {
-                        Ok(preview) => Event::Confirm(Confirm::Hard {
-                            preview,
-                            changed: false,
-                        }),
-                        Err(e) => Event::Moved(Err(error_text(&e))),
-                    }
+                    reset_current(runner, &head, target, mode, None)
                 })
             }
             Some(ResetDialog::Another(d)) => {
@@ -501,10 +638,10 @@ impl ResetBranchOps {
         }
         let tx = session.events.0.clone();
         let spawned = match (confirm, &session.dialog) {
-            (Some(Confirm::Hard { preview, .. }), Some(ResetDialog::Current(d))) => {
+            (Some(Confirm::Cost { cost, .. }), Some(ResetDialog::Current(d))) => {
                 let (head, target) = (d.head.clone(), d.commit.id);
                 session.target.spawn(tx, move |runner| {
-                    reset_current(runner, &head, target, ResetMode::Hard, Some(&preview))
+                    reset_current(runner, &head, target, cost.mode, Some(&cost))
                 })
             }
             (Some(Confirm::NotForward(name)), Some(ResetDialog::Another(d))) => {
@@ -548,13 +685,81 @@ fn lines(items: impl ExactSizeIterator<Item = String>) -> String {
     text
 }
 
-fn hard_warning(preview: &ResetPreview, changed: bool) -> String {
+/// What a reset does to the operation in progress.
+fn ends(operation: Operation, remaining: usize, mode: ResetMode) -> String {
+    let name = operation.name();
+    let discards = matches!(mode, ResetMode::Merge | ResetMode::Hard);
+    let mut text = format!("A {name} is in progress, and resetting does not abort it: ");
+    match operation {
+        Operation::Merge => {
+            text += "the merge is forgotten. It will not be recorded as a merge: a commit made \
+                     afterwards has one parent only, and the other branch does not count as \
+                     merged. ";
+            text += if discards {
+                "The merged changes and your conflict resolutions are discarded."
+            } else {
+                "The merged changes stay in your files as ordinary uncommitted changes."
+            };
+        }
+        Operation::CherryPick | Operation::Revert => {
+            text += "git forgets the commit it is applying, which is then not committed with \
+                     its message any more. ";
+            text += if discards {
+                "Its changes are discarded."
+            } else {
+                "Its changes stay as ordinary uncommitted changes."
+            };
+            if remaining > 0 {
+                text += &format!(" The {remaining} commit(s) still to come stay queued.");
+            }
+        }
+        Operation::Rebase | Operation::Am => {
+            text += &format!(
+                "the {name} stays in progress and goes on from the commit you reset to. What \
+                 it has applied already, and the commit it stopped at, can drop out of the \
+                 result."
+            );
+        }
+    }
+    text + &format!(
+        "\n\nThe usual way to give the {name} up is \"Abort\" in the bar above the history."
+    )
+}
+
+fn cost_text(cost: &Cost, changed: bool) -> String {
     let mut text = String::new();
     if changed {
         text += "The repository changed meanwhile, look again.\n\n";
     }
-    text += "You are about to discard ALL local changes, are you sure?";
+    if let Some((operation, remaining)) = cost.operation {
+        text += &ends(operation, remaining, cost.mode);
+        text += "\n\n";
+    }
     let path = |p: &PathBuf| p.display().to_string();
+    let mut list = |title: &str, files: &[PathBuf]| {
+        if !files.is_empty() {
+            text += title;
+            text += &lines(files.iter().map(path));
+            text += "\n\n";
+        }
+    };
+    list(
+        if cost.mode == ResetMode::Merge {
+            "Staged changes that are thrown away:"
+        } else {
+            "Staged changes that are lost, the files having been changed again since:"
+        },
+        &cost.staged,
+    );
+    list(
+        "Conflicted files whose changes of yours are lost:",
+        &cost.resolved,
+    );
+    list("Ignored files that are overwritten:", &cost.ignored);
+    let Some(preview) = &cost.hard else {
+        return text + "Reset anyway?";
+    };
+    text += "You are about to discard ALL local changes, are you sure?";
     if !preview.uncommitted.is_empty() {
         text += "\n\nUncommitted changes that are lost:";
         text += &lines(preview.uncommitted.iter().map(path));
@@ -574,7 +779,14 @@ fn hard_warning(preview: &ResetPreview, changed: bool) -> String {
 
 fn ask(ctx: &Context, confirm: &Confirm) -> Option<Option<usize>> {
     let (text, button) = match confirm {
-        Confirm::Hard { preview, changed } => (hard_warning(preview, *changed), "Reset hard"),
+        Confirm::Cost { cost, changed } => {
+            let button = if cost.mode == ResetMode::Hard {
+                "Reset hard"
+            } else {
+                "Reset anyway"
+            };
+            (cost_text(cost, *changed), button)
+        }
         Confirm::NotForward(branch) => (
             format!(
                 "Resetting '{branch}' to this commit is not a fast-forward: commits of the branch \

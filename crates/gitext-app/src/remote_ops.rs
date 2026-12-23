@@ -26,6 +26,7 @@ use crate::config::{ConfigDir, PullAction, RejectedAction, RemotePrefs};
 use crate::dialogs;
 use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Wake, Window};
+use crate::rebase_dialog::{self, Cut, OwnCut};
 use crate::remote_dialogs::{DialogOutcome, RemoteDialog};
 use crate::repo::RepoView;
 
@@ -467,6 +468,8 @@ pub(crate) struct Done {
     conflicts: bool,
     /// What the pull left in the repository.
     unfinished: Unfinished,
+    /// The step of a pull's rebase that a cancel cut off.
+    cut: Option<Cut>,
     /// The auto stash could not be applied again and is still in the stash list.
     stash_kept: bool,
     upstream_removed: bool,
@@ -526,6 +529,9 @@ impl Done {
             title = "Pull not finished";
             parts.push(text);
         }
+        if let Some(cut) = &self.cut {
+            parts.push(&cut.warning);
+        }
         if self.stash_kept {
             title = "Auto stash";
             parts.push(
@@ -553,6 +559,17 @@ impl Done {
             return None;
         }
         Some(match (rebase, merge, autostash) {
+            // `git rebase --continue` would lose the step that was cut off.
+            (true, _, true) if self.cut.is_some() => {
+                "A rebase is not finished, and HEAD is detached until it is. Your uncommitted \
+                 changes are saved in its autostash.\n\n\"git rebase --abort\" undoes the rebase \
+                 and puts them back. \"Continue\" above the history finishes it and puts them \
+                 back afterwards."
+            }
+            (true, _, false) if self.cut.is_some() => {
+                "A rebase is not finished. Finish it with \"Continue\" above the history or undo \
+                 it with \"Abort\" there."
+            }
             (true, _, true) => {
                 "A rebase is not finished, and HEAD is detached until it is. Your uncommitted \
                  changes are saved in its autostash.\n\n\"git rebase --abort\" undoes the rebase \
@@ -635,6 +652,9 @@ impl JobRunner {
                 // stash on by itself.
                 done.stash_kept = stash_count(runner) > stashes;
                 done.unfinished = unfinished(runner).unwrap_or_default();
+                if matches!(result, Err(GitError::Cancelled)) {
+                    done.cut = rebase_dialog::cut(runner);
+                }
                 done.conflicts =
                     status(runner, &StatusOptions::default()).is_ok_and(|s| s.has_conflicts());
                 let result = result?;
@@ -756,6 +776,8 @@ pub(crate) struct Outcome {
     pub(crate) checkout: bool,
     /// Ask to delete these local branches.
     pub(crate) delete_branches: Vec<String>,
+    /// A step of a rebase that cancelling cut off.
+    pub(crate) cut: Option<OwnCut>,
 }
 
 /// The state of the fetch, pull and push actions.
@@ -1256,6 +1278,7 @@ impl RemoteOps {
         out.reload = true;
         match job {
             Job::Pull { plan, then_push } => {
+                out.cut = done.cut.as_ref().and_then(|c| c.own.clone());
                 if let Some((title, text)) = done.pull_report(then_push.is_some()) {
                     out.message = warning(title, text);
                 }

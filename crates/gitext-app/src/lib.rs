@@ -619,6 +619,9 @@ impl GitExtApp {
     }
 
     fn after_remote_action(&mut self, ctx: &Context, outcome: remote_ops::Outcome) {
+        if let Some(cut) = outcome.cut {
+            self.ops.cut_off(cut);
+        }
         if outcome.reload {
             if let Some(r) = &mut self.repo {
                 r.reload_after_commit();
