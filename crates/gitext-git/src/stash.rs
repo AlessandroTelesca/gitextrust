@@ -23,6 +23,7 @@
 //! **staged** in other files are recorded in the stash too (they also stay staged), so applying
 //! it later brings them back.
 
+use std::collections::{BTreeSet, HashSet};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -228,22 +229,74 @@ fn save_args(options: &SaveStash) -> Vec<String> {
     args
 }
 
+/// The paths `git -z` printed.
+fn listed(runner: &GitRunner, args: &[&str]) -> Result<Vec<Vec<u8>>> {
+    let out = runner.run_ok(args)?;
+    Ok(out
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// The pathspecs for `paths`, NUL separated, and whether `--include-untracked` goes with them.
+///
+/// git refuses a path that is gone from the index (a staged deletion, the old name of a staged
+/// rename), and with `--include-untracked` fails only after it made the stash entry. Such a
+/// selection is named the other way round: everything, except the other changed files.
+fn pathspecs(
+    runner: &GitRunner,
+    paths: &[PathBuf],
+    include_untracked: bool,
+) -> Result<(Vec<u8>, bool)> {
+    let mut input = Vec::new();
+    let mut add = |magic: &str, path: &[u8]| {
+        input.extend_from_slice(magic.as_bytes());
+        input.extend_from_slice(path);
+        input.push(0);
+    };
+    let selected: HashSet<&[u8]> = paths.iter().map(|p| p.as_os_str().as_bytes()).collect();
+    let diff = ["diff", "--name-only", "--no-renames", "-z"];
+    let cached = [&diff[..], &["--cached"]].concat();
+    let deleted = listed(runner, &[&cached[..], &["--diff-filter=D"]].concat())?;
+    if !deleted.iter().any(|p| selected.contains(p.as_slice())) {
+        for path in paths {
+            add(":(literal)", path.as_os_str().as_bytes());
+        }
+        return Ok((input, include_untracked));
+    }
+    let untracked = listed(
+        runner,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )?;
+    if untracked.iter().any(|p| selected.contains(p.as_slice())) {
+        return Err(invalid(
+            "git cannot stash new untracked files together with deleted or renamed ones: \
+             stash them one after the other",
+        ));
+    }
+    let mut others: BTreeSet<Vec<u8>> = listed(runner, &cached)?.into_iter().collect();
+    others.extend(listed(runner, &diff)?);
+    add(":(top)", b"");
+    for path in others {
+        if !selected.contains(path.as_slice()) {
+            add(":(top,exclude,literal)", &path);
+        }
+    }
+    Ok((input, false))
+}
+
 /// Saves a stash and takes the changes out of the work tree.
 ///
 /// If git fails after it made the stash entry (with [`SaveStash::staged`], when a staged file
 /// also has unstaged changes to the same lines), the error says that the entry exists and the
 /// work tree was left as it was.
 pub fn save_stash(runner: &GitRunner, options: &SaveStash) -> Result<SavedStash> {
-    let mut input = Vec::new();
-    if let Some(paths) = &options.paths {
-        if paths.is_empty() || paths.iter().any(|p| p.as_os_str().is_empty()) {
-            return Err(invalid("no files selected to stash"));
-        }
-        for path in paths {
-            input.extend_from_slice(b":(literal)");
-            input.extend_from_slice(path.as_os_str().as_bytes());
-            input.push(0);
-        }
+    if let Some(paths) = &options.paths
+        && (paths.is_empty() || paths.iter().any(|p| p.as_os_str().is_empty()))
+    {
+        return Err(invalid("no files selected to stash"));
     }
     if options.staged {
         if options.include_untracked || options.keep_index || options.paths.is_some() {
@@ -258,7 +311,12 @@ pub fn save_stash(runner: &GitRunner, options: &SaveStash) -> Result<SavedStash>
             )));
         }
     }
-    let args = save_args(options);
+    let mut options = options.clone();
+    let mut input = Vec::new();
+    if let Some(paths) = &options.paths {
+        (input, options.include_untracked) = pathspecs(runner, paths, options.include_untracked)?;
+    }
+    let args = save_args(&options);
     let before = stash_tip(runner)?;
     let writer = writer(runner);
     let out = match &options.paths {

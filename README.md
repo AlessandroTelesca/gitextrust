@@ -44,9 +44,9 @@ All five phases are built. This is still not the whole of Git Extensions. The me
 follow it, so you will also see entries for things that do nothing yet: menu entries are greyed out,
 and toolbar buttons say "not implemented yet" in their tooltips. Still missing, among others:
 
-- creating a repository, and managing remotes
+- creating a repository
 - pushing multiple branches at once
-- submodule and worktree management
+- submodule management
 - a settings dialog
 
 ## What works today
@@ -155,7 +155,9 @@ answer it is light.
   pop (Ctrl+Alt+Down) and apply the latest. Stashes in the side panel can be applied, popped, opened
   and dropped.
 - An apply or pop that ends in conflicts names the files and keeps the stash. A drop asks first.
-- With "Stash selected changes" git also records what is already staged in other files.
+- With "Stash selected changes" git also records what is already staged in other files. Deleted and
+  renamed files cannot be stashed in one go with new untracked ones.
+- A message typed in the stash window is there again when you reopen it.
 - `show_count=yes` in `~/.config/gitextrust/stash.txt` shows the number of stashes on the toolbar.
 
 ### Tags
@@ -175,6 +177,23 @@ answer it is light.
 - A window with the progress and log of the running command, which you can abort.
 - **Passwords and passphrases** are asked for in the app and never stored; your own credential and
   askpass helpers keep working.
+
+### Remotes
+
+- **Remote repositories** (Repository menu, the side panel, and "Manage remotes" of the pull and push
+  dialogs): add, rename, change the fetch and push URLs, deactivate, activate and delete. A new
+  remote, or one with a new URL, is fetched.
+- Its second tab sets what each local branch pulls from.
+- The menus of the side panel: fetch, fetch and prune, deactivate and activate, open the URL in the
+  browser. Inactive remotes are in an "Inactive" folder and keep their remote-tracking branches.
+
+### Worktrees
+
+- The toolbar button opens the list of worktrees; its arrow switches between them, creates one or
+  prunes those whose folder is gone.
+- Create a worktree for an existing or a new branch, in a proposed folder beside the repository.
+- Deleting one asks first, since the whole folder goes, and asks again, naming the files, if it has
+  changes that are nowhere else or is locked. The main and the open worktree cannot be deleted.
 
 ## Screenshots
 

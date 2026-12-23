@@ -407,3 +407,45 @@ fn changes_in_the_way_of_a_stash() {
     assert_eq!(read(&r, "u"), "newer\n");
     assert_eq!(stashes(&runner).len(), 1);
 }
+
+#[test]
+fn selected_staged_deletions_and_renames_are_stashed_alone() {
+    let r = Repo::new();
+    write(&r, "old.txt", "one\ntwo\nthree\n");
+    write(&r, "gone.txt", "bye\n");
+    write(&r, "other.txt", "o\n");
+    write(&r, "staged.txt", "s\n");
+    r.git(&["add", "-A"]);
+    r.git(&["commit", "-q", "-m", "base"]);
+    let runner = r.runner();
+    r.git(&["mv", "old.txt", "new.txt"]);
+    write(&r, "other.txt", "changed\n");
+    write(&r, "staged.txt", "changed\n");
+    r.git(&["add", "staged.txt"]);
+    write(&r, "loose.txt", "untracked\n");
+    let kept = "M  staged.txt\nM other.txt\n?? loose.txt";
+
+    // The preference for untracked files must not take one that was not selected.
+    let rename = SaveStash {
+        include_untracked: true,
+        ..selected(&[Path::new("old.txt"), Path::new("new.txt")])
+    };
+    save(&runner, &rename);
+    let now = status(&r);
+    for line in kept.lines() {
+        assert!(now.contains(line), "{now}");
+    }
+    assert!(r.path().join("old.txt").exists() && !r.path().join("new.txt").exists());
+
+    r.git(&["rm", "-q", "gone.txt"]);
+    save(&runner, &selected(&[Path::new("gone.txt")]));
+    assert!(r.path().join("gone.txt").exists());
+    assert_eq!(read(&r, "other.txt"), "changed\n");
+
+    r.git(&["rm", "-q", "gone.txt"]);
+    let mixed = selected(&[Path::new("gone.txt"), Path::new("loose.txt")]);
+    let before = stashes(&runner).len();
+    assert!(is_invalid(save_stash(&runner, &mixed)));
+    assert_eq!(stashes(&runner).len(), before);
+    assert!(r.path().join("loose.txt").exists());
+}

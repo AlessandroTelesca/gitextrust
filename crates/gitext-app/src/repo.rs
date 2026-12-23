@@ -12,14 +12,15 @@ use std::time::{Duration, Instant};
 
 use gitext_git::{
     CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, OperationState,
-    RefKind, RefsSnapshot, RepoInfo, Revision, Stash, StatusOptions, WorkTreeStatus, list_branches,
-    list_remotes, list_stashes, read_revision, status,
+    RefKind, RefsSnapshot, RepoInfo, Revision, Stash, StatusOptions, WorkTreeStatus,
+    disabled_remotes, list_branches, list_remotes, list_stashes, read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLOR_COUNT;
 
 use crate::artificial::{Artificial, ChangeCounts, INDEX_ID, is_artificial};
 use crate::browse::Browse;
+use crate::config::strip_password;
 use crate::tag_notes::TagNotes;
 
 /// Rows built beyond the last visible one. The graph needs up to 60 look-ahead rows while the log
@@ -175,6 +176,18 @@ pub struct Upstreams {
     pub branches: Vec<Tracking>,
     /// How many remotes are configured.
     pub remotes: usize,
+    /// The active and the inactive remotes, for the menus of the side panel.
+    pub remote_nodes: Vec<RemoteNode>,
+}
+
+/// A remote as the side panel shows it.
+#[derive(Clone, Debug)]
+pub struct RemoteNode {
+    pub name: String,
+    /// Inactive: hidden from git (GE's "Inactive" folder).
+    pub disabled: bool,
+    /// Its fetch URL without any password, if a browser can open it.
+    pub web_url: Option<String>,
 }
 
 fn read_upstreams(runner: &GitRunner) -> Option<Upstreams> {
@@ -190,9 +203,28 @@ fn read_upstreams(runner: &GitRunner) -> Option<Upstreams> {
             })
         })
         .collect();
+    let remotes = list_remotes(runner).ok()?;
+    let mut remote_nodes: Vec<RemoteNode> = remotes
+        .iter()
+        .map(|r| RemoteNode {
+            name: r.name.clone(),
+            disabled: false,
+            web_url: ["http://", "https://"]
+                .iter()
+                .any(|scheme| r.fetch_url.starts_with(scheme))
+                .then(|| strip_password(&r.fetch_url)),
+        })
+        .collect();
+    let disabled = disabled_remotes(runner).unwrap_or_default();
+    remote_nodes.extend(disabled.into_iter().map(|name| RemoteNode {
+        name,
+        disabled: true,
+        web_url: None,
+    }));
     Some(Upstreams {
         branches,
-        remotes: list_remotes(runner).ok()?.len(),
+        remotes: remotes.len(),
+        remote_nodes,
     })
 }
 

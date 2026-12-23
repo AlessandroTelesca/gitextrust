@@ -28,6 +28,7 @@ use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Wake, Window};
 use crate::rebase_dialog::{self, Cut, OwnCut};
 use crate::remote_dialogs::{DialogOutcome, RemoteDialog};
+use crate::remotes_ops::RemotesCommand;
 use crate::repo::RepoView;
 
 /// The remote choice "every remote" of the pull dialog (`FormPull.AllRemotes`).
@@ -778,6 +779,8 @@ pub(crate) struct Outcome {
     pub(crate) delete_branches: Vec<String>,
     /// A step of a rebase that cancelling cut off.
     pub(crate) cut: Option<OwnCut>,
+    /// Open the Remote repositories dialog.
+    pub(crate) manage: Option<RemotesCommand>,
 }
 
 /// The state of the fetch, pull and push actions.
@@ -1059,6 +1062,19 @@ impl RemoteOps {
                 }
             }
             DialogOutcome::Refuse(title, text) => out.message = warning(title, text),
+            DialogOutcome::ManageRemotes { remote, push } => {
+                // The dialog comes back, read anew, when the remotes are done with.
+                self.session = None;
+                let then = if push {
+                    RemoteCommand::Push { now: false }
+                } else {
+                    RemoteCommand::PullDialog
+                };
+                out.manage = Some(RemotesCommand::Manage {
+                    remote: Some(remote),
+                    then: Some(then),
+                });
+            }
             DialogOutcome::OpenPull => {
                 if let Some(session) = &mut self.session {
                     let data = Arc::clone(&session.data);

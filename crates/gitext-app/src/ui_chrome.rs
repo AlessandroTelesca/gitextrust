@@ -28,7 +28,9 @@ use crate::operation_notice;
 use crate::ops::{self, OpCommand};
 use crate::rebase_dialog;
 use crate::remote_ops::RemoteCommand;
+use crate::remotes_menu;
 use crate::repo::{LoadState, RepoView, Tracking};
+use crate::worktree_menu;
 use crate::{APP_TITLE, Action, GitExtApp, commit_info, diff_tab, grid, left_panel, tree_tab};
 use crate::{stash_menu, tag_menu};
 
@@ -566,17 +568,22 @@ fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
         Some("Ctrl+Shift+O"),
         false,
     );
+    stub_entries(ui, &[SEP]);
+    remotes_menu::repository_item(ui, has_repo, actions);
     stub_entries(
         ui,
         &[
-            SEP,
-            (Some(Icon::Remotes), "Remote repositories..."),
             SEP,
             (Some(Icon::Submodules), "Manage submodules..."),
             (None, "Update all submodules"),
             (None, "Synchronize all submodules"),
             SEP,
-            (Some(Icon::Worktree), "Manage worktrees..."),
+        ],
+    );
+    worktree_menu::repository_item(ui, has_repo, actions);
+    stub_entries(
+        ui,
+        &[
             SEP,
             (None, "Edit .gitignore"),
             (None, "Edit .git/info/exclude"),
@@ -1213,7 +1220,9 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(has_repo, |ui| {
             split_button(ui, Icon::Submodules, None, &not_yet("Submodules"));
-            split_button(ui, Icon::Worktree, None, &not_yet("Worktrees"));
+            let worktrees = app.repo.as_ref().map(|r| r.info.work_tree.as_path());
+            let worktrees = worktrees.and_then(|w| app.manage.worktrees.list(w));
+            worktree_menu::toolbar_button(ui, worktrees, actions);
             if let Some((short, full)) = work_dir.as_ref() {
                 let button = split_button(ui, Icon::FolderOpen, Some(short), full);
                 Popup::menu(&button)
