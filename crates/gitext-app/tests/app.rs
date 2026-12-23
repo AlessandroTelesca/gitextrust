@@ -6107,6 +6107,29 @@ fn merging_from_the_menu_and_hotkey_makes_the_merge_commit() {
 }
 
 #[test]
+fn a_prefilled_combo_is_selected_when_its_dialog_opens() {
+    let dir = make_topic_repo("op-combo-selected");
+    let mut h = open_ops(&dir);
+    for label in ["Merge branch", "Rebase on"] {
+        if label == "Merge branch" {
+            pick_on_row(&mut h, "Topic file", "Merge into current branch...");
+        } else {
+            press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
+        }
+        wait_for_label(&mut h, Role::TextInput, label);
+        h.run();
+        assert!(!value_of(&h, label).is_empty());
+        h.get_by_role_and_label(Role::TextInput, label)
+            .type_text("x");
+        h.run();
+        assert_eq!(value_of(&h, label), "x", "typing replaces it");
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(!has(&h, Role::TextInput, label));
+    }
+}
+
+#[test]
 fn a_merge_without_commit_is_finished_in_the_commit_dialog() {
     let dir = make_topic_repo("op-merge-nocommit");
     let before = commit_of(&dir, "HEAD");
@@ -6137,6 +6160,58 @@ fn a_merge_without_commit_is_finished_in_the_commit_dialog() {
     assert!(!git_keeps(&dir, "MERGE_HEAD"));
     wait_for(&mut h, "the bar to go", |h| !has(h, Role::Button, "Abort"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_first_read_closes_the_conflicts_dialog() {
+    let dir = make_clash_repo("op-conflict-broken");
+    let mut h = open_ops(&dir);
+    std::fs::write(dir.join(".git/index"), "no index").unwrap();
+    click(&mut h, Role::Button, "Commands");
+    click(&mut h, Role::MenuItem, "Solve merge conflicts...");
+    wait_for_label(&mut h, Role::Button, "OK");
+    click(&mut h, Role::Button, "OK");
+    wait_until(&mut h, "no dialog", |app| !app.is_operation_busy());
+    h.run();
+    assert!(!has(&h, Role::Label, "Reading the conflicts…"));
+    assert!(!has(&h, Role::Label, "Resolve merge conflicts"));
+}
+
+#[test]
+fn the_conflicts_dialog_fits_a_narrow_window_with_level_buttons() {
+    let dir = make_clash_repo("op-conflict-narrow");
+    run_conflicting(&dir, &["merge", "other"]);
+    let mut h = open_ops(&dir);
+    h.set_size(Vec2::new(708.0, 573.0));
+    h.run();
+    click(&mut h, Role::Button, "Commands");
+    click(&mut h, Role::MenuItem, "Solve merge conflicts...");
+    wait_for_label(&mut h, Role::ListItem, "a.txt");
+    h.run();
+    let rect = |label: &str| {
+        h.get_by_role_and_label(Role::Button, label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    // The other "Close" is the cross in the caption.
+    let close = h
+        .get_all_by_role_and_label(Role::Button, "Close")
+        .map(|node| node.accesskit_node().bounding_box().unwrap())
+        .max_by(|a, b| a.y0.total_cmp(&b.y0))
+        .unwrap();
+    assert!(close.x1 <= 708.0, "{close:?}");
+    for label in ["Mark as solved", "Rescan merge conflicts", "Abort merge"] {
+        let other = rect(label);
+        assert!(
+            (other.y0 - close.y0).abs() < 0.5,
+            "{label}: {other:?} {close:?}"
+        );
+        assert!(
+            (other.y1 - close.y1).abs() < 0.5,
+            "{label}: {other:?} {close:?}"
+        );
+    }
 }
 
 #[test]
@@ -7076,6 +7151,170 @@ fn create_tag_here(h: &mut Harness<'_, GitExtApp>, subject: &str) {
     wait_for_label(h, Role::TextInput, "Tag name");
 }
 
+#[test]
+fn the_bar_wraps_its_buttons_in_a_narrow_window_and_leaves_the_selected_row_in_view() {
+    let dir = make_clash_repo("op-bar-narrow");
+    for i in 0..12 {
+        commit_file(&dir, "more.txt", &format!("{i}\n"), &format!("More {i}"));
+    }
+    let mut h = open_ops(&dir);
+    h.set_size(Vec2::new(600.0, 640.0));
+    h.run();
+    let rect = |h: &Harness<'_, GitExtApp>, role, label: &str| {
+        h.get_by_role_and_label(role, label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    // The lowest row that is wholly in the grid, above the tabs.
+    let tabs = h
+        .get_by_label("File tree")
+        .accesskit_node()
+        .bounding_box()
+        .unwrap()
+        .y0;
+    let subject = (0..12)
+        .rev()
+        .map(|i| format!("More {i}"))
+        .take_while(|label| {
+            h.query_by_role_and_label(Role::ListItem, label)
+                .and_then(|node| node.accesskit_node().bounding_box())
+                .is_some_and(|row| row.y1 <= tabs)
+        })
+        .last()
+        .unwrap();
+    click(&mut h, Role::ListItem, &subject);
+    h.run();
+    run_conflicting(&dir, &["merge", "other"]);
+    h.state_mut().reload_windows();
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_for_label(&mut h, Role::Button, "Abort");
+    h.run();
+    let row = rect(&h, Role::ListItem, &subject);
+    let tabs = h
+        .get_by_label("File tree")
+        .accesskit_node()
+        .bounding_box()
+        .unwrap()
+        .y0;
+    assert!(row.y1 <= tabs, "{row:?} {tabs}");
+    let headline = rect(
+        &h,
+        Role::Label,
+        "Merge is currently in progress with merge conflicts.",
+    );
+    let abort = rect(&h, Role::Button, "Abort");
+    assert!(abort.y0 >= headline.y1, "{headline:?} {abort:?}");
+    assert!(abort.x1 <= 600.0, "{abort:?}");
+}
+
+#[test]
+fn a_menu_higher_than_the_window_leaves_the_menu_bar_free() {
+    let dir = make_commit_repo("menu-high");
+    let mut h = open_ops(&dir);
+    h.set_size(Vec2::new(923.0, 573.0));
+    h.run();
+    click(&mut h, Role::Button, "Commands");
+    h.run();
+    let bar = h
+        .get_by_role_and_label(Role::Button, "Commands")
+        .accesskit_node()
+        .bounding_box()
+        .unwrap();
+    let top = h
+        .query_all_by_role(Role::MenuItem)
+        .filter_map(|n| n.accesskit_node().bounding_box())
+        .map(|r| r.y0)
+        .fold(f64::MAX, f64::min);
+    assert!(top >= bar.y1, "{top} {bar:?}");
+}
+
+/// The top edge of the dialog with the close button in its caption.
+fn caption_top(h: &Harness<'_, GitExtApp>) -> f64 {
+    h.query_all_by_role_and_label(Role::Button, "Close")
+        .map(|node| node.accesskit_node().bounding_box().unwrap().y0)
+        .min_by(f64::total_cmp)
+        .unwrap()
+}
+
+#[test]
+fn a_dialog_that_grows_keeps_its_top_edge() {
+    let dir = make_topic_repo("op-steady");
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Topic file", "Merge into current branch...");
+    wait_for_label(&mut h, Role::CheckBox, "Show advanced options");
+    h.run();
+    let top = caption_top(&h);
+    click(&mut h, Role::CheckBox, "Show advanced options");
+    h.run();
+    assert!(
+        (caption_top(&h) - top).abs() < 1.0,
+        "{top} {}",
+        caption_top(&h)
+    );
+    key(&mut h, Key::Escape);
+
+    open_remotes_dialog(&mut h);
+    h.run();
+    let top = caption_top(&h);
+    click(
+        &mut h,
+        Role::Button,
+        "Default pull behavior (fetch & merge)",
+    );
+    h.run();
+    assert!(
+        (caption_top(&h) - top).abs() < 1.0,
+        "{top} {}",
+        caption_top(&h)
+    );
+}
+
+/// Whether the widget has the keyboard.
+fn focused(h: &Harness<'_, GitExtApp>, role: Role, label: &str) -> bool {
+    h.get_by_role_and_label(role, label)
+        .accesskit_node()
+        .is_focused()
+}
+
+/// The text a combo box without a text field shows.
+fn shown_in(h: &Harness<'_, GitExtApp>, label: &str) -> String {
+    h.get_by_role_and_label(Role::ComboBox, label)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_combo_box_without_a_text_field_is_used_with_the_keys() {
+    let dir = make_topic_repo("op-drop-down");
+    let mut h = open_ops(&dir);
+    pick_on_row(&mut h, "Topic file", "Create new tag here...");
+    wait_for_label(&mut h, Role::ComboBox, "Type of tag");
+    h.run();
+    assert_eq!(shown_in(&h, "Type of tag"), "Lightweight tag");
+    h.get_by_role_and_label(Role::ComboBox, "Type of tag")
+        .focus();
+    h.run();
+    key(&mut h, Key::ArrowDown);
+    assert_eq!(shown_in(&h, "Type of tag"), "Annotated tag");
+    key(&mut h, Key::ArrowUp);
+    assert_eq!(shown_in(&h, "Type of tag"), "Lightweight tag");
+
+    // Enter opens the list; Escape leaves the choice and the dialog, Enter takes it.
+    key(&mut h, Key::Enter);
+    assert!(has(&h, Role::ListBoxOption, "Annotated tag"));
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Escape);
+    assert!(!has(&h, Role::ListBoxOption, "Annotated tag"));
+    assert_eq!(shown_in(&h, "Type of tag"), "Lightweight tag");
+    key(&mut h, Key::Enter);
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Enter);
+    assert!(!has(&h, Role::ListBoxOption, "Annotated tag"));
+    assert_eq!(shown_in(&h, "Type of tag"), "Annotated tag");
+}
+
 fn pick_tag_kind(h: &mut Harness<'_, GitExtApp>, kind: &str) {
     click(h, Role::ComboBox, "Type of tag");
     h.get_by_label(kind).click();
@@ -7221,6 +7460,12 @@ fn tags_are_shown_pushed_and_deleted_from_the_side_panel_and_menus() {
             .next()
             .is_some()
     );
+    h.run();
+    // The other "Close" is the cross in the caption.
+    assert!(
+        h.query_all_by_role_and_label(Role::Button, "Close")
+            .any(|n| n.accesskit_node().is_focused())
+    );
     h.key_press(Key::Escape);
     settle(&mut h);
     pick_from_menu(&mut h, Role::TreeItem, tag, "Checkout tag revision...");
@@ -7244,7 +7489,10 @@ fn tags_are_shown_pushed_and_deleted_from_the_side_panel_and_menus() {
     }
 
     pick_from_menu(&mut h, Role::TreeItem, tag, "Push tag...");
-    click(&mut h, Role::Button, "Push");
+    wait_for_label(&mut h, Role::ComboBox, "Remote");
+    h.run();
+    assert!(focused(&h, Role::ComboBox, "Remote"));
+    key(&mut h, Key::Enter);
     wait_for(&mut h, "the pushed tag", |h| {
         !h.state().is_tag_busy() && run(&origin, &["tag", "--list"]).contains("v1.0")
     });
@@ -7454,6 +7702,7 @@ fn remotes_are_added_edited_deactivated_and_removed_in_the_dialog() {
     let mut h = open_configured(&conf, &dir);
     open_remotes_dialog(&mut h);
     assert!(button_disabled(&h, "Save changes"), "no name yet");
+    assert!(focused(&h, Role::TextInput, "Name"));
     // Nothing else starts while the dialog is up.
     write(&dir, "a.txt", "changed\n");
     press(&mut h, Modifiers::COMMAND | Modifiers::ALT, Key::ArrowUp);
@@ -7463,7 +7712,7 @@ fn remotes_are_added_edited_deactivated_and_removed_in_the_dialog() {
     // A new remote is fetched.
     replace_text(&mut h, "Name", "origin");
     replace_text(&mut h, "Url", source);
-    click(&mut h, Role::Button, "Save changes");
+    key(&mut h, Key::Enter);
     wait_for(&mut h, "the fetch after adding", |_| {
         run(&dir, &["for-each-ref", "refs/remotes"]).contains("refs/remotes/origin/main")
     });
@@ -7561,6 +7810,8 @@ fn unsaved_remote_edits_are_asked_about_and_passwords_stay_out_of_messages() {
 
     // A failed add and a failed fetch say nothing of the password.
     click(&mut h, Role::Button, "New remote");
+    h.run();
+    assert!(focused(&h, Role::TextInput, "Name"));
     replace_text(&mut h, "Name", "bad..name");
     replace_text(&mut h, "Url", secret);
     click(&mut h, Role::Button, "Save changes");
@@ -7745,7 +7996,10 @@ fn worktrees_are_created_for_existing_and_new_branches() {
     assert!(!side.exists());
 
     click(&mut h, Role::Button, "Create...");
-    click(&mut h, Role::Button, "Create the new worktree");
+    wait_for_label(&mut h, Role::Button, "Create the new worktree");
+    h.run();
+    assert!(focused(&h, Role::TextInput, "Checkout an existing branch:"));
+    key(&mut h, Key::Enter);
     label_with(&mut h, "Do you want to switch to it?");
     assert!(worktrees_of(&dir).contains("branch refs/heads/side"));
     assert!(side.join("a.txt").exists());
@@ -8360,6 +8614,30 @@ fn rebase_on_row(h: &mut Harness<'_, GitExtApp>, subject: &str, item: &str) {
     h.run();
 }
 
+#[test]
+fn the_todo_rows_keep_their_height_and_tab_goes_to_the_message() {
+    let dir = make_rebase_repo("rb-todo-tab");
+    let mut h = open_ops(&dir);
+    open_todo(&mut h);
+    let row = |h: &Harness<'_, GitExtApp>, label| {
+        h.get_by_role_and_label(Role::ListItem, label)
+            .accesskit_node()
+            .bounding_box()
+            .unwrap()
+    };
+    let (one, two) = (row(&h, "pick One"), row(&h, "pick Two"));
+    assert!((two.y0 - one.y0 - 22.0).abs() < 0.5, "{one:?} {two:?}");
+    assert!(one.y1 <= two.y0 + 0.5, "{one:?} {two:?}");
+
+    key(&mut h, Key::R);
+    wait_for_label(&mut h, Role::MultilineTextInput, "Message:");
+    h.run();
+    key(&mut h, Key::Tab);
+    assert!(focused(&h, Role::MultilineTextInput, "Message:"));
+    key(&mut h, Key::Tab);
+    assert!(focused(&h, Role::Button, "Cancel"));
+}
+
 /// The todo list of an interactive rebase of `topic` onto `main`.
 fn open_todo(h: &mut Harness<'_, GitExtApp>) {
     rebase_on_row(h, "Main moves", "Selected commit interactively...");
@@ -8517,7 +8795,7 @@ fn commits_are_squashed_with_a_message_and_fixed_up() {
     type_todo_message(&mut h, both, "One and two");
     // The action can be chosen in the row's combo box too.
     click(&mut h, Role::ComboBox, "Action of Three");
-    click(&mut h, Role::Button, "fixup");
+    click(&mut h, Role::ListBoxOption, "fixup");
     h.run();
     h.get_by_role_and_label(Role::ListItem, "fixup Three");
     click(&mut h, Role::Button, "Rebase");

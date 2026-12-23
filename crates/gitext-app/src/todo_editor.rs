@@ -10,14 +10,14 @@ use std::collections::BTreeSet;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align2, Context, EventFilter, FontId, Frame, Id, Key, Modifiers, Rect, Response, ScrollArea,
-    Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Align2, Context, EventFilter, FontId, Frame, Id, Key, Modifiers, Popup, Rect, Response,
+    ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use gitext_git::{RebaseOptions, TodoCommand, TodoItem, TodoList};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
-use crate::branch_dialogs::error_line;
+use crate::branch_dialogs::{DropDown, error_line};
 use crate::dialogs;
 use crate::fmt;
 use crate::rebase_dialog::{CommitDetails, RebaseDialog, TodoData};
@@ -652,7 +652,7 @@ impl TodoEditor {
                 self.focus = true;
             }
         });
-        let height = (ui.ctx().content_rect().height() - 440.0).clamp(90.0, 300.0);
+        let height = (ui.ctx().content_rect().height() - 360.0).clamp(90.0, 300.0);
         self.list_view(ui, height, covered);
         ui.add_space(6.0);
         self.lower(ui);
@@ -674,7 +674,7 @@ impl TodoEditor {
                 ui.ctx().request_repaint();
             }
         }
-        if focused && !covered {
+        if focused && !covered && !Popup::is_any_open(ui.ctx()) {
             ui.memory_mut(|m| {
                 let filter = EventFilter {
                     vertical_arrows: true,
@@ -719,8 +719,9 @@ impl TodoEditor {
             let size = vec2(ui.available_width(), ROW_HEIGHT);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let row = &self.rows[at];
+            // Not focusable: Tab leaves the list for the message field.
             let response = ui.interact(rect, Id::unique(("todo_row", row.key)), {
-                Sense::click_and_drag()
+                Sense::CLICK | Sense::DRAG
             });
             let selected = self.selection.contains(&row.key);
             let label = format!("{} {}", word(row.command), self.text_of(row));
@@ -844,8 +845,8 @@ impl TodoEditor {
     /// The action of a row: a combo box for a commit or merge, else git's word.
     fn action(&self, ui: &mut Ui, rect: Rect, row: &Row) -> Option<TodoCommand> {
         let cell = Rect::from_min_size(
-            rect.min + vec2(4.0, 1.0),
-            vec2(COMBO_WIDTH, rect.height() - 2.0),
+            rect.min + vec2(4.0, 2.0),
+            vec2(COMBO_WIDTH, rect.height() - 4.0),
         );
         let commands: &[TodoCommand] = if is_merge(row.was) {
             &MERGE_COMMANDS
@@ -866,28 +867,23 @@ impl TodoEditor {
             );
             return None;
         };
-        let mut chosen = None;
-        let builder = UiBuilder::new().id_salt(("todo_action", row.key));
-        ui.scope_builder(builder.max_rect(cell), |ui| {
-            ui.spacing_mut().interact_size.y = rect.height() - 4.0;
-            ui.spacing_mut().button_padding.y = 0.0;
-            let combo = egui::ComboBox::from_id_salt(("todo_combo", row.key))
-                .width(COMBO_WIDTH - 8.0)
-                .selected_text(word(row.command))
-                .show_ui(ui, |ui| {
-                    for &command in commands {
-                        let selected = command == row.command;
-                        if ui.selectable_label(selected, word(command)).clicked() {
-                            chosen = Some(command);
-                        }
-                    }
-                });
-            let name = format!("Action of {}", row.item.subject);
-            combo
-                .response
-                .widget_info(|| WidgetInfo::labeled(egui::Role::ComboBox, true, name.clone()));
-        });
-        chosen
+        let builder = UiBuilder::new()
+            .id_salt(("todo_action", row.key))
+            .max_rect(cell);
+        // A child that takes no room: a scope would move the next row up to the box.
+        let mut ui = ui.new_child(builder);
+        let items: Vec<String> = commands.iter().map(|&c| word(c).to_owned()).collect();
+        let name = format!("Action of {}", row.item.subject);
+        let (_, picked) = DropDown {
+            id: Id::unique(("todo_combo", row.key)),
+            size: cell.size() - vec2(8.0, 0.0),
+            name: &name,
+            shown: word(row.command),
+            current: commands.iter().position(|&c| c == row.command),
+            focusable: false,
+        }
+        .show(&mut ui, &items);
+        picked.map(|i| commands[i])
     }
 
     /// The message of the row at the cursor, and its commit.
@@ -934,19 +930,24 @@ impl TodoEditor {
             .group_message(&group)
             .unwrap_or_else(|| self.combined(&group));
         let key = self.rows[owner].key;
-        ScrollArea::vertical()
-            .id_salt("todo_message_scroll")
-            .max_height(DETAILS_HEIGHT - 24.0)
-            .show(ui, |ui| {
+        widgets::scroll_area(
+            ui,
+            ScrollArea::vertical()
+                .id_salt("todo_message_scroll")
+                .max_height(DETAILS_HEIGHT - 24.0),
+            |ui| {
                 let field = TextEdit::multiline(&mut text)
                     .id(Id::unique(("todo_message", key)))
                     .desired_rows(7)
-                    .desired_width(f32::INFINITY);
+                    .desired_width(f32::INFINITY)
+                    // Tab goes on to the buttons.
+                    .lock_focus(false);
                 if ui.add(field).labelled_by(label.id).changed() {
                     self.set_message(at, text.clone());
                     self.error = None;
                 }
-            });
+            },
+        );
     }
 
     fn commit_view(&self, ui: &mut Ui, at: usize) {
@@ -955,11 +956,13 @@ impl TodoEditor {
             return;
         };
         let id = row.item.commit.map(|c| c.short(10)).unwrap_or_default();
-        ScrollArea::vertical()
-            .id_salt(("todo_details", row.key))
-            .max_height(DETAILS_HEIGHT)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        widgets::scroll_area(
+            ui,
+            ScrollArea::vertical()
+                .id_salt(("todo_details", row.key))
+                .max_height(DETAILS_HEIGHT)
+                .auto_shrink([false, false]),
+            |ui| {
                 ui.label(format!(
                     "Commit {id} by {} <{}>",
                     details.author, details.email
@@ -977,7 +980,8 @@ impl TodoEditor {
                 for (status, path) in &details.files {
                     ui.label(format!("{status}  {path}"));
                 }
-            });
+            },
+        );
     }
 
     fn buttons(&mut self, ui: &mut Ui) -> DialogResult {

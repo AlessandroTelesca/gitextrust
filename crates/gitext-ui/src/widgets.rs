@@ -7,7 +7,7 @@ use std::sync::Arc;
 use egui::{
     Align, Align2, Color32, FontFamily, FontId, Frame, InnerResponse, Layout, Margin, Mesh,
     Painter, Panel, Rect, Response, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Style,
-    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo,
+    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetText,
     epaint::Vertex,
     pos2,
     scroll_area::ScrollAreaOutput,
@@ -224,6 +224,62 @@ pub fn splitter_panel<R>(
         });
     ui.set_style(saved);
     response
+}
+
+// ---------------------------------------------------------------------------------------------
+// Progress
+// ---------------------------------------------------------------------------------------------
+
+/// GE's indeterminate progress bar: a piece that runs across, for work of unknown size. It
+/// repaints for as long as it is on screen, so show it only while the work runs.
+pub fn marquee(ui: &mut Ui, height: f32) -> Response {
+    const SECONDS: f64 = 1.5;
+    let size = vec2(ui.available_width(), height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.visuals();
+        let (track, fill) = (visuals.extreme_bg_color, visuals.selection.bg_fill);
+        let piece = rect.width() / 4.0;
+        let at = (ui.input(|i| i.time) / SECONDS).fract() as f32;
+        let left = rect.left() - piece + at * (rect.width() + piece);
+        let moving = Rect::from_min_size(pos2(left, rect.top()), vec2(piece, rect.height()));
+        ui.painter().rect_filled(rect, 0.0, track);
+        ui.painter().rect_filled(moving.intersect(rect), 0.0, fill);
+        ui.ctx().request_repaint();
+    }
+    response
+}
+
+// ---------------------------------------------------------------------------------------------
+// Radio buttons
+// ---------------------------------------------------------------------------------------------
+
+/// Draw the radio buttons of `add` with the border of a check box. egui has no widget theme for
+/// them, so their border would be a button's.
+pub fn with_toggle_border<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let saved = ui.visuals().widgets.clone();
+    let color = palette().toggle_border;
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_stroke.color = color;
+    widgets.noninteractive.bg_stroke.color = color;
+    let result = add(ui);
+    ui.visuals_mut().widgets = saved;
+    result
+}
+
+/// [`Ui::radio_value`] in [`with_toggle_border`].
+pub fn radio_value<Value: PartialEq>(
+    ui: &mut Ui,
+    current: &mut Value,
+    alternative: Value,
+    text: impl Into<WidgetText>,
+) -> Response {
+    with_toggle_border(ui, |ui| ui.radio_value(current, alternative, text.into()))
+}
+
+/// [`Ui::radio`] in [`with_toggle_border`].
+pub fn radio(ui: &mut Ui, checked: bool, text: impl Into<WidgetText>) -> Response {
+    with_toggle_border(ui, |ui| ui.radio(checked, text.into()))
 }
 
 // ---------------------------------------------------------------------------------------------

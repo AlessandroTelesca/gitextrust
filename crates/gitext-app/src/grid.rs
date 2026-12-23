@@ -492,16 +492,30 @@ fn show_inner(
     let mut scroll = ScrollArea::vertical()
         .id_salt("revision_grid_scroll")
         .auto_shrink([false, false]);
+    // A selected row that was in view stays there when the list gets lower: the bar of an
+    // operation in progress appears above it.
+    let height = ui.available_height();
+    if height < st.viewport_h - 0.5
+        && st.reveal.is_none()
+        && let Some(row) = view.selected_row()
+    {
+        let top = row as f32 * row_h;
+        let end = st.scroll_offset + st.viewport_h;
+        if top >= st.scroll_offset - 0.5 && top + row_h <= end + 0.5 {
+            st.reveal = Some(row);
+        }
+    }
     if let Some(row) = st.reveal.take()
         && st.viewport_h > 0.0
     {
         let top = row as f32 * row_h;
         let bottom = top + row_h;
+        let view_h = st.viewport_h.min(height);
         let mut off = st.scroll_offset;
         if top < off {
             off = top;
-        } else if bottom > off + st.viewport_h {
-            off = bottom - st.viewport_h;
+        } else if bottom > off + view_h {
+            off = bottom - view_h;
         }
         scroll = scroll.vertical_scroll_offset(off.max(0.0));
     }

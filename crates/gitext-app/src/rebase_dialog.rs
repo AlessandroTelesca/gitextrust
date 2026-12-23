@@ -23,7 +23,7 @@ use gitext_git::{
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
 
-use crate::branch_dialogs::{combo_box, error_line, labeled};
+use crate::branch_dialogs::{combo_box, error_line, focus_selected, labeled};
 use crate::dialogs;
 use crate::op_prefs::OperationPrefs;
 use crate::ops::OpCommand;
@@ -529,7 +529,7 @@ impl RebaseDialog {
                 &self.refs,
             );
             if std::mem::take(&mut self.focus) && !covered {
-                field.request_focus();
+                focus_selected(ui, &field, &self.onto);
             }
             changed |= field.changed();
             submit |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

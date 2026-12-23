@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use egui::{Align, Context, Frame, Key, Layout, Margin, RichText, Ui, vec2};
 use gitext_git::{CloneBranch, CloneOptions, clone_directory_name};
 use gitext_ui::theme::{metrics, palette};
+use gitext_ui::widgets;
 use gitext_ui::{Icon, icons};
 
 use crate::branch_dialogs::{combo_box, combo_box_with_arrow, group, labeled};
@@ -349,8 +350,9 @@ impl CloneDialog {
         }
 
         group(ui, "Repository type", |ui| {
-            ui.radio_value(&mut self.bare, false, "Personal repository");
-            ui.radio_value(
+            widgets::radio_value(ui, &mut self.bare, false, "Personal repository");
+            widgets::radio_value(
+                ui,
                 &mut self.bare,
                 true,
                 "Public repository, no working directory  (--bare)",

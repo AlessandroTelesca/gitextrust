@@ -509,7 +509,14 @@ impl ConflictsDialog {
             return out;
         }
         if self.data.is_none() && self.prompt.is_none() {
-            dialogs::progress(ctx, "Reading the conflicts…");
+            if self.is_busy() {
+                dialogs::progress(ctx, "Reading the conflicts…");
+            } else {
+                // The first read failed and its message is gone: there is nothing to show.
+                self.close = true;
+                out.close = true;
+                ctx.request_repaint();
+            }
             return out;
         }
         let covered = self.tool.is_some() || self.prompt.is_some() || self.save_as.is_some();
@@ -519,7 +526,8 @@ impl ConflictsDialog {
             ctx,
             "conflicts_dialog",
             "Resolve merge conflicts",
-            WIDTH,
+            // The stash window is narrower than the dialog.
+            WIDTH.min(ctx.content_rect().width() - 30.0),
             |ui| {
                 if covered {
                     ui.disable();
@@ -582,6 +590,8 @@ impl ConflictsDialog {
         let mut save = false;
         let mut rescan = false;
         ui.add_space(8.0);
+        // "Close" is a dialog button: the others have its height.
+        ui.spacing_mut().interact_size.y = metrics::DIALOG_BUTTON_HEIGHT;
         ui.horizontal_wrapped(|ui| match kind {
             Some(kind) if two_sided(kind) => {
                 let name = tool.as_deref().unwrap_or("mergetool");
@@ -779,7 +789,8 @@ impl ConflictsDialog {
         };
         let answer = match prompt {
             Prompt::Info(title, text, icon) => {
-                dialogs::choose(ctx, title, text, *icon, None, &[("OK", true)], 0)
+                let text = sentence(text);
+                dialogs::choose(ctx, title, &text, *icon, None, &[("OK", true)], 0)
             }
             Prompt::Confirm(_, question) => dialogs::choose(
                 ctx,
@@ -840,7 +851,7 @@ impl ConflictsDialog {
             for &side in &save.sides {
                 let name = labels.map_or_else(String::new, |l| l.label(side));
                 let text = format!("Version of {name}");
-                if ui.radio_value(&mut save.side, side, text).changed() {
+                if widgets::radio_value(ui, &mut save.side, side, text).changed() {
                     save.destination = suggested(&save.path, side);
                 }
             }
@@ -883,6 +894,14 @@ impl ConflictsDialog {
         }
         ctx.request_repaint();
     }
+}
+
+/// `text` with a capital first letter: errors of gitext-git start in lower case.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// `a.txt` of the ours side is suggested as `a.txt.ours`.

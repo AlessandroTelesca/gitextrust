@@ -36,7 +36,7 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
 use crate::ConfigDir;
-use crate::branch_dialogs::{combo_box_with_arrow, error_line, group, labeled};
+use crate::branch_dialogs::{combo_box_with_arrow, error_line, focus_selected, group, labeled};
 use crate::branch_ops::BranchCommand;
 use crate::conflicts_dialog::is_untouched;
 use crate::dialogs;
@@ -859,7 +859,7 @@ impl Current {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let text = egui::RichText::new(text).color(p.reset_mode_fg);
-                        ui.radio_value(&mut self.mode, mode, text);
+                        widgets::radio_value(ui, &mut self.mode, mode, text);
                     });
             }
         });
@@ -895,7 +895,7 @@ impl Another {
                 &self.offered,
             );
             if std::mem::take(&mut self.focus) && !covered {
-                field.request_focus();
+                focus_selected(ui, &field, &self.name);
             }
             if field.changed() {
                 self.error = None;

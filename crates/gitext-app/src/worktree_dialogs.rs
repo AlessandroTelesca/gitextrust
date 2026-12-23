@@ -10,7 +10,9 @@ use gitext_git::{Worktree, WorktreeTarget, suggested_worktree_path};
 use gitext_ui::theme::metrics;
 use gitext_ui::{Icon, widgets};
 
-use crate::branch_dialogs::{combo_box, default_button, error_slot, group, labeled};
+use crate::branch_dialogs::{
+    combo_box, default_button, error_slot, focus_selected, group, labeled,
+};
 use crate::dialogs::{self, FolderBrowser};
 use crate::remotes_dialog::{list_frame, list_row};
 
@@ -53,6 +55,8 @@ pub(crate) struct CreateDialog {
     /// The directory was typed: no more proposals.
     edited: bool,
     browsing: bool,
+    /// The first field has yet to take the keyboard.
+    focus: bool,
     folders: FolderBrowser,
 }
 
@@ -96,6 +100,7 @@ impl CreateDialog {
             directory: String::new(),
             edited: false,
             browsing: false,
+            focus: true,
             folders: FolderBrowser::default(),
         };
         dialog.propose();
@@ -182,7 +187,10 @@ impl CreateDialog {
                 if covered || busy {
                     ui.disable();
                 }
-                let enter = self.fields(ui);
+                // Enter is the default button, unless a focused widget takes it itself.
+                let pressed =
+                    dialogs::nothing_focused(ui) && ui.input(|i| i.key_pressed(Key::Enter));
+                let enter = self.fields(ui) || pressed;
                 let problem = self
                     .branch_problem()
                     .filter(|_| !self.chosen().is_empty())
@@ -226,7 +234,9 @@ impl CreateDialog {
                             !self.new_branch,
                             "Checkout an existing branch:",
                         );
-                        ui.add_enabled(!self.choices.is_empty(), radio)
+                        widgets::with_toggle_border(ui, |ui| {
+                            ui.add_enabled(!self.choices.is_empty(), radio)
+                        })
                     })
                     .inner;
                 if radio.clicked() {
@@ -243,6 +253,10 @@ impl CreateDialog {
                         width,
                         &self.choices,
                     );
+                    if self.focus && !self.new_branch && !ui.is_sizing_pass() && ui.is_enabled() {
+                        focus_selected(ui, &field, &self.branch);
+                        self.focus = false;
+                    }
                     enter |= entered(ui, &field);
                 });
             });
@@ -250,7 +264,7 @@ impl CreateDialog {
                 let radio = ui
                     .allocate_ui(vec2(230.0, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(230.0);
-                        ui.radio(self.new_branch, "Create a new branch:")
+                        widgets::radio(ui, self.new_branch, "Create a new branch:")
                     })
                     .inner
                     .on_hover_text("From the current commit");
@@ -266,6 +280,10 @@ impl CreateDialog {
                                 .id(egui::Id::unique("worktree_new_branch")),
                         )
                         .labelled_by(radio.id);
+                    if self.focus && self.new_branch && !ui.is_sizing_pass() && ui.is_enabled() {
+                        field.request_focus();
+                        self.focus = false;
+                    }
                     enter |= entered(ui, &field);
                 });
             });
@@ -283,6 +301,8 @@ impl CreateDialog {
                         .id(egui::Id::unique("worktree_directory")),
                 )
                 .labelled_by(label);
+            // The field shows the start of a long path.
+            let field = field.on_hover_text(&self.directory);
             if field.changed() {
                 self.edited = true;
             }

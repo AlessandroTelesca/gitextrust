@@ -4,10 +4,12 @@
 //! Labels, sizes and defaults follow `CommandsDialogs/Form{CreateBranch,CheckoutBranch,
 //! CheckoutRevision,DeleteBranch,RenameBranch}.axaml` of the C# port.
 
-use egui::text::{CCursor, CCursorRange};
+use egui::text::{CCursor, CCursorRange, LayoutJob};
+use egui::text_edit::TextEditState;
 use egui::{
-    Align, Context, Frame, Id, Key, Layout, Margin, Popup, PopupCloseBehavior, Rect, Response,
-    ScrollArea, Sense, Shape, Stroke, Ui, pos2, vec2,
+    Align, Context, EventFilter, FontId, Frame, Id, Key, Layout, Margin, Modifiers, Popup,
+    PopupCloseBehavior, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2,
 };
 use gitext_git::{
     CheckoutTarget, LocalChanges, ObjectId, Orphan, RefKind, RefsSnapshot, RemoteCheckoutNames,
@@ -463,6 +465,17 @@ pub(crate) fn default_button(
     width: f32,
     enabled: bool,
 ) -> bool {
+    default_button_response(ui, icon, text, width, enabled).clicked()
+}
+
+/// [`default_button`], handing out the button, to give it the keyboard.
+pub(crate) fn default_button_response(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    text: &str,
+    width: f32,
+    enabled: bool,
+) -> Response {
     ui.add_space(8.0);
     // A row of its own height: a plain right-to-left layout would take all the height the dialog
     // had last frame, so every row under it (the spinner) would make the dialog grow for good.
@@ -476,7 +489,6 @@ pub(crate) fn default_button(
             enabled,
             button.min_size(vec2(width, metrics::DIALOG_BUTTON_HEIGHT)),
         )
-        .clicked()
     })
     .inner
 }
@@ -544,6 +556,15 @@ pub(crate) fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
         });
 }
 
+/// Give the keyboard to a field and select what it was filled with, so that typing replaces it.
+pub(crate) fn focus_selected(ui: &Ui, field: &Response, text: &str) {
+    field.request_focus();
+    let mut state = TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
+    let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), field.id);
+}
+
 /// The arrow inside the right edge of a combo box.
 pub(crate) fn combo_arrow(ui: &mut Ui, field: Rect, id: Id, label: &str) -> Response {
     let rect = Rect::from_min_max(
@@ -556,6 +577,11 @@ pub(crate) fn combo_arrow(ui: &mut Ui, field: Rect, id: Id, label: &str) -> Resp
     if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, p.button_hover_bg);
     }
+    paint_arrow(ui, rect);
+    response
+}
+
+fn paint_arrow(ui: &Ui, rect: Rect) {
     let c = rect.center();
     ui.painter().add(Shape::convex_polygon(
         vec![
@@ -563,10 +589,170 @@ pub(crate) fn combo_arrow(ui: &mut Ui, field: Rect, id: Id, label: &str) -> Resp
             c + vec2(3.5, -1.5),
             c + vec2(0.0, 2.0),
         ],
-        p.text,
+        palette().text,
         Stroke::NONE,
     ));
-    response
+}
+
+/// The list under a combo box, as wide as `anchor`, with the item `marked` highlighted (and
+/// scrolled to if `reveal`). Returns the item that was clicked.
+fn combo_popup(
+    popup: Popup<'_>,
+    anchor: Rect,
+    items: &[String],
+    marked: Option<usize>,
+    reveal: bool,
+) -> Option<usize> {
+    let p = palette();
+    let mut pick = None;
+    popup
+        .anchor(anchor)
+        .close_behavior(PopupCloseBehavior::CloseOnClick)
+        .width(anchor.width())
+        .frame(
+            Frame::NONE
+                .fill(p.window_bg)
+                .stroke(Stroke::new(1.0, p.text)),
+        )
+        .show(|ui| {
+            ui.set_width(anchor.width() - 2.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            widgets::scroll_area(ui, ScrollArea::vertical().max_height(240.0), |ui| {
+                for (i, item) in items.iter().enumerate() {
+                    let response = crate::dialogs::combo_item(ui, item, marked == Some(i));
+                    if reveal && marked == Some(i) {
+                        response.scroll_to_me(None);
+                    }
+                    if response.clicked() {
+                        pick = Some(i);
+                    }
+                }
+            });
+        });
+    pick
+}
+
+/// A combo box without a text field (GE's `DropDownList`), showing `shown`, which is
+/// `items[current]`. It looks like [`combo_box`]. Up and Down choose the item before and after,
+/// Enter or a click opens the list, where they move the highlight, Enter takes it and Escape
+/// leaves things as they were.
+///
+/// Returns the box, to be labelled, and the item picked. `name` names a box without a label.
+/// A box that is not `focusable` stays out of the Tab order and takes keys only while open.
+pub(crate) struct DropDown<'a> {
+    pub(crate) id: Id,
+    pub(crate) size: Vec2,
+    pub(crate) name: &'a str,
+    pub(crate) shown: &'a str,
+    pub(crate) current: Option<usize>,
+    pub(crate) focusable: bool,
+}
+
+impl DropDown<'_> {
+    pub(crate) fn show(self, ui: &mut Ui, items: &[String]) -> (Response, Option<usize>) {
+        let Self { id, .. } = self;
+        let popup = id.with("popup");
+        let marked_id = id.with("marked");
+        let (rect, _) = ui.allocate_exact_size(self.size, Sense::hover());
+        let open = Popup::is_id_open(ui.ctx(), popup);
+        let focused = self.focusable && ui.memory(|m| m.has_focus(id));
+        let mut pick = None;
+        let mut marked = ui
+            .data(|d| d.get_temp::<usize>(marked_id))
+            .filter(|_| open)
+            .or(self.current);
+        let mut reveal = false;
+        // Before the box is added: an Enter it sees would open or close the list by itself.
+        if ui.is_enabled() && (focused || open) && !items.is_empty() {
+            let (up, down, enter, escape) = ui.input_mut(|i| {
+                let mut key = |wanted: bool, key| wanted && i.consume_key(Modifiers::NONE, key);
+                (
+                    key(true, Key::ArrowUp),
+                    key(true, Key::ArrowDown),
+                    key(open, Key::Enter),
+                    key(open, Key::Escape),
+                )
+            });
+            if up || down {
+                let next = match marked {
+                    Some(at) if up => at.saturating_sub(1),
+                    Some(at) => (at + 1).min(items.len() - 1),
+                    None => 0,
+                };
+                if !open && marked != Some(next) {
+                    pick = Some(next);
+                }
+                marked = Some(next);
+                reveal = true;
+            }
+            if enter {
+                pick = marked;
+            }
+            if enter || escape {
+                Popup::close_id(ui.ctx(), popup);
+            }
+        }
+        if let Some(marked) = marked {
+            ui.data_mut(|d| d.insert_temp(marked_id, marked));
+        }
+
+        let sense = if self.focusable {
+            Sense::click()
+        } else {
+            Sense::CLICK
+        };
+        let response = ui.interact(rect, id, sense);
+        let enabled = ui.is_enabled();
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, self.name);
+            info.current_text_value = Some(self.shown.to_owned());
+            info
+        });
+        if response.clicked() {
+            ui.data_mut(|d| d.remove::<usize>(marked_id));
+            if self.focusable {
+                response.request_focus();
+            }
+        }
+        if focused {
+            let filter = EventFilter {
+                vertical_arrows: true,
+                escape: open,
+                ..Default::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+        }
+
+        if ui.is_rect_visible(rect) {
+            let p = palette();
+            let visuals = ui.style().interact(&response);
+            ui.painter()
+                .rect(rect, 0.0, p.input_bg, visuals.bg_stroke, StrokeKind::Inside);
+            let left = f32::from(widgets::TEXT_BOX_MARGIN.left) + 1.0;
+            let mut job = LayoutJob::simple_singleline(
+                self.shown.to_owned(),
+                FontId::proportional(metrics::UI_FONT_SIZE),
+                p.text,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(
+                (rect.width() - left - COMBO_ARROW_WIDTH).max(0.0),
+            );
+            let galley = ui.painter().layout_job(job);
+            let pos = pos2(rect.left() + left, rect.center().y - galley.size().y / 2.0);
+            ui.painter().galley(pos, galley, p.text);
+            let arrow = Rect::from_min_max(
+                pos2(rect.right() - COMBO_ARROW_WIDTH, rect.top() + 1.0),
+                pos2(rect.right() - 1.0, rect.bottom() - 1.0),
+            );
+            paint_arrow(ui, arrow);
+        }
+
+        let list = Popup::from_toggle_button_response(&response).id(popup);
+        if let Some(clicked) = combo_popup(list, rect, items, marked, reveal) {
+            pick = Some(clicked);
+        }
+        (response, pick)
+    }
 }
 
 /// An editable combo box: a text box whose drop-down lists `items`.
@@ -602,28 +788,9 @@ pub(crate) fn combo_box_with_arrow(
         )
         .labelled_by(label);
     let arrow = combo_arrow(ui, field.rect, Id::unique((id, "arrow")), list);
-    let p = palette();
-    let mut pick = None;
-    Popup::from_toggle_button_response(&arrow)
-        .anchor(field.rect)
-        .close_behavior(PopupCloseBehavior::CloseOnClick)
-        .width(field.rect.width())
-        .frame(
-            Frame::NONE
-                .fill(p.window_bg)
-                .stroke(Stroke::new(1.0, p.text)),
-        )
-        .show(|ui| {
-            ui.set_width(field.rect.width() - 2.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            widgets::scroll_area(ui, ScrollArea::vertical().max_height(240.0), |ui| {
-                for item in items {
-                    if crate::dialogs::combo_item(ui, item, item == text).clicked() {
-                        pick = Some(item.clone());
-                    }
-                }
-            });
-        });
+    let list = Popup::from_toggle_button_response(&arrow);
+    let marked = items.iter().position(|item| item == text);
+    let pick = combo_popup(list, field.rect, items, marked, false).map(|i| items[i].clone());
     if let Some(item) = pick {
         if *text != item {
             field.mark_changed();
@@ -681,7 +848,7 @@ pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<Ob
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height(SUMMARY_HEIGHT);
-            ScrollArea::vertical().show(ui, |ui| {
+            widgets::scroll_area(ui, ScrollArea::vertical(), |ui| {
                 let Some((revision, names)) = found else {
                     ui.label(egui::RichText::new("No revision").color(palette().text_muted));
                     return;
@@ -836,8 +1003,8 @@ impl CheckoutDialog {
         let mut submit = enter;
         ui.horizontal(|ui| {
             let was_remote = self.remote;
-            ui.radio_value(&mut self.remote, false, "Local branch");
-            ui.radio_value(&mut self.remote, true, "Remote branch");
+            widgets::radio_value(ui, &mut self.remote, false, "Local branch");
+            widgets::radio_value(ui, &mut self.remote, true, "Remote branch");
             if was_remote != self.remote {
                 self.branch.clear();
                 self.asked = None;
@@ -863,7 +1030,7 @@ impl CheckoutDialog {
         });
         // The first pass of a new window only measures it, and takes no focus.
         if self.focus && !ui.is_sizing_pass() && ui.is_enabled() {
-            field.request_focus();
+            focus_selected(ui, &field, &self.branch);
             self.focus = false;
         }
         if field.changed() {
@@ -877,10 +1044,10 @@ impl CheckoutDialog {
         if self.dirty {
             group(ui, "Local changes", |ui| {
                 ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.changes, LocalChanges::Keep, "Don't change");
-                    ui.radio_value(&mut self.changes, LocalChanges::Merge, "Merge");
-                    ui.radio_value(&mut self.changes, LocalChanges::Stash, "Stash");
-                    ui.radio_value(&mut self.changes, LocalChanges::Reset, "Reset");
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Keep, "Don't change");
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Merge, "Merge");
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Stash, "Stash");
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Reset, "Reset");
                     ui.checkbox(&mut self.set_default, "Set as default");
                 });
             });
@@ -921,7 +1088,7 @@ impl CheckoutDialog {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_min_width(COLUMN);
-                    ui.radio_value(choice, RemoteChoice::Reset, reset_text);
+                    widgets::radio_value(ui, choice, RemoteChoice::Reset, reset_text);
                 },
             );
             ui.label(format!("'{local}'"));
@@ -934,7 +1101,8 @@ impl CheckoutDialog {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.set_min_width(COLUMN);
-                        ui.radio_value(
+                        widgets::radio_value(
+                            ui,
                             &mut self.choice,
                             RemoteChoice::Custom,
                             "Create local branch with custom name:",
@@ -949,7 +1117,8 @@ impl CheckoutDialog {
                     .show(ui, "checkout_custom_name", radio.id, width);
             });
         });
-        ui.radio_value(
+        widgets::radio_value(
+            ui,
             &mut self.choice,
             RemoteChoice::Detach,
             "Checkout the commit (in detached head)",
@@ -1019,7 +1188,7 @@ impl DeleteDialog {
             .labelled_by(label)
         });
         if std::mem::take(&mut self.focus) {
-            field.request_focus();
+            focus_selected(ui, &field, &self.text);
         }
         if field.changed() {
             self.error = None;

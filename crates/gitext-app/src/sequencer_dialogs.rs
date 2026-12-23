@@ -14,7 +14,7 @@ use gitext_git::{
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
-use crate::branch_dialogs::{combo_box, error_line, group, labeled};
+use crate::branch_dialogs::{combo_box, error_line, focus_selected, group, labeled};
 use crate::dialogs;
 use crate::fmt;
 use crate::op_prefs::OperationPrefs;
@@ -187,7 +187,8 @@ impl OpDialog {
             Self::Pick(d) if d.revert => ("revert_dialog", "Revert commit", PICK_WIDTH),
             Self::Pick(_) => ("cherry_pick_dialog", "Cherry pick commit", PICK_WIDTH),
         };
-        let (result, close) = dialogs::dialog(ctx, id, title, width, |ui| {
+        // "Show advanced options" makes the merge dialog taller.
+        let (result, close) = dialogs::steady_dialog(ctx, id, title, width, true, |ui| {
             if covered {
                 ui.disable();
             }
@@ -242,7 +243,7 @@ impl MergeDialog {
                     &self.branches,
                 );
                 if std::mem::take(&mut self.focus) && !covered {
-                    field.request_focus();
+                    focus_selected(ui, &field, &self.branch);
                 }
                 if field.changed() {
                     self.error = None;
@@ -254,12 +255,18 @@ impl MergeDialog {
                 ui.strong(name);
             });
             ui.add_space(4.0);
-            ui.radio_value(
+            widgets::radio_value(
+                ui,
                 &mut self.no_ff,
                 false,
                 "Keep a single branch line if possible (fast forward)",
             );
-            ui.radio_value(&mut self.no_ff, true, "Always create a new merge commit");
+            widgets::radio_value(
+                ui,
+                &mut self.no_ff,
+                true,
+                "Always create a new merge commit",
+            );
             ui.checkbox(&mut self.no_commit, "Do not commit");
             if ui
                 .checkbox(&mut self.advanced, "Show advanced options")
@@ -332,8 +339,9 @@ impl MergeDialog {
                 "Stash and reapply local changes (autostash)",
             );
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.add_log, "Add log messages");
-                ui.add_enabled(self.add_log, DragValue::new(&mut self.log).range(1..=999));
+                let label = ui.checkbox(&mut self.add_log, "Add log messages").id;
+                ui.add_enabled(self.add_log, DragValue::new(&mut self.log).range(1..=999))
+                    .labelled_by(label);
             });
             ui.checkbox(&mut self.add_message, "Specify merge message");
             if self.add_message {
@@ -443,7 +451,7 @@ impl PickDialog {
                     parent.subject,
                     parent.author
                 );
-                ui.radio_value(&mut self.parent, i, text);
+                widgets::radio_value(ui, &mut self.parent, i, text);
             }
         });
     }

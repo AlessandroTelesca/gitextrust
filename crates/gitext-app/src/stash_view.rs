@@ -9,6 +9,7 @@ use gitext_git::Stash;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
+use crate::branch_dialogs::DropDown;
 use crate::browse::{Loader, note, split_panes};
 use crate::dialogs;
 use crate::diff_tab::{FileRow, ROW_HEIGHT, file_row, patch_view};
@@ -33,13 +34,15 @@ pub(crate) fn show(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader, keys: 
     if keys && !w.is_modal() {
         newer_or_older(ui, w);
     }
-    split_panes(
-        ui,
-        "stash_panes",
-        w,
-        |ui, w| left(ui, w, idle, keys),
-        |ui, w| patch(ui, w, loader),
-    );
+    widgets::content_frame().show(ui, |ui| {
+        split_panes(
+            ui,
+            "stash_panes",
+            w,
+            |ui, w| left(ui, w, idle, keys),
+            |ui, w| patch(ui, w, loader),
+        );
+    });
     let outcome = w.ops.show(ui.ctx());
     w.apply(outcome);
     if let Some((title, text, icon)) = &w.message_box
@@ -100,26 +103,25 @@ fn show_combo(ui: &mut Ui, w: &mut StashWindow) {
             .shown_stash()
             .map_or_else(|| WORK_TREE_ITEM.to_owned(), stash_label);
         let width = (ui.available_width() - 30.0).max(60.0);
-        egui::ComboBox::from_id_salt("stash_show")
-            .width(width)
-            .truncate()
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(w.shown.is_none(), WORK_TREE_ITEM)
-                    .clicked()
-                {
-                    pick = Some(None);
-                }
-                for stash in w.stashes() {
-                    let selected = w.shown == Some(stash.id);
-                    if ui.selectable_label(selected, stash_label(stash)).clicked() {
-                        pick = Some(Some(stash.id));
-                    }
-                }
-            })
-            .response
-            .labelled_by(label.id);
+        let ids: Vec<_> = std::iter::once(None)
+            .chain(w.stashes().iter().map(|stash| Some(stash.id)))
+            .collect();
+        let items: Vec<String> = std::iter::once(WORK_TREE_ITEM.to_owned())
+            .chain(w.stashes().iter().map(stash_label))
+            .collect();
+        let (response, picked) = DropDown {
+            id: ui.make_persistent_id("stash_show"),
+            size: vec2(width, metrics::TEXT_BOX_HEIGHT),
+            name: "",
+            shown: &current,
+            current: ids.iter().position(|id| *id == w.shown),
+            focusable: true,
+        }
+        .show(ui, &items);
+        response.labelled_by(label.id);
+        if let Some(i) = picked {
+            pick = Some(ids[i]);
+        }
         if widgets::toolbar_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
             w.refresh();
         }
@@ -378,17 +380,15 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
             w.apply_shown();
         }
     });
-    if selection && w.staged_but_not_selected() {
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(
-                    "git also records changes staged in other files with the selected ones.",
-                )
-                .color(palette().text_muted),
-            )
-            .wrap(),
-        );
-    }
+    // Its room is kept: the list above does not move when it appears.
+    let note = egui::RichText::new(
+        "git also records changes staged in other files with the selected ones.",
+    )
+    .color(palette().text_muted);
+    ui.add_visible(
+        selection && w.staged_but_not_selected(),
+        egui::Label::new(note).wrap(),
+    );
 }
 
 fn patch(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader) {
