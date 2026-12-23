@@ -1,0 +1,223 @@
+//! Linked work trees.
+
+use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use gitext_git::{
+    GitError, GitRunner, RemoveForce, Worktree, WorktreeRemoval, WorktreeTarget, add_worktree,
+    list_worktrees, prune_worktrees, remove_worktree,
+};
+
+use super::staging::isolated;
+use super::{Repo, canon};
+
+/// A repository on `main` and a directory for its work trees.
+fn repo() -> (Repo, GitRunner, tempfile::TempDir) {
+    let mut r = Repo::new();
+    std::fs::write(r.path().join("f"), "f\n").unwrap();
+    r.git(&["add", "f"]);
+    r.commit("first");
+    let runner = isolated(r.path());
+    (r, runner, tempfile::tempdir().unwrap())
+}
+
+fn new_branch(name: &str) -> WorktreeTarget {
+    WorktreeTarget::NewBranch {
+        name: name.into(),
+        start: String::new(),
+    }
+}
+
+fn add(runner: &GitRunner, dir: &Path, target: &WorktreeTarget) {
+    add_worktree(runner, dir, target).unwrap();
+}
+
+fn find<'a>(list: &'a [Worktree], dir: &Path) -> &'a Worktree {
+    let dir = canon(dir);
+    list.iter()
+        .find(|w| w.path == dir)
+        .unwrap_or_else(|| panic!("{dir:?} not in {list:?}"))
+}
+
+fn is_invalid<T: std::fmt::Debug>(result: Result<T, GitError>) -> bool {
+    matches!(result, Err(GitError::Io(ref e)) if e.kind() == ErrorKind::InvalidInput)
+}
+
+#[test]
+fn adding_and_listing() {
+    let (r, runner, trees) = repo();
+    let fresh = trees.path().join("new\nline");
+    let existing = trees.path().join("-dash");
+    let detached = trees.path().join("detached");
+    r.git(&["branch", "other"]);
+    // The branch wins over a tag of the same name.
+    r.git(&["tag", "other"]);
+
+    add(&runner, &fresh, &new_branch("feature"));
+    add(&runner, &existing, &WorktreeTarget::Branch("other".into()));
+    add(&runner, &detached, &WorktreeTarget::Detached("main".into()));
+    r.git(&[
+        "worktree",
+        "lock",
+        "--reason",
+        "on a\nstick",
+        detached.to_str().unwrap(),
+    ]);
+
+    let list = list_worktrees(&runner).unwrap();
+    assert_eq!(list.len(), 4);
+    assert!(list[0].main && list[0].current);
+    assert_eq!(list[0].path, canon(r.path()));
+    assert_eq!(list[0].branch.as_deref(), Some("main"));
+    assert_eq!(list[0].head, Some(r.head()));
+    let w = find(&list, &fresh);
+    assert_eq!(w.branch.as_deref(), Some("feature"));
+    assert!(!w.main && !w.current && w.locked.is_none() && w.prunable.is_none());
+    assert_eq!(find(&list, &existing).branch.as_deref(), Some("other"));
+    let w = find(&list, &detached);
+    assert!(w.detached && w.branch.is_none() && !w.bare);
+    assert_eq!(w.locked.as_deref(), Some("on a\nstick"));
+    // Seen from a linked work tree.
+    let from_there = list_worktrees(&isolated(&fresh)).unwrap();
+    assert!(find(&from_there, &fresh).current && !from_there[0].current);
+
+    // A git without `-z` says the same, as long as no path has a line break.
+    let bin = tempfile::tempdir().unwrap();
+    let fake = bin.path().join("git");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nfor a; do [ \"$a\" = -z ] && exit 129; done\nexec git \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let old = list_worktrees(&runner.clone().with_program(&fake)).unwrap();
+    assert_eq!(old.len(), 4);
+    assert_eq!(find(&old, &detached), find(&list, &detached));
+    assert_eq!(find(&old, &existing), find(&list, &existing));
+}
+
+#[test]
+fn a_bare_repository_has_an_entry_without_files() {
+    let (r, _, trees) = repo();
+    let bare = trees.path().join("bare.git");
+    r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    let list = list_worktrees(&isolated(&bare)).unwrap();
+    assert!(list[0].bare && list[0].main && !list[0].current);
+    assert_eq!(list[0].head, None);
+}
+
+#[test]
+fn what_add_refuses() {
+    let (r, runner, trees) = repo();
+    let full = trees.path().join("full");
+    std::fs::create_dir(&full).unwrap();
+    std::fs::write(full.join("keep"), "x").unwrap();
+    assert!(is_invalid(add_worktree(&runner, &full, &new_branch("a"))));
+    assert!(is_invalid(add_worktree(
+        &runner,
+        &full.join("keep"),
+        &new_branch("a")
+    )));
+    assert_eq!(r.git(&["branch", "--list", "a"]), "");
+
+    let dir = trees.path().join("x");
+    for target in [
+        new_branch("main"),
+        new_branch("-b"),
+        new_branch("a..b"),
+        WorktreeTarget::Branch("nothing".into()),
+        WorktreeTarget::Detached("--force".into()),
+        WorktreeTarget::NewBranch {
+            name: "a".into(),
+            start: "nothing".into(),
+        },
+    ] {
+        assert!(
+            is_invalid(add_worktree(&runner, &dir, &target)),
+            "{target:?}"
+        );
+    }
+    // Checked out already: git says no.
+    let taken = add_worktree(&runner, &dir, &WorktreeTarget::Branch("main".into()));
+    assert!(matches!(taken, Err(GitError::Failed { .. })), "{taken:?}");
+    assert!(!dir.exists());
+    // An empty directory is fine.
+    std::fs::create_dir(&dir).unwrap();
+    add(&runner, &dir, &new_branch("b"));
+}
+
+#[test]
+fn removing_needs_force_for_changes_and_locks() {
+    let (r, runner, trees) = repo();
+    let dirty = trees.path().join("dirty");
+    add(&runner, &dirty, &new_branch("dirty"));
+    std::fs::write(dirty.join("untracked"), "work").unwrap();
+
+    let result = remove_worktree(&runner, &dirty, RemoveForce::No).unwrap();
+    assert!(matches!(result, WorktreeRemoval::Dirty(_)), "{result:?}");
+    assert!(dirty.join("untracked").exists());
+
+    r.git(&[
+        "worktree",
+        "lock",
+        "--reason",
+        "busy",
+        dirty.to_str().unwrap(),
+    ]);
+    for force in [RemoveForce::No, RemoveForce::Dirty] {
+        match remove_worktree(&runner, &dirty, force).unwrap() {
+            WorktreeRemoval::Locked(message) => assert!(message.contains("busy"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(dirty.join("untracked").exists());
+    let result = remove_worktree(&runner, &dirty, RemoveForce::Locked).unwrap();
+    assert_eq!(result, WorktreeRemoval::Removed);
+    assert!(!dirty.exists());
+    assert_eq!(list_worktrees(&runner).unwrap().len(), 1);
+    // The branch stays.
+    assert_ne!(r.git(&["branch", "--list", "dirty"]), "");
+}
+
+#[test]
+fn the_open_and_the_main_work_tree_stay() {
+    let (r, runner, trees) = repo();
+    let dir = trees.path().join("open");
+    add(&runner, &dir, &new_branch("open"));
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    for from in [dir.clone(), dir.join("sub")] {
+        for force in [RemoveForce::No, RemoveForce::Locked] {
+            assert!(is_invalid(remove_worktree(&isolated(&from), &dir, force)));
+        }
+    }
+    assert!(is_invalid(remove_worktree(
+        &runner,
+        Path::new("."),
+        RemoveForce::Locked
+    )));
+    // From a linked work tree the main one is git's to refuse.
+    let main = remove_worktree(&isolated(&dir), r.path(), RemoveForce::Locked);
+    assert!(matches!(main, Err(GitError::Failed { .. })), "{main:?}");
+    assert!(dir.join("f").exists() && r.path().join("f").exists());
+
+    let stranger = remove_worktree(&runner, trees.path(), RemoveForce::Dirty);
+    assert!(
+        matches!(stranger, Err(GitError::Failed { .. })),
+        "{stranger:?}"
+    );
+    assert!(dir.join("f").exists());
+}
+
+#[test]
+fn pruning_forgets_what_is_gone() {
+    let (_r, runner, trees) = repo();
+    let gone: PathBuf = trees.path().join("gone");
+    add(&runner, &gone, &new_branch("gone"));
+    std::fs::remove_dir_all(&gone).unwrap();
+    let list = list_worktrees(&runner).unwrap();
+    assert!(list[1].prunable.is_some(), "{list:?}");
+    let output = prune_worktrees(&runner).unwrap();
+    assert!(output.contains("gone"), "{output}");
+    assert_eq!(list_worktrees(&runner).unwrap().len(), 1);
+}

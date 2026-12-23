@@ -28,6 +28,8 @@ mod staging;
 mod stash;
 #[path = "git/tag.rs"]
 mod tag;
+#[path = "git/worktrees.rs"]
+mod worktrees;
 
 /// A temporary repository. Commits get strictly increasing, fixed dates.
 struct Repo {
