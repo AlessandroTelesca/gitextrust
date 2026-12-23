@@ -630,8 +630,48 @@ pub fn delete_remote_branch(
     push(runner, &options, context, on_event)
 }
 
-/// `text` with the password of every `scheme://user:password@` in it replaced by `***`: for
-/// everything that is shown or logged.
+/// Whether the user name of an `http(s)` URL is an access token (`https://TOKEN@host`, also
+/// with a password such as `x-oauth-basic`). Ordinary names are not.
+fn is_token(user: &str) -> bool {
+    const PREFIXES: [&str; 7] = [
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "glpat-",
+    ];
+    if PREFIXES.iter().any(|prefix| user.starts_with(prefix)) {
+        return true;
+    }
+    // Others are long and random: nothing but letters and digits, and many of both.
+    let has = |kind: fn(&u8) -> bool| user.bytes().any(|b| kind(&b));
+    let digit_runs = user
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|run| !run.is_empty())
+        .count();
+    user.bytes().all(|b| b.is_ascii_alphanumeric())
+        && (user.len() >= 32 && digit_runs > 0 && has(u8::is_ascii_alphabetic)
+            || user.len() >= 20
+                && digit_runs >= 3
+                && has(u8::is_ascii_uppercase)
+                && has(u8::is_ascii_lowercase))
+}
+
+/// `scheme` ends in `http` or `https`.
+fn is_http(scheme: &str) -> bool {
+    let ends = |suffix: &str| {
+        let at = scheme.len().checked_sub(suffix.len());
+        at.and_then(|at| scheme.get(at..))
+            .is_some_and(|end| end.eq_ignore_ascii_case(suffix))
+    };
+    ends("http") || ends("https")
+}
+
+/// `text` with the password of every `scheme://user:password@` in it replaced by `***`, and
+/// the user name of an `http(s)` URL that is an access token too: for everything that is shown
+/// or logged.
 pub fn redact_passwords(text: &str) -> Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0;
@@ -645,16 +685,24 @@ pub fn redact_passwords(text: &str) -> Cow<'_, str> {
         let Some((user_info, _)) = authority.rsplit_once('@') else {
             continue;
         };
-        let Some((user, _)) = user_info.split_once(':') else {
-            continue;
+        let (user, password) = match user_info.split_once(':') {
+            Some((user, _)) => (user, Some(start + user.len() + 1)),
+            None => (user_info, None),
         };
-        let password = start + user.len() + 1;
-        if password < copied {
+        let token = is_http(&text[..at]) && is_token(user);
+        if password.is_none() && !token || start < copied {
             continue;
         }
-        out.push_str(&text[copied..password]);
-        out.push_str("***");
-        copied = start + user_info.len();
+        if token {
+            out.push_str(&text[copied..start]);
+            out.push_str("***");
+            copied = start + user.len();
+        }
+        if let Some(password) = password {
+            out.push_str(&text[copied..password]);
+            out.push_str("***");
+            copied = start + user_info.len();
+        }
     }
     if copied == 0 {
         return Cow::Borrowed(text);
@@ -719,7 +767,7 @@ impl Secrets {
     }
 
     fn add(&mut self, url: &str) {
-        let Some((_, rest)) = url.split_once("://") else {
+        let Some((scheme, rest)) = url.split_once("://") else {
             return;
         };
         let authority = rest.split('/').next().unwrap_or_default();
@@ -729,6 +777,11 @@ impl Secrets {
         // As git decodes it: `+` stays.
         let decoded = url_decode(written.replace('+', "%2B").as_bytes());
         for info in [written, &String::from_utf8_lossy(&decoded)] {
+            let user = info.split_once(':').map_or(info, |(user, _)| user);
+            if is_http(scheme) && is_token(user) {
+                // A token is a secret wherever it shows.
+                self.0.push((user.to_owned(), "***".to_owned()));
+            }
             let Some((user, password)) = info.split_once(':') else {
                 continue;
             };
@@ -1153,6 +1206,45 @@ mod tests {
             "git@host:path/repo.git",
             "From https://host/repo\n me:x@y",
             "://",
+        ] {
+            assert!(
+                matches!(redact_passwords(harmless), Cow::Borrowed(_)),
+                "{harmless}"
+            );
+        }
+    }
+
+    #[test]
+    fn tokens_as_user_names_are_not_shown() {
+        let random = "0123456789abcdef0123456789abcdef01234567";
+        for token in [
+            "ghp_abc123",
+            "gho_abc123",
+            "ghu_abc123",
+            "ghs_abc123",
+            "ghr_abc123",
+            "github_pat_11AB_cd",
+            "glpat-abc123",
+            random,
+            "a1B2c3D4e5F6g7H8i9J0",
+        ] {
+            let url = format!("see https://{token}@host/r");
+            assert_eq!(redact_passwords(&url), "see https://***@host/r");
+            let url = format!("HTTP://{token}:x-oauth-basic@host/r");
+            assert_eq!(redact_passwords(&url), "HTTP://***:***@host/r");
+            // Where ssh or git show it without the scheme.
+            let source = format!("https://{token}@host/r");
+            let text = format!("{token}@host and '{token}'");
+            assert_eq!(hidden(&[&source], &text), "***@host and '***'");
+        }
+        for harmless in [
+            "https://me@host/r",
+            "https://john.doe%40example.com@host/r",
+            "https://JohnSmithDeveloper2024@host/r",
+            "https://build-agent-for-the-release-2024@host/r",
+            "https://x-token-auth@host/r",
+            "https://oauth2@host/r",
+            &format!("ssh://{random}@host/r"),
         ] {
             assert!(
                 matches!(redact_passwords(harmless), Cow::Borrowed(_)),
