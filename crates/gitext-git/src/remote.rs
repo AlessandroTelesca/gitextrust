@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use crate::askpass::{Listener, Prompt, UserAskpass};
 use crate::clone::url_decode;
 use crate::error::{GitError, Result};
+use crate::object_id::ObjectId;
 use crate::progress::{ProgressEvent, ProgressParser};
 use crate::runner::{CancelToken, GitRunner};
 use crate::sequencer::rev_id;
@@ -589,8 +590,19 @@ pub fn push(
     }
     let mut args = push_args(&options, remote)?;
     args.insert(1, "--porcelain".into());
-    let secrets = Secrets::of_repository(runner, Some(remote));
-    let (result, stdout) = run(runner, &args, context, &secrets, on_event)?;
+    run_push(runner, &args, remote, context, on_event)
+}
+
+/// Run a `git push --porcelain` to `destination` and read its ref lines.
+fn run_push(
+    runner: &GitRunner,
+    args: &[String],
+    destination: &str,
+    context: &RemoteContext,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<PushResult> {
+    let secrets = Secrets::of_repository(runner, Some(destination));
+    let (result, stdout) = run(runner, args, context, &secrets, on_event)?;
     let mut refs = parse_push_porcelain(&String::from_utf8_lossy(&stdout));
     for pushed in &mut refs {
         // What the server says.
@@ -600,6 +612,156 @@ pub fn push(
         }
     }
     Ok(PushResult { result, refs })
+}
+
+/// A branch of a remote, as `git ls-remote` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteHead {
+    /// Without `refs/heads/`.
+    pub name: String,
+    /// The commit it points to.
+    pub id: ObjectId,
+}
+
+/// One branch of [`push_branches`], by names without `refs/heads/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchPush {
+    /// The local branch `from` onto `to` there, fast-forward only.
+    Update { from: String, to: String },
+    /// The same, but overwriting `to` if it still is `expected` (`None`: not there).
+    Overwrite {
+        from: String,
+        to: String,
+        expected: Option<ObjectId>,
+    },
+    /// Delete `branch` there, if it still is `expected`.
+    Delete { branch: String, expected: ObjectId },
+}
+
+impl BranchPush {
+    /// The branch on the remote.
+    pub fn destination(&self) -> &str {
+        match self {
+            Self::Update { to, .. } | Self::Overwrite { to, .. } => to,
+            Self::Delete { branch, .. } => branch,
+        }
+    }
+}
+
+/// The branches on `destination`, a remote's name or a URL or path, as the remote says they
+/// are now. It is asked where a push would go: a remote with a push URL of its own is asked at
+/// that one.
+///
+/// A git that fails is [`GitError::Failed`] with what it printed.
+pub fn push_destination_heads(
+    runner: &GitRunner,
+    destination: &str,
+    context: &RemoteContext,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<Vec<RemoteHead>> {
+    let destination = argument(destination, "remote")?;
+    // Fails for a URL, which is no remote's name.
+    let url = |push: &[&str]| -> Result<Option<String>> {
+        let args = ["remote", "get-url"].iter().chain(push);
+        let out = runner.run(args.chain([&destination]))?;
+        Ok(out
+            .success()
+            .then(|| out.stdout_lossy().lines().next().map(str::to_owned))
+            .flatten())
+    };
+    // By its name where that is the same, for what the remote has configured beside the URL.
+    let source = match (url(&[])?, url(&["--push"])?) {
+        (Some(fetch), Some(push)) if fetch != push => push,
+        _ => destination.to_owned(),
+    };
+    let args = ["ls-remote", "--heads", "--", &source];
+    let secrets = Secrets::of_repository(runner, Some(destination));
+    let (result, stdout) = run(runner, &args, context, &secrets, on_event)?;
+    if !result.success() {
+        return Err(GitError::Failed {
+            args: "ls-remote --heads".into(),
+            code: result.exit,
+            stderr: result.output_log.trim().to_owned(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&stdout)
+        .lines()
+        .filter_map(|line| {
+            let (id, name) = line.split_once("\trefs/heads/")?;
+            Some(RemoteHead {
+                name: name.to_owned(),
+                id: ObjectId::from_hex(id.as_bytes())?,
+            })
+        })
+        .collect())
+}
+
+/// Pushes exactly `branches` to `destination`, in one command: the refs are written in full,
+/// and neither `push.default`, `push.followTags`, `remote.<name>.push` nor a mirror remote adds
+/// others. A branch the remote refuses does not hold back the rest.
+pub fn push_branches(
+    runner: &GitRunner,
+    destination: &str,
+    branches: &[BranchPush],
+    context: &RemoteContext,
+    on_event: impl FnMut(ProgressEvent),
+) -> Result<PushResult> {
+    let destination = argument(destination, "remote")?;
+    // Without refspecs git would push what `push.default` says.
+    if branches.is_empty() {
+        return Err(invalid("nothing to push"));
+    }
+    for branch in branches {
+        // The name may be typed, and a `:` or `*` would make another refspec of it.
+        let full = format!("refs/heads/{}", branch.destination());
+        if !runner.run(["check-ref-format", &full])?.success() {
+            let name = branch.destination();
+            return Err(invalid(format!("'{name}' is not a valid branch name")));
+        }
+    }
+    run_push(
+        runner,
+        &push_branches_args(destination, branches),
+        destination,
+        context,
+        on_event,
+    )
+}
+
+fn push_branches_args(destination: &str, branches: &[BranchPush]) -> Vec<String> {
+    let mut args = Vec::new();
+    // git refuses refspecs for a mirror, which pushes every ref. (`-c` cannot name a URL with
+    // a `=`, which is no remote either.)
+    if !destination.contains('=') {
+        args.extend([
+            "-c".to_owned(),
+            format!("remote.{destination}.mirror=false"),
+        ]);
+    }
+    args.extend(["push", "--porcelain", "--progress", "--no-follow-tags"].map(str::to_owned));
+    let mut refspecs = Vec::new();
+    for branch in branches {
+        let full = |name: &str| format!("refs/heads/{name}");
+        let mut lease = |to: &str, expected: Option<&ObjectId>| {
+            let expected = expected.map(ObjectId::to_hex).unwrap_or_default();
+            args.push(format!("--force-with-lease={}:{expected}", full(to)));
+        };
+        // No `+` before a refspec: it would overrule the lease.
+        refspecs.push(match branch {
+            BranchPush::Update { from, to } => format!("{}:{}", full(from), full(to)),
+            BranchPush::Overwrite { from, to, expected } => {
+                lease(to, expected.as_ref());
+                format!("{}:{}", full(from), full(to))
+            }
+            BranchPush::Delete { branch, expected } => {
+                lease(branch, Some(expected));
+                format!(":{}", full(branch))
+            }
+        });
+    }
+    args.push(destination.to_owned());
+    args.extend(refspecs);
+    args
 }
 
 /// `git remote prune`: drops the remote-tracking branches whose branch is gone on `remote`.

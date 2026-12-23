@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gitext_git::{
-    CancelToken, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner, ProgressEvent,
-    PullMode, PullOptions, PushOptions, PushResult, PushStatus, RejectReason, RemoteContext,
-    RemoteResult, TagMode, ahead_behind, delete_remote_branch, delete_remote_tag, fetch,
-    list_branches, list_remotes, prune_remote, pull, push, push_tag,
+    BranchPush, CancelToken, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner,
+    ProgressEvent, PullMode, PullOptions, PushOptions, PushResult, PushStatus, RejectReason,
+    RemoteContext, RemoteResult, TagMode, ahead_behind, delete_remote_branch, delete_remote_tag,
+    fetch, list_branches, list_remotes, prune_remote, pull, push, push_branches,
+    push_destination_heads, push_tag,
 };
 
 use super::{Repo, git_in};
@@ -911,4 +912,333 @@ fn a_rebasing_pull_does_not_use_the_apply_backend() {
     let there = |dir: &str| s.local.path().join(".git").join(dir).is_dir();
     assert!(there("rebase-merge"), "{}", result.output_log);
     assert!(!there("rebase-apply"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Several branches at once
+// ---------------------------------------------------------------------------------------------
+
+/// Every ref of the bare repository with what it points to.
+fn origin_refs(s: &Setup) -> Vec<(String, String)> {
+    s.origin_git(&["for-each-ref", "--format=%(refname) %(objectname)"])
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(name, id)| (name.to_owned(), id.to_owned()))
+        .collect()
+}
+
+fn refs(list: &[(String, String)]) -> Vec<(&str, &str)> {
+    list.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
+}
+
+fn update(from: &str, to: &str) -> BranchPush {
+    BranchPush::Update {
+        from: from.into(),
+        to: to.into(),
+    }
+}
+
+fn overwrite(name: &str, expected: Option<&str>) -> BranchPush {
+    BranchPush::Overwrite {
+        from: name.into(),
+        to: name.into(),
+        expected: expected.map(|id| id.parse().unwrap()),
+    }
+}
+
+fn delete(name: &str, expected: &str) -> BranchPush {
+    BranchPush::Delete {
+        branch: name.into(),
+        expected: expected.parse().unwrap(),
+    }
+}
+
+fn do_push_branches(s: &Setup, branches: &[BranchPush]) -> PushResult {
+    push_branches(
+        &s.runner(),
+        "origin",
+        branches,
+        &RemoteContext::default(),
+        |_| {},
+    )
+    .unwrap()
+}
+
+/// A local branch `name` with a commit of its own on top of `from`.
+fn branch_with_commit(r: &mut Repo, name: &str, from: &str) -> String {
+    r.git(&["switch", "-q", "--detach", from]);
+    r.commit(&format!("on {name}"));
+    let id = r.head().to_string();
+    r.git(&["update-ref", &format!("refs/heads/{name}"), &id]);
+    r.git(&["switch", "-q", "main"]);
+    id
+}
+
+/// Push `HEAD`'s commit `id` to the branch `name` of origin, as it is.
+fn seed(s: &Setup, name: &str, id: &str) {
+    let to = format!("{id}:refs/heads/{name}");
+    s.local.git(&["push", "-q", "origin", &to]);
+}
+
+#[test]
+fn several_branches_at_once_change_only_those() {
+    let mut s = Setup::new();
+    let base = rev(&s.local, "main");
+    let old_update = branch_with_commit(&mut s.local, "update", &base);
+    seed(&s, "update", &old_update);
+    let update_to = branch_with_commit(&mut s.local, "update", &old_update);
+    let old_force = branch_with_commit(&mut s.local, "force", &base);
+    seed(&s, "force", &old_force);
+    let force_to = branch_with_commit(&mut s.local, "force", &base);
+    seed(&s, "gone", &base);
+    seed(&s, "kept", &base);
+    let new = branch_with_commit(&mut s.local, "new", &base);
+    // Newer locally, and not chosen.
+    seed(&s, "idle", &base);
+    branch_with_commit(&mut s.local, "idle", &base);
+
+    // None of these may add a ref.
+    s.local.git(&["tag", "-a", "-m", "t", "reached", &new]);
+    s.local.git(&["config", "push.followTags", "true"]);
+    s.local.git(&["config", "push.default", "matching"]);
+    s.local
+        .git(&["config", "remote.origin.push", "refs/heads/*:refs/heads/*"]);
+    s.local.git(&[
+        "config",
+        "--add",
+        "remote.origin.push",
+        "refs/tags/*:refs/tags/*",
+    ]);
+
+    let before = origin_refs(&s);
+    let result = do_push_branches(
+        &s,
+        &[
+            update("update", "update"),
+            update("new", "new"),
+            overwrite("force", Some(&old_force)),
+            delete("gone", &base),
+        ],
+    );
+    assert!(result.success(), "{}", result.result.output_log);
+    let mut seen = statuses(&result);
+    seen.sort_by_key(|s| s.0);
+    assert_eq!(
+        seen,
+        [
+            ("refs/heads/force", PushStatus::Forced),
+            ("refs/heads/gone", PushStatus::Deleted),
+            ("refs/heads/new", PushStatus::New),
+            ("refs/heads/update", PushStatus::FastForward),
+        ]
+    );
+    let mut expected = before;
+    expected.retain(|r| r.0 != "refs/heads/gone");
+    for (name, id) in [("force", &force_to), ("new", &new), ("update", &update_to)] {
+        let full = format!("refs/heads/{name}");
+        expected.retain(|r| r.0 != full);
+        expected.push((full, id.clone()));
+    }
+    expected.sort();
+    assert_eq!(refs(&origin_refs(&s)), refs(&expected));
+}
+
+#[test]
+fn a_mirror_remote_still_gets_only_the_chosen_branch() {
+    let mut s = Setup::new();
+    let base = rev(&s.local, "main");
+    branch_with_commit(&mut s.local, "one", &base);
+    branch_with_commit(&mut s.local, "two", &base);
+    s.local.git(&["config", "remote.origin.mirror", "true"]);
+    let before = origin_refs(&s);
+    let result = do_push_branches(&s, &[update("one", "one")]);
+    assert!(result.success(), "{}", result.result.output_log);
+    let after = origin_refs(&s);
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert!(after.iter().any(|r| r.0 == "refs/heads/one"));
+}
+
+#[test]
+fn a_refused_branch_does_not_hold_back_the_others() {
+    let mut s = Setup::new();
+    let base = rev(&s.local, "main");
+    let theirs = branch_with_commit(&mut s.local, "behind", &base);
+    seed(&s, "behind", &theirs);
+    let ours = branch_with_commit(&mut s.local, "behind", &base);
+    branch_with_commit(&mut s.local, "forbidden", &base);
+    let fine = branch_with_commit(&mut s.local, "fine", &base);
+    script(
+        &s.origin.path().join("hooks"),
+        "update",
+        "if [ \"$1\" = refs/heads/forbidden ]; then echo not this one >&2; exit 1; fi",
+    );
+    let result = do_push_branches(
+        &s,
+        &[
+            update("behind", "behind"),
+            update("forbidden", "forbidden"),
+            update("fine", "fine"),
+        ],
+    );
+    assert!(!result.success());
+    let mut seen = statuses(&result);
+    seen.sort_by_key(|s| s.0);
+    assert_eq!(
+        seen,
+        [
+            (
+                "refs/heads/behind",
+                PushStatus::Rejected(RejectReason::NonFastForward)
+            ),
+            ("refs/heads/fine", PushStatus::New),
+            (
+                "refs/heads/forbidden",
+                PushStatus::Rejected(RejectReason::Remote)
+            ),
+        ]
+    );
+    assert!(result.result.output_log.contains("not this one"));
+    assert_eq!(s.origin_git(&["rev-parse", "behind"]), theirs);
+    assert_ne!(theirs, ours);
+    assert_eq!(s.origin_git(&["rev-parse", "fine"]), fine);
+    assert_eq!(s.origin_git(&["for-each-ref", "refs/heads/forbidden"]), "");
+}
+
+#[test]
+fn a_stale_lease_is_refused() {
+    let mut s = Setup::new();
+    let base = rev(&s.local, "main");
+    let listed = branch_with_commit(&mut s.local, "moved", &base);
+    seed(&s, "moved", &listed);
+    seed(&s, "doomed", &listed);
+    branch_with_commit(&mut s.local, "moved", &base);
+    branch_with_commit(&mut s.local, "born", &base);
+    // Somebody else, after the list was read.
+    s.other.git(&["fetch", "-q", "origin"]);
+    let theirs = branch_with_commit(&mut s.other, "moved", &listed);
+    s.other.git(&[
+        "push",
+        "-q",
+        "origin",
+        "moved",
+        "moved:doomed",
+        "moved:born",
+    ]);
+    // Even a fetch must not make the lease pass: it is the value shown that counts.
+    s.local.git(&["fetch", "-q", "origin"]);
+    let before = origin_refs(&s);
+    let result = do_push_branches(
+        &s,
+        &[
+            overwrite("moved", Some(&listed)),
+            delete("doomed", &listed),
+            // Listed as not there.
+            overwrite("born", None),
+        ],
+    );
+    assert!(!result.success());
+    assert_eq!(result.refs.len(), 3, "{}", result.result.output_log);
+    for pushed in &result.refs {
+        assert_eq!(
+            pushed.status,
+            PushStatus::Rejected(RejectReason::StaleInfo),
+            "{pushed:?}"
+        );
+    }
+    assert_eq!(origin_refs(&s), before);
+    assert_eq!(s.origin_git(&["rev-parse", "moved"]), theirs);
+}
+
+#[test]
+fn odd_branch_names_and_a_tag_of_the_same_name() {
+    let mut s = Setup::new();
+    let base = rev(&s.local, "main");
+    let names = ["feature/deep/er", "räum-auf", "-dash", "v1"];
+    let ids: Vec<String> = names
+        .iter()
+        .map(|name| branch_with_commit(&mut s.local, name, &base))
+        .collect();
+    s.local.git(&["tag", "v1", &base]);
+    s.local.git(&["push", "-q", "origin", "refs/tags/v1"]);
+    let pushes: Vec<BranchPush> = names.iter().map(|n| update(n, n)).collect();
+    let result = do_push_branches(&s, &pushes);
+    assert!(result.success(), "{}", result.result.output_log);
+    for (name, id) in names.iter().zip(&ids) {
+        let full = format!("refs/heads/{name}");
+        assert_eq!(s.origin_git(&["rev-parse", &full]), *id, "{name}");
+    }
+    assert_eq!(s.origin_git(&["rev-parse", "refs/tags/v1"]), base);
+
+    let heads =
+        push_destination_heads(&s.runner(), "origin", &RemoteContext::default(), |_| {}).unwrap();
+    for (name, id) in names.iter().zip(&ids) {
+        let head = heads.iter().find(|h| h.name == *name).unwrap();
+        assert_eq!(head.id.to_string(), *id);
+    }
+
+    // The branch goes, the tag stays.
+    let result = do_push_branches(&s, &[delete("v1", &ids[3]), delete("-dash", &ids[2])]);
+    assert!(result.success(), "{}", result.result.output_log);
+    assert_eq!(s.origin_git(&["for-each-ref", "refs/heads/v1"]), "");
+    assert_eq!(s.origin_git(&["for-each-ref", "refs/heads/-dash"]), "");
+    assert_eq!(s.origin_git(&["rev-parse", "refs/tags/v1"]), base);
+}
+
+#[test]
+fn a_destination_name_cannot_become_another_refspec() {
+    let mut s = Setup::new();
+    let base = rev(&s.local, "main");
+    branch_with_commit(&mut s.local, "one", &base);
+    let before = origin_refs(&s);
+    for to in ["a:refs/tags/x", "*", "a b", "a..b", "", "/a"] {
+        let result = push_branches(
+            &s.runner(),
+            "origin",
+            &[update("one", "one"), update("one", to)],
+            &RemoteContext::default(),
+            |_| {},
+        );
+        assert!(result.is_err(), "{to:?}");
+    }
+    for branches in [&[][..], &[update("one", "one")][..]] {
+        let destination = if branches.is_empty() {
+            "origin"
+        } else {
+            "--all"
+        };
+        let result = push_branches(
+            &s.runner(),
+            destination,
+            branches,
+            &RemoteContext::default(),
+            |_| {},
+        );
+        assert!(result.is_err());
+    }
+    assert_eq!(origin_refs(&s), before);
+}
+
+#[test]
+fn the_heads_are_read_where_the_push_goes() {
+    let s = Setup::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    git_in(elsewhere.path(), &["init", "-q", "--bare", "-b", "main"]);
+    let base = rev(&s.local, "main");
+    let url = file_url(elsewhere.path());
+    s.local
+        .git(&["push", "-q", &url, &format!("{base}:refs/heads/there")]);
+    s.local.git(&["config", "remote.origin.pushurl", &url]);
+    let heads = |destination: &str| {
+        push_destination_heads(&s.runner(), destination, &RemoteContext::default(), |_| {})
+            .map(|heads| heads.into_iter().map(|h| h.name).collect::<Vec<_>>())
+    };
+    assert_eq!(heads("origin").unwrap(), ["there"]);
+    assert_eq!(heads(&file_url(s.origin.path())).unwrap(), ["main"]);
+
+    // A URL that does not answer: an error without the password.
+    let error = heads("https://ada:s3cret-word@127.0.0.1:1/x.git")
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("s3cret-word"), "{error}");
+    assert!(error.contains("127.0.0.1"), "{error}");
 }

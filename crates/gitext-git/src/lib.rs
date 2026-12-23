@@ -188,10 +188,10 @@ pub use rebase::{
 };
 pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
 pub use remote::{
-    FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions, PushResult,
-    PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteResult, TagMode, Unfinished,
-    ahead_behind, delete_remote_branch, fetch, list_remotes, prune_remote, pull, push,
-    redact_passwords, unfinished,
+    BranchPush, FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions,
+    PushResult, PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteHead,
+    RemoteResult, TagMode, Unfinished, ahead_behind, delete_remote_branch, fetch, list_remotes,
+    prune_remote, pull, push, push_branches, push_destination_heads, redact_passwords, unfinished,
 };
 pub use remote_config::{
     BranchUpstream, RemoteConfig, add_remote, branch_upstreams, configured_remotes,
