@@ -21,7 +21,9 @@ pub struct RevertOptions {
     ///
     /// git calls a `--no-commit` revert unfinished until the result is committed: the outcome is
     /// [`Outcome::Stopped`](crate::Outcome::Stopped), the commit (or
-    /// [`continue_operation`](crate::continue_operation)) ends it, and it can be aborted until then.
+    /// [`continue_operation`](crate::continue_operation)) ends it, and it can be aborted until
+    /// then. Aborting a second one would also undo the first, which
+    /// [`OperationState::staged_before`](crate::OperationState::staged_before) says.
     ///
     /// As GE, a revert with `--no-commit` keeps a message that was already prepared (by an earlier
     /// revert or merge) in front of its own.

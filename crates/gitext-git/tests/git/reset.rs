@@ -285,3 +285,72 @@ fn a_branch_being_rebased_or_bisected_does_not_move() {
     );
     refused(move_branch(&fx.runner, "bisected", "behind", true));
 }
+
+#[test]
+fn files_git_was_told_to_overlook_are_previewed() {
+    let mut fx = Fx::new();
+    fx.change("a", "1\n", "a");
+    fx.change("s", "1\n", "s");
+    fx.change("t", "1\n", "t");
+    fx.change("u", "1\n", "u");
+    fx.git(&["update-index", "--assume-unchanged", "a", "u"]);
+    fx.git(&["update-index", "--skip-worktree", "s", "t"]);
+    fx.write("a", "local\n");
+    fx.write("s", "local\n");
+    let preview = reset_preview(&fx.runner, "HEAD").unwrap();
+    // `--hard` overwrites the assumed one; a skipped one is left alone while the target has the
+    // same file, and unchanged files are nothing to warn about.
+    assert_eq!(preview.uncommitted, [PathBuf::from("a")]);
+    // The bits are still set.
+    assert_eq!(fx.git(&["ls-files", "-v"]), "h a\nS s\nS t\nh u");
+    let preview = reset_preview(&fx.runner, "HEAD~2").unwrap();
+    assert_eq!(
+        preview.uncommitted,
+        [PathBuf::from("a")],
+        "`s` is the same there"
+    );
+    let preview = reset_preview(&fx.runner, "HEAD~3").unwrap();
+    assert_eq!(
+        preview.uncommitted,
+        [PathBuf::from("a"), PathBuf::from("s")]
+    );
+    run(&fx, "HEAD", ResetMode::Hard);
+    assert_eq!(
+        (fx.read("a"), fx.read("s")),
+        ("1\n".into(), "local\n".into())
+    );
+}
+
+#[test]
+fn a_stash_does_not_keep_commits_reachable() {
+    let mut fx = Fx::new();
+    fx.change("f", "1\n", "one");
+    fx.change("f", "2\n", "two");
+    fx.write("f", "3\n");
+    fx.git(&["stash", "push", "-q"]);
+    let preview = reset_preview(&fx.runner, "HEAD~1").unwrap();
+    let subjects: Vec<_> = preview.unreachable.iter().map(|c| &*c.subject).collect();
+    assert_eq!(subjects, ["two"]);
+}
+
+#[test]
+fn a_branch_a_rebase_will_update_is_held() {
+    let mut fx = Fx::new();
+    fx.change("f", "base\n", "base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.change("g", "1\n", "g");
+    fx.git(&["branch", "mid"]);
+    fx.change("h", "1\n", "h");
+    fx.git(&[
+        "-c",
+        "sequence.editor=sed -i 1ibreak",
+        "rebase",
+        "-q",
+        "-i",
+        "--update-refs",
+        "main",
+    ]);
+    let held = branch_checked_out_in(&fx.runner, "mid").unwrap();
+    assert!(held.is_some());
+    refused(move_branch(&fx.runner, "mid", "main", true));
+}

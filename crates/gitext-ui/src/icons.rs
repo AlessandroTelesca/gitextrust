@@ -1,5 +1,8 @@
 //! The Git Extensions 16x16 icons as an [`Icon`] enum with a lazily-filled texture cache.
 //!
+//! On the dark theme the monochrome and dark glyphs are drawn with their lightness adapted, as GE
+//! does (see [`Icon::adapts_to_dark`]); the coloured ones are drawn as they are.
+//!
 //! The PNGs live in `assets/icons/` and are embedded with `include_bytes!`. Provenance and licences
 //! (Fugue, CC BY 3.0, and others) are listed per file in the root `NOTICE.md`.
 //!
@@ -14,9 +17,11 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
-use egui::{ColorImage, Context, Id, Image, TextureHandle, TextureOptions, load::SizedTexture};
+use egui::{
+    Color32, ColorImage, Context, Id, Image, TextureHandle, TextureOptions, load::SizedTexture,
+};
 
-use crate::theme::metrics::ICON_SIZE;
+use crate::theme::{Palette, metrics::ICON_SIZE, palette};
 
 macro_rules! icons {
     ($($variant:ident => $file:literal, $doc:literal;)+) => {
@@ -117,8 +122,104 @@ icons! {
     SolveMerge => "solve_merge", "Resolve merge conflicts (commit dialog)";
 }
 
+impl Icon {
+    /// Whether the dark theme draws the icon with adapted lightness. GE does so for `Branch`,
+    /// `FileStatusRenamed*` and other single-colour images (`AdaptLightness()`, e.g.
+    /// `UserControls/FileStatusList.axaml.cs:308-312`, `CommandsDialogs/FormCommit.axaml.cs:211`).
+    /// The reset arrow is added: it is dark red and nearly disappears.
+    pub fn adapts_to_dark(self) -> bool {
+        matches!(
+            self,
+            Icon::Branch | Icon::Renamed | Icon::ResetWorkingDirChanges
+        )
+    }
+}
+
+/// GE's lightness adaptation (`Compat/BitmapLightnessExtensions.cs:76-100`, the same maths as
+/// `LightnessCorrection.cs` in `src/app/GitExtUtils/GitUI/Theming/`): black gets the lightness of
+/// the theme's text and white that of its window, keeping hue and (nearly) saturation.
+fn adapt_lightness(color: Color32, p: &Palette) -> Color32 {
+    let [r, g, b] = [color.r(), color.g(), color.b()].map(|v| f32::from(v) / 255.0);
+    // `ColorHelper.Gamma`/`GammaTransform`: perceived lightness differs from HSL's by hue.
+    let gamma = if r == g && g == b {
+        1.0
+    } else {
+        (r + g + b) / (r * 0.8 + g * 1.75 + b * 0.45)
+    };
+    let transform = |l: f32, gamma: f32| {
+        if l < gamma / (gamma + 1.0) {
+            l / gamma
+        } else {
+            1.0 + gamma * (l - 1.0)
+        }
+    };
+    let (hue, saturation, lightness) = hsl(r, g, b);
+    let perceived = transform(lightness, gamma);
+    // The hue of a near black is not visible, so neither should its saturation be.
+    let saturation = if perceived > 0.1 {
+        saturation
+    } else {
+        saturation * perceived / 0.1
+    };
+    let lightness_of = |c: Color32| {
+        let [r, g, b] = [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+        hsl(r, g, b).2
+    };
+    let (text, window) = (lightness_of(p.text), lightness_of(p.window_bg));
+    let adapted = transform(text + perceived * (window - text), 1.0 / gamma);
+    rgb_from_hsl(hue, saturation, adapted)
+}
+
+/// Hue, saturation and lightness, each in `0..=1`.
+fn hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let lightness = f32::midpoint(max, min);
+    let chroma = max - min;
+    if chroma == 0.0 {
+        return (0.0, 0.0, lightness);
+    }
+    let saturation = chroma / (1.0 - (2.0 * lightness - 1.0).abs());
+    let sextant = if max == r {
+        ((g - b) / chroma).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / chroma + 2.0
+    } else {
+        (r - g) / chroma + 4.0
+    };
+    (sextant / 6.0, saturation.min(1.0), lightness)
+}
+
+fn rgb_from_hsl(hue: f32, saturation: f32, lightness: f32) -> Color32 {
+    let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
+    let channel = |offset: f32| {
+        let k = (offset + hue * 12.0).rem_euclid(12.0);
+        let v = lightness - chroma / 2.0 * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+        (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    Color32::from_rgb(channel(0.0), channel(8.0), channel(4.0)) // theme-exempt: computed
+}
+
 /// Decode an icon's PNG into an egui image (RGBA, straight alpha).
 pub fn decode(icon: Icon) -> Result<ColorImage, png::DecodingError> {
+    let (size, rgba) = decode_rgba(icon)?;
+    Ok(ColorImage::from_rgba_unmultiplied(size, &rgba))
+}
+
+/// The image the textures of the theme `p` are made of.
+fn themed(icon: Icon, p: &Palette) -> Result<ColorImage, png::DecodingError> {
+    let (size, mut rgba) = decode_rgba(icon)?;
+    if p.dark && icon.adapts_to_dark() {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            let [r, g, b, _] = *pixel;
+            let c = adapt_lightness(Color32::from_rgb(r, g, b), p); // theme-exempt: image data
+            pixel[..3].copy_from_slice(&[c.r(), c.g(), c.b()]);
+        }
+    }
+    Ok(ColorImage::from_rgba_unmultiplied(size, &rgba))
+}
+
+fn decode_rgba(icon: Icon) -> Result<([usize; 2], Vec<u8>), png::DecodingError> {
     let mut decoder = png::Decoder::new(Cursor::new(icon.png_bytes()));
     // Expand palettes, bit depths below 8 and tRNS chunks into plain 8-bit samples.
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -146,12 +247,14 @@ pub fn decode(icon: Icon) -> Result<ColorImage, png::DecodingError> {
             return Err(png::DecodingError::LimitsExceeded); // EXPAND removes this case
         }
     };
-    Ok(ColorImage::from_rgba_unmultiplied([w, h], &rgba))
+    Ok(([w, h], rgba))
 }
 
-type Cache = Arc<Mutex<HashMap<Icon, TextureHandle>>>;
+/// Keyed by the icon and by whether it is the adapted variant.
+type Cache = Arc<Mutex<HashMap<(Icon, bool), TextureHandle>>>;
 
-/// The icon's texture, decoded and uploaded on first use and cached in the context.
+/// The icon's texture for the active theme, decoded and uploaded on first use and cached in the
+/// context. Ask again each frame: the theme can change.
 ///
 /// # Panics
 /// If an embedded PNG fails to decode. The unit tests decode every icon, so this cannot happen in
@@ -162,13 +265,19 @@ pub fn texture(ctx: &Context, icon: Icon) -> TextureHandle {
             .clone()
     });
     let mut cache = cache.lock().expect("icon cache poisoned");
+    let p = palette();
+    let adapted = p.dark && icon.adapts_to_dark();
     cache
-        .entry(icon)
+        .entry((icon, adapted))
         .or_insert_with(|| {
-            let image = decode(icon)
+            let image = themed(icon, p)
                 .unwrap_or_else(|e| panic!("embedded icon {} is broken: {e}", icon.file_stem()));
             ctx.load_texture(
-                format!("icon/{}", icon.file_stem()),
+                format!(
+                    "icon/{}{}",
+                    icon.file_stem(),
+                    if adapted { "/dark" } else { "" }
+                ),
                 image,
                 TextureOptions::LINEAR,
             )
@@ -208,6 +317,57 @@ mod tests {
         stems.sort_unstable();
         stems.dedup();
         assert_eq!(stems.len(), Icon::ALL.len());
+    }
+
+    /// Mean lightness of the opaque pixels, 0..=1.
+    fn lightness(image: &ColorImage) -> f32 {
+        let opaque = image.pixels().iter().filter(|p| p.a() == 255);
+        let (sum, n) = opaque.fold((0.0, 0.0), |(sum, n), p| {
+            let [r, g, b] = [p.r(), p.g(), p.b()].map(|v| f32::from(v) / 255.0);
+            (sum + hsl(r, g, b).2, n + 1.0)
+        });
+        sum / n
+    }
+
+    #[test]
+    fn dark_glyphs_are_lightened_on_the_dark_theme_only() {
+        let dark = Palette::of(egui::Theme::Dark);
+        let light = Palette::of(egui::Theme::Light);
+        for &icon in Icon::ALL {
+            let original = decode(icon).unwrap();
+            assert_eq!(themed(icon, light).unwrap(), original, "{icon:?}");
+            let themed = themed(icon, dark).unwrap();
+            if icon.adapts_to_dark() {
+                assert!(
+                    lightness(&themed) > 0.55 && lightness(&original) < 0.4,
+                    "{icon:?}: {} -> {}",
+                    lightness(&original),
+                    lightness(&themed)
+                );
+            } else {
+                assert_eq!(themed, original, "{icon:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn lightness_adaptation_maps_black_to_the_text_and_white_to_the_window() {
+        let p = Palette::of(egui::Theme::Dark);
+        assert_eq!(adapt_lightness(Color32::BLACK, p), p.text); // theme-exempt: test input
+        assert_eq!(adapt_lightness(Color32::WHITE, p), p.window_bg); // theme-exempt: test input
+    }
+
+    #[test]
+    fn texture_is_cached_per_theme() {
+        let ctx = Context::default();
+        crate::theme::apply(&ctx, egui::Theme::Light);
+        let light = texture(&ctx, Icon::Branch);
+        let refresh = texture(&ctx, Icon::Refresh);
+        crate::theme::apply(&ctx, egui::Theme::Dark);
+        assert_ne!(light.id(), texture(&ctx, Icon::Branch).id());
+        assert_eq!(refresh.id(), texture(&ctx, Icon::Refresh).id());
+        crate::theme::apply(&ctx, egui::Theme::Light);
+        assert_eq!(light.id(), texture(&ctx, Icon::Branch).id());
     }
 
     #[test]

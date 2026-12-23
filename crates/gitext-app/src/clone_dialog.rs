@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Align, Color32, Context, Frame, Key, Layout, Margin, RichText, Ui, vec2};
+use egui::{Align, Context, Frame, Key, Layout, Margin, RichText, Ui, vec2};
 use gitext_git::{CloneBranch, CloneOptions, clone_directory_name};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons};
@@ -328,7 +328,11 @@ impl CloneDialog {
 
         ui.add_space(8.0);
         let (info, wrong) = self.info();
-        let color = if wrong { Color32::RED } else { palette().text };
+        let color = if wrong {
+            palette().tooltip_error
+        } else {
+            palette().tooltip_text
+        };
         Frame::NONE
             .fill(palette().tooltip_bg)
             .inner_margin(Margin::symmetric(6, 4))

@@ -212,3 +212,35 @@ fn pushing_tags_and_deleting_them_on_the_remote() {
     // git accepts deleting what is not there.
     assert!(gone.success(), "{}", gone.result.output_log);
 }
+
+#[test]
+fn signing_has_no_terminal_to_block_on() {
+    let (r, runner) = repo();
+    let dir = tempfile::tempdir().unwrap();
+    let (gpg, seen) = (dir.path().join("gpg"), dir.path().join("session"));
+    // The session of the signing program; it fails like a pinentry that cannot ask.
+    std::fs::write(
+        &gpg,
+        format!(
+            "#!/bin/sh\ncut -d' ' -f6 /proc/$$/stat >'{}'\nexit 1\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gpg, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    r.git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+    let signed = tag("s1", TagKind::Signed { key: None });
+    assert!(matches!(
+        create_tag(&runner, &signed),
+        Err(GitError::Failed { .. })
+    ));
+    let own = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let own = own
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(3)
+        .unwrap();
+    assert_ne!(std::fs::read_to_string(seen).unwrap().trim(), own);
+}

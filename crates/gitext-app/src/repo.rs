@@ -16,7 +16,7 @@ use gitext_git::{
     read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
-use gitext_ui::theme::LANE_COLORS;
+use gitext_ui::theme::LANE_COLOR_COUNT;
 
 use crate::artificial::{Artificial, ChangeCounts, INDEX_ID, is_artificial};
 use crate::browse::Browse;
@@ -325,7 +325,7 @@ pub struct RepoView {
 
 fn new_graph() -> RevisionGraph<ObjectId> {
     RevisionGraph::new(GraphConfig {
-        lane_color_count: LANE_COLORS.len() as u32,
+        lane_color_count: LANE_COLOR_COUNT as u32,
         ..Default::default()
     })
 }

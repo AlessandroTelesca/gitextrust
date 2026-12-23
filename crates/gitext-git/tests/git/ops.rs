@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use gitext_git::{
     ContinueOptions, GitError, GitRunner, Operation, OperationResult, OperationState, Outcome,
-    RemoteContext, abort_operation, continue_operation, list_conflicts, operation_state,
-    skip_operation,
+    RemoteContext, StagedWork, abort_operation, continue_operation, list_conflicts,
+    operation_state, skip_operation,
 };
 
 use super::{Repo, git_cmd};
@@ -187,11 +187,25 @@ impl Fx {
     }
 
     pub(crate) fn skip(&self, operation: Operation) -> OperationResult {
-        skip_operation(&self.runner, operation, &context(), |_| {}).unwrap()
+        skip_operation(
+            &self.runner,
+            operation,
+            StagedWork::Protect,
+            &context(),
+            |_| {},
+        )
+        .unwrap()
     }
 
     pub(crate) fn abort(&self, operation: Operation) -> OperationResult {
-        abort_operation(&self.runner, operation, &context(), |_| {}).unwrap()
+        abort_operation(
+            &self.runner,
+            operation,
+            StagedWork::Protect,
+            &context(),
+            |_| {},
+        )
+        .unwrap()
     }
 }
 

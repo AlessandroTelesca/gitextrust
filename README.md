@@ -28,7 +28,7 @@ repository operation.
   newer.
 - **Quick on big histories:** a 23,000-commit log is read and laid out in about 0.16 s
   (`gitextrust --bench-load`, on the author's desktop).
-- **Familiar:** follows the light theme and layout of Git Extensions 6.x.
+- **Familiar:** follows the layout and the light and dark themes of Git Extensions 6.x.
 
 This is an independent project. It is not affiliated with or endorsed by the Git Extensions project.
 
@@ -69,6 +69,13 @@ and toolbar buttons say "not implemented yet" in their tooltips. Still missing, 
   bare clone cannot be opened yet.
 - A password in a URL is taken out before the URL is remembered. git itself stores such a URL,
   password included, in the new repository's `.git/config`.
+
+### Dark mode
+
+The View menu offers **System**, **Light** and **Dark**. It switches every open window at once and is
+remembered. "System", the default, follows the desktop's colour-scheme preference (the XDG desktop
+portal, asked with `gdbus` or `busctl`) and looks again when a window gets the focus; without an
+answer it is light.
 
 ### Browsing
 

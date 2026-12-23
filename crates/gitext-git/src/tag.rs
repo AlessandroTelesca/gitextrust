@@ -184,7 +184,7 @@ pub fn create_tag(runner: &GitRunner, options: &CreateTag) -> Result<String> {
     let out = runner
         .clone()
         .with_read_only(false)
-        .run_ok_with_input(&args, options.message.as_bytes())?;
+        .run_ok_with_input_detached(&args, options.message.as_bytes())?;
     Ok(printed(&out))
 }
 

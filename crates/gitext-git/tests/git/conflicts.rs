@@ -510,3 +510,64 @@ fn cancelling_kills_the_tool() {
     let out = git_cmd(&fx.root).args(["status", "--short"]).output();
     assert!(out.unwrap().status.success());
 }
+
+#[test]
+fn a_failing_filter_does_not_cost_the_file() {
+    let fx = diverged();
+    fx.try_git(&["merge", "topic"]);
+    fx.write("f", "solved by hand\n");
+    fx.write(".gitattributes", "f filter=broken\n");
+    fx.git(&["config", "filter.broken.smudge", "false"]);
+    fx.git(&["config", "filter.broken.required", "true"]);
+    let result = resolve(&fx.runner, Path::new("f"), Resolution::Take(Side::Theirs));
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(fx.read("f"), "solved by hand\n");
+    assert_eq!(fx.conflicted(), ["f"]);
+}
+
+#[test]
+fn taking_a_side_keeps_links_modes_and_filters() {
+    let mut fx = Fx::new();
+    fx.write(".gitattributes", "*.txt text eol=crlf\n");
+    fx.write("x.txt", "base\n");
+    fx.write("run", "base\n");
+    fx.git(&["add", "-A"]);
+    fx.commit("base");
+    fx.git(&["checkout", "-q", "-b", "other"]);
+    fx.write("x.txt", "theirs\n");
+    fx.write("run", "theirs\n");
+    std::fs::set_permissions(fx.path("run"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("x.txt", fx.path("link")).unwrap();
+    fx.git(&["add", "-A"]);
+    fx.commit("theirs");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("x.txt", "ours\n");
+    fx.write("run", "ours\n");
+    fx.write("link", "a file\n");
+    fx.git(&["add", "-A"]);
+    fx.commit("ours");
+    fx.try_git(&["merge", "other"]);
+    for name in ["x.txt", "run"] {
+        resolve_ok(&fx, name, Resolution::Take(Side::Theirs));
+    }
+    assert_eq!(fx.read("x.txt"), "theirs\r\n");
+    let mode = |name: &str| fx.path(name).metadata().unwrap().permissions().mode();
+    assert_ne!(mode("run") & 0o111, 0);
+    assert_eq!(mode("x.txt") & 0o111, 0);
+    assert_eq!(
+        fx.git(&["status", "--porcelain", "--", "x.txt", "run"]),
+        "M  run\nM  x.txt"
+    );
+    // git renames our file aside for the two kinds; the link keeps the path.
+    let link = conflicts(&fx)
+        .into_iter()
+        .find(|f| f.conflict.theirs.mode == 0o120000)
+        .unwrap();
+    resolve_ok(
+        &fx,
+        link.path.to_str().unwrap(),
+        Resolution::Take(Side::Theirs),
+    );
+    let read = std::fs::read_link(fx.path(link.path.to_str().unwrap())).unwrap();
+    assert_eq!(read, Path::new("x.txt"));
+}

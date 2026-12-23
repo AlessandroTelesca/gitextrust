@@ -382,7 +382,12 @@ fn check_format(runner: &GitRunner, name: &str) -> std::result::Result<String, S
     if !out.success() {
         return Err(format!("“{name}” is not valid branch name."));
     }
-    Ok(out.stdout_lossy().trim_end_matches('\n').to_owned())
+    let name = out.stdout_lossy().trim_end_matches('\n').to_owned();
+    // `@{-1}` expands to whatever the previous branch is called.
+    if name.starts_with('-') {
+        return Err(format!("“{name}” is not valid branch name."));
+    }
+    Ok(name)
 }
 
 /// `path` is a ref inside the directory `dir`.
@@ -576,6 +581,12 @@ pub fn checkout(
         CheckoutTarget::Local(name) => {
             if !local_exists(runner, name)? {
                 return Err(invalid(format!("no local branch named '{name}'")));
+            }
+            // `checkout -f` would throw the local changes away.
+            if name.starts_with('-') {
+                return Err(invalid(format!(
+                    "rename the branch '{name}' first: git would take its name for an option"
+                )));
             }
             (name.as_str(), NewBranch::DontCreate, false)
         }

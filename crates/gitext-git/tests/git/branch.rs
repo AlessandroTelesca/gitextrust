@@ -817,3 +817,56 @@ fn a_directory_collision_is_found_before_anything_is_stashed() {
     assert!(switch(&r, &target("mine", true), LocalChanges::Stash).stashed);
     assert_eq!(current(&r), "mine");
 }
+
+/// A branch whose name git would read as an option; only plumbing (or a clone) makes one.
+fn dash_branch(r: &Repo, name: &str) {
+    r.git(&["update-ref", &format!("refs/heads/{name}"), "HEAD"]);
+}
+
+#[test]
+fn a_branch_named_like_an_option_is_not_checked_out() {
+    let mut r = Repo::new();
+    add_commit(&mut r, "f", "1\n");
+    dash_branch(&r, "-f");
+    write(&r, "f", "uncommitted\n");
+    for changes in [LocalChanges::Keep, LocalChanges::Stash] {
+        let target = CheckoutTarget::Local("-f".into());
+        let result = checkout(&runner(&r), &target, changes, false);
+        let Err(GitError::Io(e)) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(e.kind(), ErrorKind::InvalidInput);
+        assert_eq!(read(&r, "f"), "uncommitted\n");
+        assert!(r.git(&["stash", "list"]).is_empty());
+    }
+    // It can be renamed.
+    rename_branch(&runner(&r), "-f", "usable", false).unwrap();
+    assert!(names(&r).contains(&"usable".to_owned()));
+}
+
+#[test]
+fn a_revision_is_never_an_option_of_log() {
+    let mut r = Repo::new();
+    add_commit(&mut r, "f", "1\n");
+    let out = r.path().join("written");
+    let options = gitext_git::LogOptions {
+        revisions: vec![format!("--output={}", out.display())],
+        ..gitext_git::LogOptions::default()
+    };
+    let read: Vec<_> = gitext_git::LogReader::open(&runner(&r), &options)
+        .map(|reader| reader.collect())
+        .unwrap_or_default();
+    assert!(read.iter().all(|r: &gitext_git::Result<_>| r.is_err()));
+    assert!(!out.exists(), "git wrote the file");
+}
+
+#[test]
+fn the_previous_branch_is_not_taken_as_a_name_like_an_option() {
+    let mut r = Repo::new();
+    add_commit(&mut r, "f", "1\n");
+    r.git(&["update-ref", "refs/heads/-f", "HEAD"]);
+    r.git(&["symbolic-ref", "HEAD", "refs/heads/-f"]);
+    r.git(&["checkout", "-q", "main"]);
+    let result = validate_branch_name(&runner(&r), "@{-1}");
+    assert!(result.is_err(), "{result:?}");
+}

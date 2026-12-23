@@ -1,5 +1,5 @@
 //! Persistent user settings: the recent repositories list, the window geometry, the settings of
-//! the revision grid and the answers of the checkout, pull, push and clone dialogs.
+//! the revision grid, the theme and the answers of the checkout, pull, push and clone dialogs.
 //!
 //! Files live in `$XDG_CONFIG_HOME/gitextrust/` (default `~/.config/gitextrust/`). The directory
 //! is injectable ([`ConfigDir::new`]) so tests never touch the real home.
@@ -440,6 +440,40 @@ impl ClonePrefs {
     }
 }
 
+/// The theme chosen in the View menu (`theme.txt`: `theme=system|light|dark`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeChoice {
+    /// The desktop's colour-scheme preference.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    const FILE: &'static str = "theme.txt";
+
+    /// Read the saved choice; anything absent or unknown is [`ThemeChoice::System`].
+    pub fn load(dir: &ConfigDir) -> Self {
+        let text = fs::read_to_string(dir.file(Self::FILE)).unwrap_or_default();
+        match text.trim() {
+            "theme=light" => Self::Light,
+            "theme=dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    /// Save the choice (errors are ignored).
+    pub fn save(self, dir: &ConfigDir) {
+        let name = match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        };
+        let _ = dir.write(Self::FILE, &format!("theme={name}\n"));
+    }
+}
+
 /// Window size and position, remembered between runs (`window.txt`: `w h [x y]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowGeometry {
@@ -591,6 +625,20 @@ mod tests {
         let prefs = GridPrefs::load(&cfg);
         assert!(prefs.draw_non_relatives_text_gray);
         assert!(prefs.show_artificial_commits);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn theme_choice_round_trips_and_defaults_to_system() {
+        let dir = temp("theme");
+        let cfg = ConfigDir::new(&dir);
+        assert_eq!(ThemeChoice::load(&cfg), ThemeChoice::System);
+        for choice in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System] {
+            choice.save(&cfg);
+            assert_eq!(ThemeChoice::load(&cfg), choice);
+        }
+        cfg.write(ThemeChoice::FILE, "theme=solarized\n").unwrap();
+        assert_eq!(ThemeChoice::load(&cfg), ThemeChoice::System);
         let _ = fs::remove_dir_all(dir);
     }
 

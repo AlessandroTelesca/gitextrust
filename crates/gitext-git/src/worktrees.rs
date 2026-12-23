@@ -248,6 +248,12 @@ pub fn add_worktree(runner: &GitRunner, dir: &Path, target: &WorktreeTarget) -> 
             {
                 return Err(invalid(format!("no local branch named '{branch}'")));
             }
+            // git would detach HEAD instead of checking such a branch out.
+            if branch.starts_with('-') {
+                return Err(invalid(format!(
+                    "rename the branch '{branch}' first: git would take its name for an option"
+                )));
+            }
             args.extend(["--".as_ref(), dir.as_os_str(), branch.as_ref()]);
             None
         }
@@ -303,6 +309,10 @@ pub fn add_worktree(runner: &GitRunner, dir: &Path, target: &WorktreeTarget) -> 
 
 /// `git worktree remove`: deletes the directory and forgets the work tree. The branch stays.
 ///
+/// `dir` must be absolute, as [`Worktree::path`] is: git would take a relative one for the end of
+/// any work tree's path. Untracked files make a work tree [dirty](WorktreeRemoval::Dirty) even
+/// where `status.showUntrackedFiles` hides them.
+///
 /// Refuses the work tree the runner works in (git itself would remove it). git refuses the main
 /// one. A work tree whose directory is already gone can be removed too.
 pub fn remove_worktree(
@@ -310,10 +320,10 @@ pub fn remove_worktree(
     dir: &Path,
     force: RemoveForce,
 ) -> Result<WorktreeRemoval> {
-    if dir.as_os_str().is_empty() {
-        return Err(invalid("no directory given"));
+    if !dir.is_absolute() {
+        return Err(invalid("the directory must be an absolute path"));
     }
-    if let Some(target) = canonical(&runner.cwd().join(dir)) {
+    if let Some(target) = canonical(dir) {
         let inside = |p: Option<PathBuf>| {
             p.and_then(|p| canonical(&p))
                 .is_some_and(|p| p.starts_with(&target))
@@ -322,7 +332,13 @@ pub fn remove_worktree(
             return Err(invalid("cannot remove the work tree that is open"));
         }
     }
-    let mut args: Vec<&std::ffi::OsStr> = vec!["worktree".as_ref(), "remove".as_ref()];
+    // With `status.showUntrackedFiles=no` git would not see the untracked files, and delete them.
+    let mut args: Vec<&std::ffi::OsStr> = vec![
+        "-c".as_ref(),
+        "status.showUntrackedFiles=normal".as_ref(),
+        "worktree".as_ref(),
+        "remove".as_ref(),
+    ];
     match force {
         RemoveForce::No => {}
         RemoveForce::Dirty => args.push("--force".as_ref()),

@@ -32,6 +32,7 @@
 //! | `blame_view` | the blame of one file with the commit info above it |
 //! | `history_window` | the content of the File history window |
 //! | [`dialogs`] | open-repository folder browser, About, message box |
+//! | [`appearance`] | light or dark: the View menu's choice and the desktop's preference |
 //! | [`config`] | recent repositories and window geometry files |
 //! | [`fmt`] | relative and absolute dates |
 //! | [`artificial`] | the working directory and commit index rows and the Commit button's state |
@@ -47,6 +48,7 @@
 //! * **Error**: either a modal message (the repository could not be opened; the previous state is
 //!   kept) or `LoadState::Failed` (reading the history failed; shown in the grid).
 
+pub mod appearance;
 pub mod artificial;
 pub mod bench;
 mod blame_view;
@@ -84,12 +86,13 @@ use std::sync::Arc;
 use egui::{Context, Key, Modifiers, Panel, ViewportId};
 use gitext_git::{GitError, discover};
 use gitext_ui::theme::metrics;
-use gitext_ui::{Icon, fonts, theme, widgets};
+use gitext_ui::{Icon, fonts, widgets};
 
+use appearance::{Appearance, SchemeReader};
 use artificial::{Artificial, is_artificial};
 use branch_ops::{BranchCommand, BranchOps};
 use clone_ops::CloneOps;
-use config::{ConfigDir, GridPrefs, PullAction, RecentRepos, WindowGeometry};
+use config::{ConfigDir, GridPrefs, PullAction, RecentRepos, ThemeChoice, WindowGeometry};
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
 use remote_ops::{RemoteCommand, RemoteOps};
@@ -117,6 +120,8 @@ pub struct AppOptions {
     pub initial_path: Option<PathBuf>,
     /// Do not show an error if `initial_path` is not a repository (used for the current directory).
     pub quiet_initial: bool,
+    /// How the "System" theme learns the desktop's preference; the default reads nothing.
+    pub scheme_reader: SchemeReader,
 }
 
 /// A modal dialog.
@@ -147,6 +152,7 @@ pub(crate) enum Action {
     Branch(BranchCommand),
     Remote(RemoteCommand),
     Clone,
+    Theme(ThemeChoice),
 }
 
 /// Top-level application state.
@@ -165,6 +171,7 @@ pub struct GitExtApp {
     /// Text of the Dashboard's repository search box (filters the recent list).
     dashboard_search: String,
     styled: bool,
+    appearance: Appearance,
     pending_open: Option<(PathBuf, bool)>,
     title: String,
     geometry: Option<WindowGeometry>,
@@ -216,6 +223,7 @@ impl GitExtApp {
     pub fn new() -> Self {
         Self::with_options(AppOptions {
             config_dir: ConfigDir::from_env(),
+            scheme_reader: SchemeReader::portal(),
             ..Default::default()
         })
     }
@@ -226,6 +234,7 @@ impl GitExtApp {
         let branches = BranchOps::new(options.config_dir.clone());
         let remotes = RemoteOps::new(options.config_dir.clone());
         let clone = CloneOps::new(options.config_dir.clone());
+        let appearance = Appearance::new(options.config_dir.clone(), options.scheme_reader.clone());
         let pending_open = options
             .initial_path
             .clone()
@@ -240,6 +249,7 @@ impl GitExtApp {
             show_left_panel: true,
             dashboard_search: String::new(),
             styled: false,
+            appearance,
             pending_open,
             title: APP_TITLE.to_owned(),
             geometry: None,
@@ -257,7 +267,7 @@ impl GitExtApp {
     pub fn install_style(&mut self, ctx: &Context) {
         if !self.styled {
             fonts::install(ctx);
-            theme::apply(ctx);
+            self.appearance.install(ctx);
             ctx.on_end_pass(
                 "restore_menu_focus",
                 Arc::new(|ui| ui_chrome::restore_menu_focus(ui.ctx())),
@@ -418,6 +428,7 @@ impl GitExtApp {
                 Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Action::About => self.dialog = Some(Dialog::About),
                 Action::ToggleLeftPanel => self.show_left_panel = !self.show_left_panel,
+                Action::Theme(choice) => self.appearance.choose(ctx, choice),
                 Action::Remote(command) => {
                     if let Some(r) = &self.repo
                         && !self.branches.is_active()
@@ -626,6 +637,7 @@ impl GitExtApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         self.install_style(&ctx);
+        self.appearance.update(&ctx);
         if let Some((path, report)) = self.pending_open.take() {
             self.open_repo(&ctx, &path, report);
         }
@@ -809,11 +821,12 @@ pub fn run(options: AppOptions) -> eframe::Result {
         viewport,
         ..Default::default()
     };
+    let mut app = GitExtApp::with_options(options);
+    app.appearance.read_ahead();
     eframe::run_native(
         APP_TITLE,
         native,
         Box::new(move |cc| {
-            let mut app = GitExtApp::with_options(options);
             app.install_style(&cc.egui_ctx);
             Ok(Box::new(app))
         }),

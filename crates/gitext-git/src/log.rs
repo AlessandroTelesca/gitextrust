@@ -86,6 +86,8 @@ impl LogOptions {
             a.extend(self.refs.log_excludes());
             a.push("--all".into());
         } else {
+            // A branch may be called `--output=<file>`.
+            a.push("--end-of-options".into());
             a.extend(self.revisions.iter().cloned());
         }
         a.push("--".into());

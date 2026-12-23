@@ -28,9 +28,6 @@ use crate::repo::RepoView;
 /// Number of hex digits of an abbreviated id in the header (`ObjectId.ToShortString`).
 pub const SHORT_ID_LEN: usize = 8;
 
-/// Background of the commit message panel: `GitExtensionsCommitMessageBackgroundBrush` =
-/// window colour `MakeDarkerBy(0.04)` (`Compat/AvaloniaThemeResources.cs:127`), white -> `#F5F5F5`.
-const MESSAGE_BG: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF5);
 /// `CommitInfoHeader.axaml`: `LineHeight="15"`.
 const LINE_HEIGHT: f32 = 15.0;
 /// `CommitInfo.axaml`: header `Margin="8,8,16,8"` (left, top, right, bottom).
@@ -75,7 +72,7 @@ fn caption_width(ui: &Ui) -> f32 {
     let font = FontId::proportional(metrics::UI_FONT_SIZE);
     let measure = |text: &str| {
         ui.painter()
-            .layout_no_wrap(text.to_owned(), font.clone(), Color32::BLACK)
+            .layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
             .size()
             .x
     };
@@ -193,7 +190,7 @@ pub(crate) fn show_revision(
     let painter = ui.painter().clone();
     let measure = |text: &str, wrap: f32| {
         painter
-            .layout(text.to_owned(), font.clone(), Color32::BLACK, wrap)
+            .layout(text.to_owned(), font.clone(), Color32::PLACEHOLDER, wrap)
             .size()
             .x
     };
@@ -287,7 +284,7 @@ pub(crate) fn show_revision(
         let message_w = measure(&message, max_inner).ceil();
         let inner_width = (header_w - pad).max(message_w).min(max_inner);
         Frame::NONE
-            .fill(MESSAGE_BG)
+            .fill(palette().commit_message_bg)
             .inner_margin(Margin::same(MESSAGE_PADDING))
             .show(ui, |ui| {
                 ui.set_width(inner_width);

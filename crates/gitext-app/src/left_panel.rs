@@ -9,8 +9,8 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 use egui::{
-    Color32, EventFilter, FontFamily, FontId, Id, Key, Modifiers, Pos2, Rect, Role, ScrollArea,
-    Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
+    EventFilter, FontFamily, FontId, Id, Key, Modifiers, Pos2, Rect, Role, ScrollArea, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use gitext_git::{GitRef, ObjectId, RefKind};
 use gitext_ui::theme::{metrics, palette};
@@ -46,19 +46,10 @@ pub(crate) const ICON_TEXT_GAP: f32 = 3.0;
 pub(crate) const SELECTION_INSET: f32 = 2.0;
 const ICON_SIZE: f32 = metrics::ICON_SIZE;
 
-/// Fluent chevron colour (approximation of the Fluent tree chevron foreground).
-const CHEVRON_COLOR: Color32 = Color32::from_rgb(0x6B, 0x6B, 0x6B);
 /// `treeMain` has `gitextensions-hide-tree-selection`: without keyboard focus the selection border
 /// and fill are transparent (the palette's `tree_selection_inactive_*` colours are only used when
 /// this is `false`).
 const HIDE_INACTIVE_SELECTION: bool = true;
-/// `GitExtensionsNativeTreeSearchBackgroundBrush`: background of search matches.
-const SEARCH_MATCH_BG: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xE1);
-/// `SearchBoxBorderDefaultColor` (`Color.LightGray`), `...HoveredColor` (`SystemColors.Highlight`),
-/// `...FocusedColor` (`SystemColors.HotTrack`).
-const SEARCH_BORDER: Color32 = Color32::from_rgb(0xD3, 0xD3, 0xD3);
-const SEARCH_BORDER_HOVER: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
-const SEARCH_BORDER_FOCUS: Color32 = Color32::from_rgb(0x00, 0x66, 0xCC);
 
 /// The three sections phase A has.
 #[derive(Clone, Copy, PartialEq)]
@@ -363,7 +354,7 @@ fn search_matches(st: &TreeState, view: &RepoView, needle: &str) -> Vec<String> 
 /// such icon, so it is painted.
 fn paint_collapse_all(ui: &Ui, rect: Rect) {
     let c = rect.center();
-    let stroke = Stroke::new(1.0, Color32::from_rgb(0x42, 0x42, 0x42));
+    let stroke = Stroke::new(1.0, palette().collapse_all_fg);
     let back = Rect::from_min_size(pos2(c.x - 3.5, c.y - 5.5).round(), vec2(8.0, 8.0));
     let front = Rect::from_min_size(pos2(c.x - 5.5, c.y - 3.5).round(), vec2(8.0, 8.0));
     let painter = ui.painter();
@@ -525,11 +516,11 @@ fn search_row(ui: &mut Ui, st: &mut TreeState, view: &RepoView, go: &mut Option<
         st.search_changed = true;
     }
     let border = if resp.has_focus() {
-        SEARCH_BORDER_FOCUS
+        palette().search_border_focus
     } else if resp.hovered() {
-        SEARCH_BORDER_HOVER
+        palette().search_border_hover
     } else {
-        SEARCH_BORDER
+        palette().search_border
     };
     ui.painter()
         .rect_stroke(box_rect, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
@@ -578,8 +569,10 @@ pub(crate) fn paint_chevron(ui: &Ui, c: Pos2, expanded: bool) {
             pos2(c.x - 1.5, c.y + 3.5),
         ]
     };
-    ui.painter()
-        .add(Shape::line(points, Stroke::new(1.0, CHEVRON_COLOR)));
+    ui.painter().add(Shape::line(
+        points,
+        Stroke::new(1.0, palette().tree_chevron),
+    ));
 }
 
 /// Keyboard navigation of the focused tree.
@@ -925,7 +918,7 @@ fn tree(
             let (fill, border) = if selected && focused {
                 (Some(p.tree_selection_bg), Some(p.tree_selection_border))
             } else if st.marked.contains(&row.key) {
-                (Some(SEARCH_MATCH_BG), None)
+                (Some(p.tree_search_bg), None)
             } else if selected && !HIDE_INACTIVE_SELECTION {
                 (
                     Some(p.tree_selection_inactive_bg),

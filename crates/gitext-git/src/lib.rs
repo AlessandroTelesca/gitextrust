@@ -32,7 +32,7 @@
 //! | Merge | [`merge`](fn@merge), [`MergeOptions`] | `Commands.MergeBranch`, `FormMergeBranch` |
 //! | Rebase, interactive too | [`rebase`](fn@rebase), [`rebase_todo`], [`TodoList`], [`edit_todo`] | `Commands.Rebase`, `FormRebase` |
 //! | Cherry-pick, revert | [`cherry_pick`](fn@cherry_pick), [`revert`](fn@revert) | `FormCherryPick`, `FormRevertCommit` |
-//! | What is in progress; continue, skip, abort | [`operation_state`], [`continue_operation`], [`skip_operation`], [`abort_operation`] | `GitModule.InTheMiddleOf*`, `MergeConflictHandler` |
+//! | What is in progress; continue, skip, abort | [`operation_state`], [`continue_operation`], [`skip_operation`], [`abort_operation`], [`quit_operation`], [`pending_autostash`] | `GitModule.InTheMiddleOf*`, `MergeConflictHandler` |
 //! | Conflicted files | [`list_conflicts`], [`resolve`], [`mark_resolved`], [`side_labels`], [`write_conflict_stage`] | `FormResolveConflicts` |
 //! | Merge tool | [`run_merge_tool`], [`merge_tool_config`], [`list_merge_tools`] | `GitModule.RunMergeTool` |
 //! | Reset the branch, move another one | [`reset`](fn@reset), [`reset_preview`], [`move_branch`] | `FormResetCurrentBranch`, `FormResetAnotherBranch` |
@@ -201,7 +201,8 @@ pub use revert::{RevertOptions, revert};
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
 pub use sequencer::{
     ContinueOptions, Operation, OperationResult, OperationState, Outcome, RebaseProgress,
-    abort_operation, continue_operation, operation_state, prepared_message, skip_operation,
+    StagedWork, abort_operation, continue_operation, operation_state, pending_autostash,
+    prepared_message, quit_operation, save_pending_autostash, skip_operation,
 };
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
 pub use stash::{

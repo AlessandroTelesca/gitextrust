@@ -1,12 +1,12 @@
 //! Theme, fonts, icons and reusable egui widgets that give gitextrust the look of
-//! Git Extensions 6.x (light theme).
+//! Git Extensions 6.x (light and dark theme).
 //!
 //! Typical start-up, from `eframe`'s creation callback:
 //!
 //! ```no_run
 //! # fn setup(ctx: &egui::Context) {
 //! gitext_ui::fonts::install(ctx);
-//! gitext_ui::theme::apply(ctx);
+//! gitext_ui::theme::apply(ctx, gitext_ui::theme::Theme::Light);
 //! # }
 //! ```
 //!

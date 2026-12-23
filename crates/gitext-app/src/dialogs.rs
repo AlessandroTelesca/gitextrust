@@ -23,14 +23,10 @@ use gitext_git::{RepoInfo, discover};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
-/// Frame of a GE dialog window (the OS window border).
-const DIALOG_BORDER: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
-/// Caption strip background and height.
-const CAPTION_BG: Color32 = Color32::WHITE;
+/// Height of the caption strip.
 const CAPTION_HEIGHT: f32 = 30.0;
-/// Width of the caption close button and its hover fill (the Windows close red).
+/// Width of the caption close button.
 const CLOSE_WIDTH: f32 = 46.0;
-const CLOSE_HOVER_BG: Color32 = Color32::from_rgb(0xE8, 0x11, 0x23);
 /// Padding between the dialog frame and its content.
 const DIALOG_PADDING: i8 = 12;
 /// `FormOpenDirectory.axaml`: `Width="615"`, the go-up button is 26 wide and "Browse..." 135.
@@ -111,12 +107,12 @@ pub(crate) fn dialog<T>(
 ) -> (T, bool) {
     let frame = Frame::NONE
         .fill(palette().control_bg)
-        .stroke(Stroke::new(1.0, DIALOG_BORDER))
+        .stroke(Stroke::new(1.0, palette().dialog_border))
         .shadow(Shadow {
             offset: [0, 4],
             blur: 18,
             spread: 0,
-            color: Color32::from_black_alpha(70),
+            color: palette().dialog_shadow,
         });
     let mut close_button = false;
     let modal = Modal::new(Id::unique(id))
@@ -142,7 +138,7 @@ fn caption(ui: &mut Ui, title: &str, close_id: Id) -> bool {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), CAPTION_HEIGHT), Sense::hover());
     let p = palette();
-    ui.painter().rect_filled(rect, 0.0, CAPTION_BG);
+    ui.painter().rect_filled(rect, 0.0, p.dialog_caption_bg);
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
@@ -169,9 +165,9 @@ fn caption(ui: &mut Ui, title: &str, close_id: Id) -> bool {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
     let hovered = resp.hovered();
     if hovered {
-        ui.painter().rect_filled(close_rect, 0.0, CLOSE_HOVER_BG);
+        ui.painter().rect_filled(close_rect, 0.0, p.close_hover_bg);
     }
-    let color = if hovered { Color32::WHITE } else { p.text };
+    let color = if hovered { p.close_hover_fg } else { p.text };
     let c = close_rect.center();
     let stroke = Stroke::new(1.0, color);
     ui.painter()

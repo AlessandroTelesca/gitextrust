@@ -221,3 +221,41 @@ fn pruning_forgets_what_is_gone() {
     assert!(output.contains("gone"), "{output}");
     assert_eq!(list_worktrees(&runner).unwrap().len(), 1);
 }
+
+#[test]
+fn untracked_files_count_however_status_is_configured() {
+    let (r, runner, trees) = repo();
+    let dir = trees.path().join("linked");
+    add(&runner, &dir, &new_branch("f2"));
+    std::fs::write(dir.join("notes.txt"), "work\n").unwrap();
+    r.git(&["config", "status.showUntrackedFiles", "no"]);
+    let removed = remove_worktree(&runner, &dir, RemoveForce::No).unwrap();
+    assert!(matches!(removed, WorktreeRemoval::Dirty(_)), "{removed:?}");
+    assert!(dir.join("notes.txt").exists());
+}
+
+#[test]
+fn only_an_absolute_path_is_removed() {
+    let (r, runner, trees) = repo();
+    let dir = trees.path().join("open");
+    add(&runner, &dir, &new_branch("f3"));
+    // git would take the suffix `open` for the work tree the runner is in.
+    let inside = isolated(&dir);
+    for given in ["open", "./open"] {
+        let result = remove_worktree(&inside, Path::new(given), RemoveForce::No);
+        assert!(is_invalid(result), "{given}");
+    }
+    assert!(dir.join("f").exists());
+    drop(r);
+}
+
+#[test]
+fn a_branch_named_like_an_option_is_not_added() {
+    let (r, runner, trees) = repo();
+    r.git(&["update-ref", "refs/heads/-f", "HEAD"]);
+    let dir = trees.path().join("dash");
+    // git would detach HEAD there without saying so.
+    let result = add_worktree(&runner, &dir, &WorktreeTarget::Branch("-f".into()));
+    assert!(is_invalid(result));
+    assert!(!dir.exists());
+}
