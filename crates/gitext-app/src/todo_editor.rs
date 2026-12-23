@@ -652,7 +652,7 @@ impl TodoEditor {
                 self.focus = true;
             }
         });
-        let height = (ui.ctx().content_rect().height() - 440.0).clamp(90.0, 300.0);
+        let height = (ui.ctx().content_rect().height() - 360.0).clamp(90.0, 300.0);
         self.list_view(ui, height, covered);
         ui.add_space(6.0);
         self.lower(ui);
