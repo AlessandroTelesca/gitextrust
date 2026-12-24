@@ -39,13 +39,19 @@ This is an independent project. It is not affiliated with or endorsed by the Git
 - [x] **Phase C:** commit dialog with line staging
 - [x] **Phase D:** branch actions
 - [x] **Phase E:** remote actions: fetch, pull and push
+- [x] **Phase F:** git actions (merge, rebase, stash, tags, remotes, worktrees), clone and dark mode
+- [x] **Phase G:** settings dialog, pushing several branches and the graph of the file history
+- [ ] **Phase H:** the rest of Git Extensions (in progress)
 
-All five phases are built. This is still not the whole of Git Extensions. The menus and toolbar
-follow it, so you will also see entries for things that do nothing yet: menu entries are greyed out,
-and toolbar buttons say "not implemented yet" in their tooltips. Still missing, among others:
+This is still not the whole of Git Extensions. The menus and toolbar follow it, so you will also see
+entries for things that do nothing yet: menu entries are greyed out, and toolbar buttons say "not
+implemented yet" in their tooltips. Still missing, among others:
 
 - creating a repository
+- filtering the history, the reflog and bisect
 - submodule management
+- patches and archiving a revision
+- plugins and translations
 
 ## What works today
 

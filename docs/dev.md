@@ -129,8 +129,9 @@ container has no display or GPU; the wgpu/snapshot features of `egui_kittest` ar
 Look-and-feel is checked by the user on real desktops.
 Visual checks on a real desktop: see CLAUDE.md → Visual testing.
 
-UI tests live in `crates/gitext-app/tests/app.rs`. They build a real git fixture repository
-(`make_fixture`), start `GitExtApp::with_options(...)` inside an `egui_kittest` harness
+UI tests are one test binary, `crates/gitext-app/tests/app.rs`, with one module per area in
+`tests/app/<area>.rs`; the fixtures and helpers that areas share are in `tests/app/support.rs`. They
+build a real git fixture repository (`make_fixture`), start `GitExtApp::with_options(...)` inside an `egui_kittest` harness
 (`Harness::builder().build_eframe(...)`), step frames until the background load finishes
 (`wait_until`), and query the accessibility tree with role-aware lookups: grid rows are
 `Role::ListItem` nodes labelled with the commit subject, ref labels are `Role::Label` nodes.
@@ -151,8 +152,10 @@ ref_label(&h, "main");  // h.get_by_role_and_label(Role::Label, "main")
 
 Query traits come from `egui_kittest::kittest::Queryable`.
 
-Each integration-test file is its own binary, and the debug test binaries are ~270 MB each, so add
-new UI tests to `tests/app.rs` instead of creating new test files.
+Each integration-test file is its own binary, and the debug test binaries are ~270 MB each, so a
+new UI test goes into the module of its area in `tests/app/` (a new area: a new file there, declared
+in `tests/app.rs`), never into a new file in `tests/`. `scripts/cargo.sh test -p gitext-app --test
+app <area>::` runs one area.
 
 ## Crate layout
 
@@ -164,3 +167,6 @@ Shared dependency versions are in `[workspace.dependencies]` in the root `Cargo.
 - `gitext-ui`: theme, fonts, icons, reusable egui widgets.
 - `gitext-app`: the `gitextrust` binary (`src/main.rs`) and the testable `GitExtApp` (`src/lib.rs`).
   Depends on the three libraries and on `eframe`.
+
+A new menu entry goes into `crates/gitext-app/src/ui_chrome/menus/<menu>.rs`, a toolbar button into
+`ui_chrome/toolbar/`; the module docs of `ui_chrome/mod.rs` list the other files of the chrome.

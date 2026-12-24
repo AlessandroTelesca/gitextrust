@@ -1,0 +1,42 @@
+//! The working directory button and its drop-down.
+
+use std::path::PathBuf;
+
+use egui::{Popup, Ui};
+use gitext_ui::Icon;
+
+use crate::Action;
+use crate::ui_chrome::menu_widgets::{menu_item, menu_separator, popup_style};
+use crate::ui_chrome::split_button::split_button;
+
+pub(super) fn work_dir_button(
+    ui: &mut Ui,
+    short: &str,
+    full: &str,
+    recent: &[PathBuf],
+    actions: &mut Vec<Action>,
+) {
+    let button = split_button(ui, Icon::FolderOpen, Some(short), full);
+    Popup::menu(&button)
+        .style(popup_style)
+        .show(|ui| work_dir_dropdown(ui, recent, actions));
+}
+
+/// The drop-down of the working directory button (GE's `WorkingDirectoryToolStripSplitButton`):
+/// the recent repositories and the open dialog.
+fn work_dir_dropdown(ui: &mut Ui, recent: &[PathBuf], actions: &mut Vec<Action>) {
+    for path in recent {
+        let text = path.display().to_string();
+        if menu_item(ui, Some(Icon::RecentRepos), &text, None, true).clicked() {
+            actions.push(Action::OpenPath(path.clone()));
+            ui.close();
+        }
+    }
+    if !recent.is_empty() {
+        menu_separator(ui);
+    }
+    if menu_item(ui, Some(Icon::FolderOpen), "Open...", None, true).clicked() {
+        actions.push(Action::OpenDialog);
+        ui.close();
+    }
+}

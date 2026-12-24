@@ -1,0 +1,87 @@
+//! The main toolbar, left to right. Buttons with more than a line or two have their own file next
+//! to this one.
+
+use egui::Ui;
+use gitext_ui::{Icon, widgets};
+
+use super::filter_strip::filter_strip;
+use crate::artificial::commit_button;
+use crate::repo::RepoView;
+use crate::{Action, GitExtApp, stash_menu, worktree_menu};
+
+mod branch;
+mod layout_buttons;
+mod pull;
+mod push;
+mod shell;
+mod submodules;
+mod work_dir;
+
+use branch::branch_button;
+use layout_buttons::layout_buttons;
+use pull::pull_button;
+use push::push_button;
+use shell::shell_buttons;
+use submodules::submodules_button;
+use work_dir::work_dir_button;
+
+/// The toolbar, in the order of `FormBrowse.axaml` (Refresh, layout toggles, submodules,
+/// worktrees, working directory, branch, pull, push, commit, stash, explorer, shell, settings),
+/// followed by the placeholder of the filter toolbar.
+pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
+    let has_repo = app.repo.is_some();
+    let work_dir = app.repo.as_ref().map(|r| {
+        let tree = &r.info.work_tree;
+        let short = tree.file_name().map_or_else(
+            || tree.display().to_string(),
+            |n| n.to_string_lossy().into(),
+        );
+        (short, tree.display().to_string())
+    });
+    let branch = app.repo.as_ref().and_then(|r| r.branch_name());
+    widgets::toolbar(ui, |ui| {
+        ui.add_enabled_ui(has_repo, |ui| {
+            if widgets::toolbar_button(ui, Icon::Refresh, "Refresh").clicked() {
+                actions.push(Action::Refresh);
+            }
+        });
+        widgets::toolbar_separator(ui);
+        layout_buttons(ui, has_repo, app.show_left_panel, actions);
+        widgets::toolbar_separator(ui);
+        ui.add_enabled_ui(has_repo, |ui| {
+            submodules_button(ui);
+            let worktrees = app.repo.as_ref().map(|r| r.info.work_tree.as_path());
+            let worktrees = worktrees.and_then(|w| app.manage.worktrees.list(w));
+            worktree_menu::toolbar_button(ui, worktrees, actions);
+            if let Some((short, full)) = work_dir.as_ref() {
+                work_dir_button(ui, short, full, app.recent.paths(), actions);
+            }
+            if let Some(branch) = branch.as_deref() {
+                branch_button(ui, app, branch, actions);
+            }
+        });
+        widgets::toolbar_separator(ui);
+        ui.add_enabled_ui(has_repo, |ui| {
+            let upstreams = app.repo.as_ref().and_then(|r| r.upstreams.as_ref());
+            let one_remote = upstreams.is_some_and(|u| u.remotes <= 1);
+            pull_button(ui, app.remotes.prefs.default_pull, one_remote, actions);
+            let tracking = app.repo.as_ref().and_then(RepoView::current_tracking);
+            push_button(ui, tracking, actions);
+            let tooltip = "Commit (Ctrl+Space)";
+            let (icon, text) = commit_button(app.repo.as_ref().and_then(RepoView::status));
+            if widgets::toolbar_button_text(ui, icon, &text, tooltip).clicked() {
+                actions.push(Action::OpenCommit);
+            }
+            let count = app.stash.prefs().show_count;
+            let count = app.repo.as_ref().filter(|_| count).map(|r| r.stashes.len());
+            stash_menu::toolbar_button(ui, count, actions);
+        });
+        widgets::toolbar_separator(ui);
+        ui.add_enabled_ui(has_repo, shell_buttons);
+        if widgets::toolbar_button(ui, Icon::Settings, "Settings (Ctrl+,)").clicked() {
+            actions.push(Action::Settings);
+        }
+        ui.add_space(6.0);
+        ui.add_enabled_ui(has_repo, filter_strip);
+    });
+}

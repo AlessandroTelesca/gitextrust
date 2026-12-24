@@ -1,0 +1,145 @@
+//! The Commands menu.
+
+use egui::Ui;
+use gitext_ui::Icon;
+
+use crate::artificial::is_artificial;
+use crate::branch_ops::BranchCommand;
+use crate::ops::{self, OpCommand};
+use crate::remote_ops::RemoteCommand;
+use crate::ui_chrome::menu_widgets::{SEP, menu_item, stub_entries};
+use crate::{Action, GitExtApp, rebase_dialog, stash_menu, tag_menu};
+
+pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
+    let has_repo = app.repo.is_some();
+    // The artificial rows cannot be branched from or checked out.
+    let selected = app.repo.as_ref().and_then(|r| r.selected);
+    let selected = selected.filter(|&id| !is_artificial(id));
+    let current = app
+        .repo
+        .as_ref()
+        .and_then(|r| r.refs.as_ref()?.head.branch_short_name().map(str::to_owned));
+    let commit = menu_item(
+        ui,
+        Some(Icon::CommitClean),
+        "Commit...",
+        Some("Ctrl+Space"),
+        has_repo,
+    );
+    if commit.clicked() {
+        actions.push(Action::OpenCommit);
+        ui.close();
+    }
+    menu_item(ui, None, "Undo last commit...", None, false);
+    let pull = menu_item(
+        ui,
+        Some(Icon::Pull),
+        "Pull/Fetch...",
+        Some("Ctrl+Down"),
+        has_repo,
+    );
+    if pull.clicked() {
+        actions.push(Action::Remote(RemoteCommand::PullDialog));
+        ui.close();
+    }
+    let push = menu_item(ui, Some(Icon::Push), "Push...", Some("Ctrl+Up"), has_repo);
+    if push.clicked() {
+        // As GE: with Shift, push at once.
+        let now = ui.input(|i| i.modifiers.shift);
+        actions.push(Action::Remote(RemoteCommand::Push { now }));
+        ui.close();
+    }
+    stub_entries(ui, &[SEP]);
+    stash_menu::commands_item(ui, has_repo, actions);
+    stub_entries(
+        ui,
+        &[
+            (None, "Reset changes..."),
+            (None, "Clean working directory..."),
+            SEP,
+        ],
+    );
+    let mut branch = |ui: &mut Ui, icon, text, shortcut, command: Option<BranchCommand>| {
+        let enabled = has_repo && command.is_some();
+        if menu_item(ui, icon, text, shortcut, enabled).clicked()
+            && let Some(command) = command
+        {
+            actions.push(Action::Branch(command));
+            ui.close();
+        }
+    };
+    branch(
+        ui,
+        Some(Icon::BranchCreate),
+        "Create branch...",
+        Some("Ctrl+B"),
+        Some(BranchCommand::Create { start: selected }),
+    );
+    branch(
+        ui,
+        Some(Icon::BranchDelete),
+        "Delete branch...",
+        None,
+        Some(BranchCommand::Delete { names: Vec::new() }),
+    );
+    branch(
+        ui,
+        Some(Icon::Renamed),
+        "Rename branch...",
+        None,
+        current.map(|name| BranchCommand::Rename { name }),
+    );
+    branch(
+        ui,
+        Some(Icon::BranchCheckout),
+        "Checkout branch...",
+        Some("Ctrl+."),
+        Some(BranchCommand::Checkout {
+            branch: None,
+            remote: false,
+        }),
+    );
+    // `branch` holds `actions`: the operation entries are added at the end.
+    let mut picked = Vec::new();
+    let merge = has_repo.then_some(OpCommand::Merge { branch: None });
+    ops::menu_entry(
+        ui,
+        Some(Icon::Merge),
+        "Merge branches...",
+        Some("Ctrl+M"),
+        &mut picked,
+        merge,
+    );
+    let rebase = has_repo.then(|| rebase_dialog::dialog_for(selected));
+    let (text, keys) = ("Rebase...", Some("Ctrl+Shift+E"));
+    ops::menu_entry(ui, Some(Icon::Rebase), text, keys, &mut picked, rebase);
+    let resolve = has_repo.then_some(OpCommand::ResolveConflicts);
+    let text = "Solve merge conflicts...";
+    ops::menu_entry(ui, Some(Icon::SolveMerge), text, None, &mut picked, resolve);
+    stub_entries(ui, &[SEP]);
+    tag_menu::commands_items(ui, has_repo, selected, &mut picked);
+    stub_entries(ui, &[SEP]);
+    let pick = selected.map(|commit| OpCommand::CherryPick { commit });
+    let text = "Cherry pick...";
+    ops::menu_entry(ui, Some(Icon::CherryPick), text, None, &mut picked, pick);
+    stub_entries(ui, &[(None, "Archive revision...")]);
+    branch(
+        ui,
+        None,
+        "Checkout revision...",
+        None,
+        Some(BranchCommand::CheckoutRevision { rev: selected }),
+    );
+    stub_entries(
+        ui,
+        &[
+            (None, "Bisect..."),
+            (None, "Show reflog..."),
+            SEP,
+            (None, "Format patch..."),
+            (None, "Apply patch..."),
+            (None, "View patch file..."),
+        ],
+    );
+    actions.append(&mut picked);
+}
