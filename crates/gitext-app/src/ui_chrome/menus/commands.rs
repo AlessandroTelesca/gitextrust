@@ -8,6 +8,7 @@ use crate::artificial::is_artificial;
 use crate::bare;
 use crate::branch_ops::BranchCommand;
 use crate::discard_ops::DiscardCommand;
+use crate::history_tools::ToolCommand;
 use crate::ops::{self, OpCommand};
 use crate::remote_ops::RemoteCommand;
 use crate::ui_chrome::menu_widgets::{SEP, menu_item, stub_entries};
@@ -135,7 +136,23 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     let pick = selected.map(|commit| OpCommand::CherryPick { commit });
     let text = "Cherry pick...";
     ops::menu_entry(ui, Some(Icon::CherryPick), text, None, &mut picked, pick);
-    stub_entries(ui, &[(None, "Archive revision...")]);
+    // With several revisions picked in the grid; the artificial rows are none.
+    let selection = app.repo.as_ref().map_or_else(Vec::new, |r| {
+        let mut ids = app.grid.selection(r.selected);
+        ids.retain(|&id| !is_artificial(id));
+        ids
+    });
+    let tool = |command| has_repo.then_some(OpCommand::Tool(command));
+    let archive = tool(ToolCommand::Archive {
+        revision: selected,
+        base: match (selected, selection.as_slice()) {
+            (Some(id), &[a, b]) => Some(if a == id { b } else { a }),
+            _ => None,
+        },
+    });
+    let text = "Archive revision...";
+    let icon = Some(Icon::ArchiveRevision);
+    ops::menu_entry(ui, icon, text, None, &mut picked, archive);
     branch(
         ui,
         None,
@@ -143,16 +160,32 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
         None,
         Some(BranchCommand::CheckoutRevision { rev: selected }),
     );
-    stub_entries(
-        ui,
-        &[
-            (None, "Bisect..."),
-            (None, "Show reflog..."),
-            SEP,
-            (None, "Format patch..."),
-            (None, "Apply patch..."),
-            (None, "View patch file..."),
-        ],
-    );
+    let bisect = tool(ToolCommand::Bisect {
+        selected: selection.clone(),
+    });
+    let text = "Bisect...";
+    ops::menu_entry(ui, Some(Icon::Bisect), text, None, &mut picked, bisect);
+    let reflog = tool(ToolCommand::Reflog);
+    let text = "Show reflog...";
+    ops::menu_entry(ui, Some(Icon::Book), text, None, &mut picked, reflog);
+    stub_entries(ui, &[SEP]);
+    let format = tool(ToolCommand::FormatPatch {
+        selected: selection,
+    });
+    for (icon, text, command) in [
+        (Icon::PatchFormat, "Format patch...", format),
+        (
+            Icon::PatchApply,
+            "Apply patch...",
+            tool(ToolCommand::ApplyPatch),
+        ),
+        (
+            Icon::PatchView,
+            "View patch file...",
+            tool(ToolCommand::ViewPatch),
+        ),
+    ] {
+        ops::menu_entry(ui, Some(icon), text, None, &mut picked, command);
+    }
     actions.append(&mut picked);
 }

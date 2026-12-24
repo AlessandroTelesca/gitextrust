@@ -1,16 +1,17 @@
-//! The bar above the history while a merge, rebase, cherry-pick or revert is in progress,
-//! files are in conflict or an autostash waits to be saved (GE's `InteractiveGitActionControl`),
-//! however it was started. Its
-//! buttons follow the table of `OperationState`; [`crate::sequencer_ops`] carries them out.
+//! The bar above the history while a merge, rebase, cherry-pick, revert, `am` or bisect is in
+//! progress, files are in conflict or an autostash waits to be saved (GE's
+//! `InteractiveGitActionControl`), however it was started. Its buttons follow the table of
+//! `OperationState`; [`crate::sequencer_ops`] carries them out.
 
 use std::borrow::Cow;
 
 use egui::{Align, Frame, Layout, Margin, Ui, vec2};
-use gitext_git::{Operation, OperationState};
+use gitext_git::{BisectState, ObjectId, Operation, OperationState};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons};
 
 use crate::Action;
+use crate::history_tools::ToolCommand;
 use crate::ops::{OpCommand, operation_title};
 use crate::rebase_dialog;
 use crate::repo::RepoView;
@@ -44,8 +45,18 @@ fn note(state: &OperationState) -> Option<&'static str> {
         } => return None,
         OperationState {
             operation: Operation::Am,
+            staged_before: true,
             ..
-        } => "Continue or abort it with \"git am\" in a terminal.",
+        } => "No patch was applied, because changes were staged. Abort keeps them.",
+        OperationState {
+            operation: Operation::Am,
+            conflicts: false,
+            empty: true,
+            ..
+        } => {
+            "Nothing of this patch is staged. Skip it, or apply it by hand, stage the result and \
+             continue."
+        }
         OperationState {
             unstarted: true,
             partly_changed: true,
@@ -115,6 +126,9 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
     let state = repo.operation();
     let conflicts = repo.status().is_some_and(|s| s.has_conflicts());
     let pending = repo.pending_autostash();
+    if let Some(bisect) = repo.bisect() {
+        bisect_bar(ui, repo, bisect, actions);
+    }
     if state.is_none() && !conflicts && !pending {
         return;
     }
@@ -192,6 +206,66 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
         });
 }
 
+/// What a bisect says: how far it is, or the commit it found.
+fn bisect_text(bisect: &BisectState) -> String {
+    let mut text = "Bisect is currently in progress".to_owned();
+    let plural = |n: u32| if n == 1 { "" } else { "s" };
+    if let Some(first) = bisect.first_bad {
+        text = format!("Bisect found the first bad commit: {}", first.short(10));
+    } else if let (Some(revisions), Some(steps)) = (bisect.revisions_left, bisect.steps_left) {
+        text += &format!(
+            " ({revisions} revision{} left to test, roughly {steps} step{})",
+            plural(revisions),
+            plural(steps)
+        );
+    } else if !bisect.candidates.is_empty() {
+        text += &format!(
+            ". Only skipped commits are left: the first bad one is one of {}",
+            bisect
+                .candidates
+                .iter()
+                .map(|id| id.short(10))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    } else if bisect.bad.is_none() || bisect.good.is_empty() {
+        text += ". Mark a bad and a good revision to begin";
+    }
+    text + "."
+}
+
+/// The bar of a bisect, with the way to the commit it found.
+fn bisect_bar(ui: &mut Ui, repo: &RepoView, bisect: &BisectState, actions: &mut Vec<Action>) {
+    let p = palette();
+    Frame::NONE
+        .fill(p.notice_bg)
+        .inner_margin(Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.add(icons::image(ui.ctx(), Icon::Bisect));
+                let text = egui::RichText::new(bisect_text(bisect)).color(p.notice_fg);
+                ui.add(egui::Label::new(text).wrap());
+                let found: Option<ObjectId> = bisect.first_bad;
+                if let Some(id) = found
+                    && repo.index_of(&id).is_some()
+                    && ui.button("Go to commit").clicked()
+                {
+                    actions.push(Action::GoTo(id));
+                }
+                let selected = repo.selected.into_iter().collect();
+                if ui.button("Bisect...").clicked() {
+                    let command = ToolCommand::Bisect { selected };
+                    actions.push(Action::Operation(OpCommand::Tool(command)));
+                }
+                if ui.button("Stop bisect").clicked() {
+                    let command = OpCommand::Tool(ToolCommand::BisectStop);
+                    actions.push(Action::Operation(command));
+                }
+            });
+        });
+}
+
 /// How wide `text` is in one line.
 fn text_width(ui: &Ui, text: &str) -> f32 {
     let font = egui::FontId::proportional(metrics::UI_FONT_SIZE);
@@ -205,9 +279,10 @@ fn buttons(state: &OperationState) -> Vec<(&'static str, OpCommand)> {
     let operation = state.operation;
     let mut offered = Vec::new();
     if operation == Operation::Am {
-        return offered;
+        let apply = OpCommand::Tool(ToolCommand::ApplyPatch);
+        offered.push(("Apply patch...", apply));
     }
-    if operation != Operation::Rebase && !state.unstarted {
+    if !matches!(operation, Operation::Rebase | Operation::Am) && !state.unstarted {
         offered.push(("End and keep...", OpCommand::EndAndKeep(operation)));
     }
     offered.push(("Abort", OpCommand::Abort(operation)));
@@ -216,7 +291,9 @@ fn buttons(state: &OperationState) -> Vec<(&'static str, OpCommand)> {
     if operation != Operation::Merge && !state.unstarted && skippable {
         offered.push(("Skip", OpCommand::Skip(operation)));
     }
-    if !state.conflicts && !state.unstarted {
+    // Continuing an am over changes that were staged before would commit them as a patch.
+    let refused = operation == Operation::Am && state.staged_before;
+    if !state.conflicts && !state.unstarted && !refused {
         offered.push(("Continue", OpCommand::Continue(operation)));
     }
     if operation == Operation::Rebase && !state.unstarted {

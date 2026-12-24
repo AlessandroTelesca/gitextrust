@@ -236,8 +236,8 @@ pub use patch::{
 };
 pub use patches::{
     AmOptions, AmPatch, AmPatchState, PatchDocument, PatchMessage, PatchSelection, PatchedFile,
-    am_patches, apply_diff, apply_mail_patches, format_patch, is_diff_file, patch_files_in,
-    read_patch_file,
+    add_files, am_patches, apply_diff, apply_mail_patches, format_patch, is_diff_file,
+    patch_files_in, read_patch_file,
 };
 pub use progress::{ProgressEvent, ProgressParser};
 pub use rebase::{

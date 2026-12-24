@@ -240,9 +240,7 @@ fn reset_warning(
 fn checkout_refusal(runner: &GitRunner) -> Result<Option<String>, GitError> {
     Ok(operation_state(runner)?.map(|state| {
         let name = state.operation.name();
-        let way = if state.operation == Operation::Am {
-            "Continue or abort it with \"git am\" in a terminal first."
-        } else if state.unstarted {
+        let way = if state.unstarted {
             "Forget it first, with Abort in the bar above the history."
         } else {
             "Finish it first, with Continue or Abort in the bar above the history."

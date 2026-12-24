@@ -449,15 +449,6 @@ impl ConflictsDialog {
         match data.operation {
             // The commit dialog is what this one lies over.
             _ if self.in_commit_window => self.close = true,
-            Some(Operation::Am) => {
-                let text = "All merge conflicts are resolved. Go on with \"git am --continue\" \
-                            in a terminal.";
-                self.prompt = Some(Prompt::Info(
-                    "Merge conflicts",
-                    text.to_owned(),
-                    Icon::Information,
-                ));
-            }
             operation => self.prompt = Some(Prompt::AllSolved(operation)),
         }
     }
@@ -688,7 +679,6 @@ impl ConflictsDialog {
                 .clicked();
             rescan = ui.button("Rescan merge conflicts").clicked();
             if let Some(operation) = operation
-                && operation != Operation::Am
                 && !self.in_commit_window
                 && ui.button(format!("Abort {}", operation.name())).clicked()
             {
@@ -861,6 +851,9 @@ impl ConflictsDialog {
                          commit now?"
                             .to_owned()
                     }
+                    Some(Operation::Am) => "All merge conflicts are resolved.\nDo you want to \
+                                            go on applying the patches?"
+                        .to_owned(),
                     Some(operation) => format!(
                         "All merge conflicts are resolved.\nDo you want to continue the {} now?",
                         operation.name()

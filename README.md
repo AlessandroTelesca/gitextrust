@@ -47,8 +47,6 @@ This is still not the whole of Git Extensions. The menus and toolbar follow it, 
 entries for things that do nothing yet: menu entries are greyed out, and toolbar buttons say "not
 implemented yet" in their tooltips. Still missing, among others:
 
-- the reflog window and bisect
-- patches and archiving a revision
 - plugins and translations
 
 ## What works today
@@ -166,10 +164,28 @@ answer it is light.
 - **Cherry pick** and **revert** of one commit, with the choice of the parent for a merge commit.
 - **Reset** the current branch (soft, mixed, keep, merge or hard) or another one. A hard reset first
   lists what is lost; afterwards you are told where the branch was.
-- A bar above the history while a merge, rebase, cherry-pick or revert is in progress, started here
-  or in a terminal, to continue, skip, abort or (not for a rebase) end it keeping everything.
+- A bar above the history while a merge, rebase, cherry-pick, revert or `git am` is in progress,
+  started here or in a terminal, to continue, skip, abort or (merge, cherry-pick and revert) end it
+  keeping everything.
 - **Resolve merge conflicts:** open your graphical merge tool (`merge.tool`), take one side or the
   base, delete or keep, mark as solved, or save a version to a file.
+
+### Bisect, reflog, archive and patches
+
+- **Bisect** (Commands menu): start, mark bad or good, skip and stop. With two revisions selected
+  (Ctrl or Shift click) the older one is offered as good and the newer one as bad. While it runs,
+  the grid's menu marks the clicked revision, and a bar says how many revisions and steps are left,
+  then which commit is the first bad one.
+- **Show reflog:** where HEAD or a branch was; create a branch there, reset the current branch to it
+  or double click to go to the commit.
+- **Archive** a revision as zip or tar (Commands and the grid's menu): all of it, some paths, or
+  only the files changed since another revision.
+- **Format patch** for one revision, a range (two selected) or each of several. Existing patch files
+  are only replaced after a question. Sending them by mail is left out.
+- **Apply patch:** a diff, a mail patch or a folder of them, with the list of patches while `git am`
+  is stopped: solve conflicts, add files, continue, skip or abort.
+- **View patch file:** its changed files and their diffs.
+- In a bare repository there is archive, format patch and view patch file only.
 
 ### Rebase
 

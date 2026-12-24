@@ -135,6 +135,14 @@ icons! {
     StageAll => "stage_all", "Stage all files";
     UnstageAll => "unstage_all", "Unstage all files";
     SolveMerge => "solve_merge", "Resolve merge conflicts (commit dialog)";
+    ArchiveRevision => "archive_revision", "Archive revision";
+    Bisect => "bisect", "Bisect";
+    BisectGood => "bisect_good", "Mark revision as good";
+    BisectBad => "bisect_bad", "Mark revision as bad";
+    BisectSkip => "bisect_skip", "Skip revision (bisect)";
+    PatchFormat => "patch_format", "Format patch";
+    PatchApply => "patch_apply", "Apply patch";
+    PatchView => "patch_view", "View patch file";
 }
 
 impl Icon {

@@ -35,9 +35,11 @@ fn pushing_a_new_branch_asks_and_sets_the_upstream() {
     );
     click(&mut h, Role::Button, "Yes");
     let origin = temp_path("rm-push-new-origin");
-    wait_remote(&mut h, "the push", || {
-        rev(&origin, "refs/heads/fresh") == rev(&dir, "refs/heads/fresh")
-    });
+    wait_remote(&mut h, "the push", || has_ref(&origin, "refs/heads/fresh"));
+    assert_eq!(
+        rev(&origin, "refs/heads/fresh"),
+        rev(&dir, "refs/heads/fresh")
+    );
     assert!(h.state().process_log().is_none());
     assert!(!has(&h, Role::TextInput, "Branch to push"));
     assert_eq!(run(&dir, &["config", "branch.fresh.remote"]), "origin");
@@ -102,7 +104,7 @@ fn a_rejected_push_offers_to_pull_or_force_with_lease() {
 fn tags_are_pushed_one_at_a_time_or_all() {
     let (mut h, dir) = open_branch_fixture("rm-tags");
     let origin = temp_path("rm-tags-origin");
-    assert!(rev(&origin, "refs/tags/v1.0").is_empty());
+    assert!(!has_ref(&origin, "refs/tags/v1.0"));
     let open = |h: &mut Harness<'_, GitExtApp>| {
         press(h, Modifiers::COMMAND, Key::ArrowUp);
         click(h, Role::Button, "Push tags");
@@ -115,17 +117,13 @@ fn tags_are_pushed_one_at_a_time_or_all() {
     click(&mut h, Role::Button, "OK");
     replace_text(&mut h, "Tag to push", "v1.0");
     click(&mut h, Role::Button, "Push");
-    wait_remote(&mut h, "the tag", || {
-        !rev(&origin, "refs/tags/v1.0").is_empty()
-    });
-    assert!(rev(&origin, "refs/tags/v0.1").is_empty());
+    wait_remote(&mut h, "the tag", || has_ref(&origin, "refs/tags/v1.0"));
+    assert!(!has_ref(&origin, "refs/tags/v0.1"));
 
     open(&mut h);
     replace_text(&mut h, "Tag to push", "[ All ]");
     click(&mut h, Role::Button, "Push");
-    wait_remote(&mut h, "all tags", || {
-        !rev(&origin, "refs/tags/v0.1").is_empty()
-    });
+    wait_remote(&mut h, "all tags", || has_ref(&origin, "refs/tags/v0.1"));
     assert!(h.state().process_log().is_none());
     clean_up("rm-tags", dir);
 }
@@ -146,11 +144,11 @@ fn a_remote_branch_is_deleted_from_the_tree_after_confirming() {
     // Topic is not merged into HEAD.
     wait_for_label(&mut h, Role::Label, "Delete remote branches");
     click(&mut h, Role::Button, "No");
-    assert!(!rev(&origin, "refs/heads/topic").is_empty());
+    assert!(has_ref(&origin, "refs/heads/topic"));
     click(&mut h, Role::Button, "Delete");
     click(&mut h, Role::Button, "Yes");
     wait_remote(&mut h, "topic to go", || {
-        rev(&origin, "refs/heads/topic").is_empty()
+        !has_ref(&origin, "refs/heads/topic")
     });
     assert!(!has(&h, Role::TreeItem, topic));
     assert!(!has(&h, Role::TextInput, "Select branches"));
@@ -169,7 +167,7 @@ fn a_remote_branch_is_deleted_from_the_tree_after_confirming() {
     wait_for_label(&mut h, Role::Label, "Delete branch");
     wait_for_label(&mut h, Role::TextInput, "Select branches");
     assert_eq!(value_of(&h, "Select branches"), "feature");
-    assert!(rev(&origin, "refs/heads/feature").is_empty());
+    assert!(!has_ref(&origin, "refs/heads/feature"));
     clean_up("rm-delete", dir);
 }
 
@@ -284,14 +282,12 @@ fn force_pushing_tags_asks_first() {
     wait_for_label(&mut h, Role::Label, question);
     click(&mut h, Role::Button, "No");
     assert!(!h.state().is_remote_busy());
-    assert!(rev(&origin, "refs/tags/v1.0").is_empty());
+    assert!(!has_ref(&origin, "refs/tags/v1.0"));
     // The dialog is still there.
     click(&mut h, Role::Button, "Push");
     wait_for_label(&mut h, Role::Label, question);
     click(&mut h, Role::Button, "Yes");
-    wait_remote(&mut h, "the tag", || {
-        !rev(&origin, "refs/tags/v1.0").is_empty()
-    });
+    wait_remote(&mut h, "the tag", || has_ref(&origin, "refs/tags/v1.0"));
     clean_up("fx-tags", dir);
 }
 

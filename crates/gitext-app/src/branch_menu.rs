@@ -7,13 +7,14 @@
 use std::sync::Arc;
 
 use egui::{ScrollArea, Ui};
-use gitext_git::{GitRef, ObjectId, RefKind, Revision};
+use gitext_git::{BisectMark, GitRef, ObjectId, RefKind, Revision};
 use gitext_ui::{Icon, widgets};
 
 use crate::Action;
 use crate::bare;
 use crate::branch_ops::BranchCommand;
 use crate::copy_menu;
+use crate::history_tools::ToolCommand;
 use crate::ops::{self, OpCommand};
 use crate::rebase_dialog::{self, RebaseMode, RebaseStart};
 use crate::remote_ops::RemoteCommand;
@@ -126,6 +127,28 @@ fn long_list(ui: &mut Ui, len: usize, add: impl FnOnce(&mut Ui)) {
     }
 }
 
+/// What the grid's menu needs to know besides the commit.
+pub(crate) struct Picked<'a> {
+    /// The revisions selected in the grid, the clicked one among them.
+    pub(crate) selection: &'a [ObjectId],
+    pub(crate) bisecting: bool,
+}
+
+/// GE's entries while a bisect runs, on top of the menu.
+fn bisect_entries(ui: &mut Ui, commit: ObjectId, actions: &mut Vec<Action>) {
+    for (icon, text, mark) in [
+        (Icon::BisectBad, "Mark revision as bad", BisectMark::Bad),
+        (Icon::BisectGood, "Mark revision as good", BisectMark::Good),
+        (Icon::BisectSkip, "Skip revision", BisectMark::Skip),
+    ] {
+        let command = Some(OpCommand::Tool(ToolCommand::BisectMark { mark, commit }));
+        ops::menu_entry(ui, Some(icon), text, None, actions, command);
+    }
+    let stop = Some(OpCommand::Tool(ToolCommand::BisectStop));
+    ops::menu_entry(ui, None, "Stop bisect", None, actions, stop);
+    menu_separator(ui);
+}
+
 /// The menu of the commit `rev` in the grid, whose full message is `message`. With `clicked` (the ref label that was
 /// right-clicked) the branch lists hold that ref only and the advanced entries move into
 /// "Other actions".
@@ -134,6 +157,7 @@ pub(crate) fn revision_menu(
     rev: &Revision,
     message: &str,
     clicked: Option<&str>,
+    picked: &Picked<'_>,
     actions: &mut Vec<Action>,
 ) {
     let (id, refs) = (rev.id, &rev.refs);
@@ -159,6 +183,9 @@ pub(crate) fn revision_menu(
         .collect();
     let holds_current = refs.iter().any(|r| r.is_checked_out);
 
+    if picked.bisecting {
+        bisect_entries(ui, id, actions);
+    }
     copy_menu::revision_submenu(ui, rev, message);
     menu_separator(ui);
     // Submenus of nothing but what wants a working directory are greyed as a whole.
@@ -283,7 +310,26 @@ pub(crate) fn revision_menu(
         let pick = Some(OpCommand::CherryPick { commit: id });
         let text = "Cherry pick this commit...";
         ops::menu_entry(ui, Some(Icon::CherryPick), text, None, actions, pick);
-        inert(ui, None, "Archive this commit...");
+        // With two revisions picked, the other one is what the archive's files changed since.
+        let base = match picked.selection {
+            [a, b] if *a == id => Some(*b),
+            [a, b] if *b == id => Some(*a),
+            _ => None,
+        };
+        let archive = ToolCommand::Archive {
+            revision: Some(id),
+            base,
+        };
+        let archive = Some(OpCommand::Tool(archive));
+        let text = "Archive this commit...";
+        ops::menu_entry(
+            ui,
+            Some(Icon::ArchiveRevision),
+            text,
+            None,
+            actions,
+            archive,
+        );
     };
     if clicked.is_none() {
         advanced(ui);

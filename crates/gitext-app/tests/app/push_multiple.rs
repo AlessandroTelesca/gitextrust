@@ -105,7 +105,7 @@ fn a_refused_branch_is_named_and_no_pull_is_offered() {
     );
     assert!(log.contains("one: created"), "{log}");
     assert_eq!(rev(&origin, "refs/heads/main"), theirs);
-    assert_eq!(rev(&origin, "refs/heads/two"), "");
+    assert!(!has_ref(&origin, "refs/heads/two"));
     assert_eq!(rev(&origin, "refs/heads/one"), rev(&dir, "refs/heads/one"));
     // The question is for a push of the checked out branch alone.
     h.run();

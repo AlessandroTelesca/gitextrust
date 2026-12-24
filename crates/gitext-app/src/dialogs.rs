@@ -617,16 +617,9 @@ impl FolderBrowser {
         id: &'static str,
         height: f32,
     ) -> Option<Picked> {
-        let layer = ui.layer_id();
-        let pass = ui.ctx().cumulative_pass_nr();
-        let escaped = ui
-            .ctx()
-            .data_mut(|d| d.remove_temp::<u64>(list_close(layer)));
-        if escaped.is_some_and(|at| pass <= at + 2) {
+        if list_escaped(ui) {
             return Some(Picked::Close);
         }
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(list_shown(layer), pass));
         let mut go_to: Option<String> = None;
         let (dir, _) = split_typed(text);
         let entries = self.entries(text).to_vec();
@@ -667,6 +660,22 @@ pub(crate) enum Picked {
     Folder(String),
     /// Escape was pressed: the list closes, the dialog stays.
     Close,
+}
+
+/// Say that a list which Escape closes before its dialog is drawn now. `true`: Escape was just
+/// pressed for it.
+pub(crate) fn list_escaped(ui: &Ui) -> bool {
+    let layer = ui.layer_id();
+    let pass = ui.ctx().cumulative_pass_nr();
+    let escaped = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<u64>(list_close(layer)));
+    if escaped.is_some_and(|at| pass <= at + 2) {
+        return true;
+    }
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(list_shown(layer), pass));
+    false
 }
 
 /// The pass a folder list of the dialog on `layer` was last drawn in.

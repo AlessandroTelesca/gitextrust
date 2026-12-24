@@ -1,13 +1,14 @@
 //! Merge, cherry-pick, revert, reset and conflict solving: what the menus ask for and the one
-//! place the app talks to. [`Ops`] holds the three controllers, only one of which is at work at
-//! a time:
+//! place the app talks to. [`Ops`] holds the controllers, only one of which is at work at a
+//! time (a dialog of [`crate::history_tools`] may have another one open above it):
 //!
 //! * [`crate::sequencer_ops`]: the merge, cherry-pick and revert dialogs
 //!   ([`crate::sequencer_dialogs`]), the rebase dialog ([`crate::rebase_dialog`]) with its todo
 //!   list ([`crate::todo_editor`]), and continue, skip, abort and "end and keep everything" of
 //!   the operation in progress (also a rebase started elsewhere);
 //! * [`crate::reset_branch`]: "Reset current branch" and "Reset another branch";
-//! * [`crate::conflicts_dialog`]: GE's `FormResolveConflicts`, which the commit dialog embeds too.
+//! * [`crate::conflicts_dialog`]: GE's `FormResolveConflicts`, which the commit dialog embeds too;
+//! * [`crate::history_tools`]: bisect, reflog, archive and patches.
 //!
 //! What is in progress is read with the status of the work tree
 //! ([`crate::repo::RepoView::operation`]) and shown by [`crate::operation_notice`].
@@ -26,6 +27,7 @@ use crate::Action;
 use crate::config::Prefs;
 use crate::conflicts_dialog::ConflictsDialog;
 use crate::discard_ops::{self, DiscardCommand, DiscardOps};
+use crate::history_tools::{ToolCommand, Tools};
 use crate::op_prefs::OperationPrefs;
 use crate::process_runner::Wake;
 use crate::rebase_dialog::{OwnCut, RebaseStart};
@@ -56,6 +58,8 @@ pub(crate) enum OpCommand {
     ResolveConflicts,
     /// "Reset changes", "Clean working directory" and "Undo last commit".
     Discard(DiscardCommand),
+    /// Bisect, reflog, archive and patches.
+    Tool(ToolCommand),
     /// The rebase dialog, or what "Selected commit" of the grid's menu does.
     Rebase(RebaseStart),
     /// The steps left of the stopped rebase.
@@ -152,10 +156,14 @@ pub(crate) struct Outcome {
     pub(crate) resolve: bool,
     /// A command to run next. Handled by [`Ops`] itself.
     pub(crate) then: Option<OpCommand>,
+    /// Select and reveal this commit in the grid.
+    pub(crate) go_to: Option<ObjectId>,
+    /// Open a "View patch file" window, with the file if one is given.
+    pub(crate) view_patch: Option<Option<PathBuf>>,
 }
 
 impl Outcome {
-    fn merge(&mut self, other: Outcome) {
+    pub(crate) fn merge(&mut self, other: Outcome) {
         self.reload |= other.reload;
         self.refresh |= other.refresh;
         self.open_commit |= other.open_commit;
@@ -163,6 +171,8 @@ impl Outcome {
         self.message = other.message.or(self.message.take());
         self.branch = other.branch.or(self.branch.take());
         self.then = other.then.or(self.then.take());
+        self.go_to = other.go_to.or(self.go_to);
+        self.view_patch = other.view_patch.or(self.view_patch.take());
         self.keep_dialog_open = other.keep_dialog_open.or(self.keep_dialog_open);
     }
 }
@@ -182,6 +192,7 @@ pub(crate) struct Ops {
     reset: ResetBranchOps,
     discard: DiscardOps,
     conflicts: Option<ConflictsDialog>,
+    tools: Tools,
     /// The repository of the last command.
     target: Option<Target>,
 }
@@ -194,7 +205,8 @@ impl Ops {
         Self {
             sequencer: SequencerOps::new(config_dir.clone(), prefs),
             reset: ResetBranchOps::new(config_dir.clone(), prefs),
-            discard: DiscardOps::new(config_dir),
+            discard: DiscardOps::new(config_dir.clone()),
+            tools: Tools::new(config_dir),
             conflicts: None,
             target: None,
         }
@@ -213,6 +225,11 @@ impl Ops {
 
     /// Whether a dialog, a question or a command is in the way of everything else.
     pub(crate) fn is_active(&self) -> bool {
+        self.tools.is_active() || self.operating()
+    }
+
+    /// [`Ops::is_active`] without [`Tools`].
+    fn operating(&self) -> bool {
         self.sequencer.is_active()
             || self.reset.is_active()
             || self.discard.is_active()
@@ -224,6 +241,7 @@ impl Ops {
         self.sequencer.is_busy()
             || self.reset.is_busy()
             || self.discard.is_busy()
+            || self.tools.is_busy()
             || self
                 .conflicts
                 .as_ref()
@@ -242,17 +260,19 @@ impl Ops {
 
     /// The output in the process window.
     pub(crate) fn log(&self) -> Option<&str> {
-        self.sequencer.log()
+        self.sequencer.log().or_else(|| self.tools.log())
     }
 
     /// Stop the running commands: the application ends.
     pub(crate) fn shutdown(&mut self) {
         self.sequencer.shutdown();
+        self.tools.shutdown();
     }
 
     /// Something lies over the process window.
     pub(crate) fn hidden(&mut self) {
         self.sequencer.hidden();
+        self.tools.hidden();
     }
 
     /// Forget what belongs to another repository than the one shown.
@@ -260,6 +280,7 @@ impl Ops {
         self.sequencer.retain(work_tree);
         self.reset.retain(work_tree);
         self.discard.retain(work_tree);
+        self.tools.retain(work_tree);
         if self
             .conflicts
             .as_ref()
@@ -297,6 +318,7 @@ impl Ops {
             OpCommand::ResetCurrent { commit } => self.reset.current(target, commit),
             OpCommand::ResetAnother { commit } => self.reset.another(target, commit),
             OpCommand::Discard(command) => discarded(self.discard.run(target, command)),
+            OpCommand::Tool(command) => self.tools.run(target, command),
             command => self.sequencer.run(target, command),
         }
     }
@@ -320,6 +342,7 @@ impl Ops {
         let mut out = self.sequencer.poll();
         out.merge(self.reset.poll());
         out.merge(discarded(self.discard.poll()));
+        out.merge(self.tools.poll());
         if let Some(conflicts) = &mut self.conflicts {
             conflicts.poll();
         }
@@ -327,8 +350,16 @@ impl Ops {
     }
 
     /// Draw the dialog, question or process window. `keep_open` is "Keep dialog open".
-    pub(crate) fn show(&mut self, ctx: &Context, keep_open: bool) -> Outcome {
-        let mut out = self.sequencer.show(ctx, keep_open);
+    pub(crate) fn show(
+        &mut self,
+        ctx: &Context,
+        keep_open: bool,
+        repo: Option<&RepoView>,
+    ) -> Outcome {
+        // First, so that what it asks for opens above it.
+        let covered = self.operating();
+        let mut out = self.tools.show(ctx, keep_open, repo, covered);
+        out.merge(self.sequencer.show(ctx, keep_open));
         out.merge(self.reset.show(ctx));
         out.merge(discarded(self.discard.show(ctx)));
         if let Some(conflicts) = &mut self.conflicts {

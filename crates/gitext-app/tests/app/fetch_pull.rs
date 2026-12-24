@@ -64,12 +64,12 @@ fn fetching_from_the_pull_button_shows_the_new_commits_and_counts() {
     h.step();
     wait_for_label(&mut h, Role::Button, "Fetch and prune all (F8)");
     run(&other.0, &["push", "-q", "origin", "--delete", "topic"]);
-    assert!(!rev(&dir, "refs/remotes/origin/topic").is_empty());
+    assert!(has_ref(&dir, "refs/remotes/origin/topic"));
     click(&mut h, Role::Button, "Fetch and prune all (F8)");
     wait_for_label(&mut h, Role::Label, "Prune remote branches from [ All ]");
     click(&mut h, Role::Button, "Yes");
     wait_remote(&mut h, "the prune", || {
-        rev(&dir, "refs/remotes/origin/topic").is_empty()
+        !has_ref(&dir, "refs/remotes/origin/topic")
     });
     assert!(!has(&h, Role::TreeItem, "refs/remotes/origin/topic"));
     clean_up("rm-fetch", dir);

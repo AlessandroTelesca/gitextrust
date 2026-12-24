@@ -11,10 +11,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gitext_git::{
-    CommandCache, GitRef, GitRunner, LogEvent, LogFilter, LogOptions, LogTask, ObjectId,
-    OperationPaths, OperationState, RefKind, RefsSnapshot, RepoInfo, Revision, Stash,
-    StatusOptions, WorkTreeStatus, disabled_remotes, list_branches, list_remotes, list_stashes,
-    operation_paths, operation_state_in, read_revision, status,
+    BisectState, CommandCache, GitRef, GitRunner, LogEvent, LogFilter, LogOptions, LogTask,
+    ObjectId, OperationPaths, OperationState, RefKind, RefsSnapshot, RepoInfo, Revision, Stash,
+    StatusOptions, WorkTreeStatus, bisect_state, disabled_remotes, list_branches, list_remotes,
+    list_stashes, operation_paths, operation_state_in, read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLOR_COUNT;
@@ -289,6 +289,7 @@ struct WorkState {
     stashes: Option<Vec<Stash>>,
     operation: Option<OperationState>,
     autostash: bool,
+    bisect: Option<BisectState>,
 }
 
 /// Whether an autostash waits that no merge in progress will apply.
@@ -297,6 +298,14 @@ fn autostash_waits(runner: &GitRunner, info: &RepoInfo) -> bool {
     // format has no such file.
     (info.git_dir.join("MERGE_AUTOSTASH").exists() || info.common_dir.join("reftable").is_dir())
         && gitext_git::pending_autostash(runner).is_ok_and(|id| id.is_some())
+}
+
+/// The bisect in progress. Asked on every refresh: git only when its file says so.
+fn read_bisect(runner: &GitRunner, info: &RepoInfo) -> Option<BisectState> {
+    if !info.git_dir.join("BISECT_START").exists() {
+        return None;
+    }
+    bisect_state(runner).ok().flatten()
 }
 
 /// `user.name` and `user.email`, with one call.
@@ -339,6 +348,7 @@ fn read_work_state(
             stashes: None,
             autostash: false,
             operation: None,
+            bisect: None,
         };
     }
     let operation = read_operation(runner, paths);
@@ -352,6 +362,7 @@ fn read_work_state(
         },
         autostash: operation.is_none() && autostash_waits(runner, info),
         operation,
+        bisect: read_bisect(runner, info),
     }
 }
 
@@ -368,6 +379,8 @@ struct Work {
     operation: Option<OperationState>,
     /// An autostash waits that nothing in progress will apply.
     autostash: bool,
+    /// The bisect in progress.
+    bisect: Option<BisectState>,
     /// The read in progress.
     rx: Option<Receiver<WorkState>>,
     /// Asked for again while reading: what is being read may be old already.
@@ -653,6 +666,7 @@ impl RepoView {
         }
         self.work.operation = read.operation;
         self.work.autostash = read.autostash;
+        self.work.bisect = read.bisect;
         let shown = self.work.status.as_deref();
         self.browse
             .set_status(shown.ok_or_else(|| error.unwrap_or_default()));
@@ -670,6 +684,11 @@ impl RepoView {
     /// The operation in progress, as of the last read of the status.
     pub(crate) fn operation(&self) -> Option<&OperationState> {
         self.work.operation.as_ref()
+    }
+
+    /// The bisect in progress, as of the last read of the status.
+    pub(crate) fn bisect(&self) -> Option<&BisectState> {
+        self.work.bisect.as_ref()
     }
 
     /// Whether changes set aside by an autostash wait with nothing in progress.

@@ -1,5 +1,6 @@
-//! The Blame, File history, Commit, Stash and Git command log windows (GE's `FormBlame`,
-//! `FormFileHistory`, `FormCommit`, `FormStash` and `FormGitCommandLog`).
+//! The Blame, File history, Commit, Stash, Git command log and View patch file windows (GE's
+//! `FormBlame`, `FormFileHistory`, `FormCommit`, `FormStash`, `FormGitCommandLog` and
+//! `FormViewPatch`).
 //!
 //! Each is an egui viewport with its own state and background reads: a native window in the app,
 //! an `egui::Window` inside the main one where the backend has no viewports (the headless tests).
@@ -27,6 +28,7 @@ use crate::command_log_window::{self, LogWindow};
 use crate::commit_view;
 use crate::commit_window::{Busy, CommitWindow};
 use crate::config::ConfigDir;
+use crate::history_tools::view_patch::PatchView;
 use crate::history_window::HistoryWindow;
 use crate::stash_ops::StashStart;
 use crate::stash_view;
@@ -45,6 +47,9 @@ const COMMIT_MIN_SIZE: [f32; 2] = [600.0, 297.0];
 /// `FormStash.axaml`: `Width="708" Height="520" MinWidth="627" MinHeight="443"`.
 const STASH_SIZE: [f32; 2] = [708.0, 520.0];
 const STASH_MIN_SIZE: [f32; 2] = [627.0, 443.0];
+/// `FormViewPatch.axaml`: `Width="689" Height="501"`.
+const PATCH_SIZE: [f32; 2] = [689.0, 501.0];
+const PATCH_TITLE: &str = "View patch file";
 
 /// Which window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +84,7 @@ enum Page {
     Commit(Box<CommitWindow>),
     Stash(Box<StashWindow>),
     Log(Box<LogWindow>),
+    Patch(Box<PatchView>),
 }
 
 struct BlameWindow {
@@ -204,8 +210,8 @@ impl FileWindow {
         if match self.page {
             Page::Commit(_) | Page::Stash(_) => files,
             Page::Blame(_) | Page::History(_) => history,
-            // It reads the log itself.
-            Page::Log(_) => false,
+            // It reads the log itself, and a patch file is not the repository's.
+            Page::Log(_) | Page::Patch(_) => false,
         } {
             self.reload();
         }
@@ -217,15 +223,16 @@ impl FileWindow {
                     other => h.store(other),
                 },
                 Page::Stash(s) => s.store(loaded),
-                // It reads for itself.
-                Page::Commit(_) | Page::Log(_) => {}
+                // They read for themselves.
+                Page::Commit(_) | Page::Log(_) | Page::Patch(_) => {}
             }
         }
         match &mut self.page {
             Page::History(h) => h.poll(),
             Page::Commit(c) => c.poll(),
             Page::Stash(s) => s.poll(),
-            Page::Blame(_) | Page::Log(_) => {}
+            // The patch view polls when it is drawn.
+            Page::Blame(_) | Page::Log(_) | Page::Patch(_) => {}
         }
     }
 
@@ -290,13 +297,14 @@ impl FileWindow {
                 Page::Commit(c) => commit_view::show(ui, c, keys),
                 Page::Stash(s) => stash_view::show(ui, s, &mut self.loader, keys),
                 Page::Log(l) => l.show(ui, keys),
+                Page::Patch(p) => p.show(ui),
             });
         // Each window names what it shows, which moves across renames.
         let title = match &self.page {
             Page::Blame(b) => blame_title(&b.key.path),
             Page::History(h) => h.title(),
             Page::Commit(c) => c.title(),
-            Page::Stash(_) | Page::Log(_) => self.title.clone(),
+            Page::Stash(_) | Page::Log(_) | Page::Patch(_) => self.title.clone(),
         };
         if title != self.title {
             if native {
@@ -344,7 +352,7 @@ impl FileWindow {
             Page::History(h) => h.reload(),
             Page::Commit(c) => c.refresh(),
             Page::Stash(s) => s.refresh(),
-            Page::Log(_) => {}
+            Page::Log(_) | Page::Patch(_) => {}
         }
     }
 }
@@ -410,6 +418,19 @@ impl Windows {
         };
         let tree = info.root();
         self.push(ctx, viewport, title, size, MIN_SIZE, loader, page, tree);
+    }
+
+    /// Open a "View patch file" window, with `file` if one is given.
+    pub(crate) fn open_patch(&mut self, ctx: &Context, info: &RepoInfo, file: Option<PathBuf>) {
+        let viewport = self.new_viewport(ctx);
+        let wake = Arc::clone(&viewport.wake);
+        let loader = Loader::new(info.runner(), Arc::clone(&wake));
+        let tree = info.root();
+        let page = Page::Patch(Box::new(PatchView::new(tree, file, wake)));
+        let title = PATCH_TITLE.to_owned();
+        self.push(
+            ctx, viewport, title, PATCH_SIZE, MIN_SIZE, loader, page, tree,
+        );
     }
 
     /// Open the commit dialog of the repository `info`, or bring the open one to the front.
@@ -567,7 +588,7 @@ impl Windows {
             match &mut lock(window).page {
                 Page::Stash(stash) => stash.reload_prefs(),
                 Page::Commit(commit) => commit.reload_prefs(),
-                Page::Blame(_) | Page::History(_) | Page::Log(_) => continue,
+                Page::Blame(_) | Page::History(_) | Page::Log(_) | Page::Patch(_) => continue,
             }
             ctx.request_repaint_of(*id);
         }

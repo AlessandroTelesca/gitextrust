@@ -770,7 +770,15 @@ pub(crate) fn commit_file(dir: &Path, file: &str, text: &str, subject: &str) {
 
 /// The id of `rev` in `dir`, or an empty string.
 pub(crate) fn rev(dir: &Path, rev: &str) -> String {
-    run(dir, &["for-each-ref", "--format=%(objectname)", rev])
+    let id = run(dir, &["for-each-ref", "--format=%(objectname)", rev]);
+    // Two empty answers would compare equal, and `HEAD` gets one: it is no full ref name.
+    assert!(!id.is_empty(), "no ref {rev} in {}", dir.display());
+    id
+}
+
+/// Whether the full ref `name` (or one below it) exists.
+pub(crate) fn has_ref(dir: &Path, name: &str) -> bool {
+    !run(dir, &["for-each-ref", "--format=%(objectname)", name]).is_empty()
 }
 
 /// Wait until the remote command is done and the history it asked for is loaded.

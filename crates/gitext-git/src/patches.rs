@@ -180,6 +180,32 @@ pub fn apply_diff(
     run_shown(runner, &args, context, &mut on_event)
 }
 
+/// "Add files" of the apply dialog (`FormAddFiles`): `git add` of the pathspec `filter`, with
+/// `force` also of ignored files; with `dry_run` it only lists what would be added.
+pub fn add_files(
+    runner: &GitRunner,
+    filter: &str,
+    force: bool,
+    dry_run: bool,
+    context: &RemoteContext,
+    mut on_event: impl FnMut(ProgressEvent),
+) -> Result<RemoteResult> {
+    require_work_tree(runner)?;
+    if filter.is_empty() {
+        return Err(invalid("enter what to add"));
+    }
+    let mut args: Vec<OsString> = vec!["add".into()];
+    if dry_run {
+        args.push("--dry-run".into());
+    }
+    if force {
+        args.push("--force".into());
+    }
+    args.push("--".into());
+    args.push(filter.into());
+    run_shown(runner, &args, context, &mut on_event)
+}
+
 /// Options of [`apply_mail_patches`], the check boxes of the apply dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AmOptions {

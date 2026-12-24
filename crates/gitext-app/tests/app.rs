@@ -41,6 +41,8 @@ mod file_history;
 mod filters;
 #[path = "app/grid.rs"]
 mod grid;
+#[path = "app/history_tools.rs"]
+mod history_tools;
 #[path = "app/left_panel.rs"]
 mod left_panel;
 #[path = "app/menus.rs"]

@@ -106,6 +106,7 @@ impl OpCommand {
             // "Reset changes", "Clean working directory" and "Undo last commit". The last one
             // would only move the branch, but GE greys it too.
             | OpCommand::Discard(_) => true,
+            OpCommand::Tool(command) => command.needs_work_tree(),
         }
     }
 }

@@ -21,7 +21,7 @@ use gitext_ui::widgets;
 
 use crate::Action;
 use crate::artificial::{self, Artificial, is_artificial};
-use crate::branch_menu::revision_menu;
+use crate::branch_menu::{Picked, revision_menu};
 use crate::branch_ops::BranchCommand;
 use crate::commit_info::full_message;
 use crate::fmt;
@@ -68,6 +68,10 @@ pub struct GridState {
     pub focused: bool,
     /// Gray the text of rows that are not ancestors of HEAD (`draw_non_relatives_text_gray`).
     pub non_relatives_text_gray: bool,
+    /// The revisions picked with Ctrl and Shift, the selected one among them.
+    multi: Vec<ObjectId>,
+    /// Where a range picked with Shift starts.
+    anchor: Option<ObjectId>,
 }
 
 impl Default for GridState {
@@ -86,6 +90,8 @@ impl Default for GridState {
             divider_drag: None,
             focused: false,
             non_relatives_text_gray: false,
+            multi: Vec::new(),
+            anchor: None,
         }
     }
 }
@@ -94,6 +100,71 @@ impl GridState {
     /// Scroll so that `row` is visible on the next frame.
     pub fn reveal_row(&mut self, row: usize) {
         self.reveal = Some(row);
+    }
+
+    /// The revisions selected: those picked together with `selected`, else it alone.
+    pub(crate) fn selection(&self, selected: Option<ObjectId>) -> Vec<ObjectId> {
+        match selected {
+            Some(id) if self.is_picked(selected, id) && self.multi.contains(&id) => {
+                self.multi.clone()
+            }
+            Some(id) => vec![id],
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether `id` is selected, alone or with others.
+    fn is_picked(&self, selected: Option<ObjectId>, id: ObjectId) -> bool {
+        selected.is_some_and(|s| s == id || (self.multi.contains(&s) && self.multi.contains(&id)))
+    }
+
+    /// A click on `row` with the commit `id`: what is selected with it from now on. Returns the
+    /// commit and row to make the selected one.
+    fn click(
+        &mut self,
+        view: &mut RepoView,
+        id: ObjectId,
+        row: usize,
+        secondary: bool,
+        modifiers: Modifiers,
+    ) -> (ObjectId, Option<usize>) {
+        let here = (id, Some(row));
+        if secondary {
+            // The menu of one of several is for all of them.
+            if !self.is_picked(view.selected, id) {
+                self.multi.clear();
+                self.anchor = Some(id);
+            }
+            return here;
+        }
+        if modifiers.command {
+            if self.multi.is_empty() || !view.selected.is_some_and(|s| self.multi.contains(&s)) {
+                self.multi = view.selected.into_iter().collect();
+            }
+            self.anchor = Some(id);
+            let Some(at) = self.multi.iter().position(|&m| m == id) else {
+                self.multi.push(id);
+                return here;
+            };
+            self.multi.remove(at);
+            return match self.multi.last() {
+                Some(&last) => (last, None),
+                None => here,
+            };
+        }
+        let anchor = self.anchor.or(view.selected);
+        if modifiers.shift
+            && let Some(from) = anchor.and_then(|a| view.graph.try_get_row_index(&a))
+        {
+            self.anchor = anchor;
+            self.multi = (from.min(row)..=from.max(row))
+                .filter_map(|r| view.graph.id_for_row(r).copied())
+                .collect();
+            return here;
+        }
+        self.multi.clear();
+        self.anchor = Some(id);
+        here
     }
 }
 
@@ -504,6 +575,8 @@ fn show_inner(
                 };
                 if let Some(&id) = view.graph.id_for_row(target) {
                     view.select(id, Some(target), wake.clone());
+                    st.multi.clear();
+                    st.anchor = Some(id);
                     st.reveal = Some(target);
                     selection_changed = true;
                 }
@@ -609,7 +682,7 @@ fn show_inner(
             let cols = Columns::layout(rect.left(), rect.right(), graph_w, st);
             st.shown = Some(cols);
             let rev = vr.rev.map(|i| &view.revisions[i]);
-            let selected = rev.is_some_and(|r| Some(r.id) == view.selected);
+            let selected = rev.is_some_and(|r| st.is_picked(view.selected, r.id));
             if !ui.is_rect_visible(slot) {
                 continue;
             }
@@ -709,6 +782,7 @@ fn show_inner(
             });
             // A right click selects the commit too, then opens its menu.
             let mut clicked = resp.clicked() || resp.secondary_clicked();
+            let mut secondary = resp.secondary_clicked();
             // The tooltip of the message column names the changed files.
             let summary = which
                 .and_then(|w| view.change_counts(w))
@@ -736,18 +810,34 @@ fn show_inner(
                     });
                     artificial::menu(ui, which, can_reset, actions);
                 }
-                None => revision_menu(ui, rev, &message(), None, actions),
+                None => {
+                    let selection = st.selection(Some(rev.id));
+                    let bisecting = view.bisect().is_some();
+                    let picked = Picked {
+                        selection: &selection,
+                        bisecting,
+                    };
+                    revision_menu(ui, rev, &message(), None, &picked, actions);
+                }
             });
             for (i, (node, name)) in ref_nodes.iter().enumerate() {
                 let r = ui.interact(*node, resp.id.with(("ref", i)), Sense::click());
                 r.widget_info(|| WidgetInfo::labeled(Role::Label, true, *name));
                 clicked |= r.clicked() || r.secondary_clicked();
+                secondary |= r.secondary_clicked();
                 context_menu(&r, |ui| {
-                    revision_menu(ui, rev, &message(), Some(name), actions);
+                    let selection = st.selection(Some(rev.id));
+                    let picked = Picked {
+                        selection: &selection,
+                        bisecting: view.bisect().is_some(),
+                    };
+                    revision_menu(ui, rev, &message(), Some(name), &picked, actions);
                 });
             }
             if clicked {
-                view.select(rev.id, Some(vr.row), wake.clone());
+                let modifiers = ui.input(|i| i.modifiers);
+                let (id, row) = st.click(view, rev.id, vr.row, secondary, modifiers);
+                view.select(id, row, wake.clone());
                 ui.memory_mut(|m| m.request_focus(grid_id));
                 selection_changed = true;
             }

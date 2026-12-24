@@ -192,13 +192,9 @@ fn stash_refusal(runner: &GitRunner, options: &SaveStash) -> Result<Option<Strin
         }
         Operation::CherryPick | Operation::Revert => return Ok(None),
     };
-    let way = if state.operation == Operation::Am {
-        "Continue or abort it with \"git am\" in a terminal first."
-    } else {
-        "Finish it first, with Continue or Abort in the bar above the history."
-    };
     Ok(Some(format!(
-        "{article} {name} is in progress: stashing now would {harm}. {way}"
+        "{article} {name} is in progress: stashing now would {harm}. Finish it first, with \
+         Continue or Abort in the bar above the history."
     )))
 }
 

@@ -520,7 +520,8 @@ impl SequencerOps {
             OpCommand::ResetCurrent { .. }
             | OpCommand::ResetAnother { .. }
             | OpCommand::ResolveConflicts
-            | OpCommand::Discard(_) => return out,
+            | OpCommand::Discard(_)
+            | OpCommand::Tool(_) => return out,
         };
         match spawned {
             Ok(()) => self.session = Some(session),
@@ -595,7 +596,9 @@ impl SequencerOps {
             out.message = Some((operation_title(operation), text, Icon::Information));
             return;
         };
-        let protect = state.staged_before && !state.unstarted;
+        // Aborting an am that applied nothing for staged changes keeps them.
+        let keeps = operation == Operation::Am && verb == Verb::Abort;
+        let protect = state.staged_before && !state.unstarted && !keeps;
         // git's files do not tell a cut step from one another program is running right now.
         let unfinished = state.interrupted || state.unsettled;
         let elsewhere = unfinished && (cut.is_none() || cut != self.own_cut);
@@ -1221,7 +1224,16 @@ fn abort_text(state: &OperationState, files: &[String]) -> String {
         }
         return text;
     }
+    if state.operation == Operation::Am && state.staged_before {
+        return "Abort the patch?\n\nNo patch was applied, because changes were staged. Your \
+                changes stay as they are."
+            .to_owned();
+    }
     let mut text = match state.operation {
+        Operation::Am => "Abort the patches?\n\nHEAD goes back to where it was before the first \
+                          one. Conflict resolutions and changes made since it stopped are \
+                          discarded, and files added with \"git add\" meanwhile are deleted."
+            .to_owned(),
         Operation::Merge => "Abort the merge?\n\nConflict resolutions and other changes made \
                              since it started are discarded."
             .to_owned(),
@@ -1283,14 +1295,26 @@ fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
             files,
             elsewhere,
         } => {
-            let title = format!("Abort {}", state.operation.name());
-            let button = format!("Abort the {}", state.operation.name());
+            let name = match state.operation {
+                Operation::Am => "patch",
+                operation => operation.name(),
+            };
+            let title = format!("Abort {name}");
+            let button = format!("Abort the {name}");
             let buttons = [(button.as_str(), true), ("Cancel", true)];
             let mut text = abort_text(state, files);
             if *elsewhere {
                 text = format!("{ELSEWHERE}\n\n{text}");
             }
             choose(&title, &text, Icon::Warning, &buttons, 1)
+        }
+        Question::Skip { state, .. } if state.operation == Operation::Am => {
+            let subject = state.subject.as_deref().unwrap_or("the current patch");
+            let lost = "Conflict resolutions and uncommitted changes of this patch are \
+                        discarded, and files added with \"git add\" meanwhile are deleted.";
+            let text = format!("Skip \"{subject}\"?\n\nThe patch is left out. {lost}");
+            let buttons = [("Skip the patch", true), ("Cancel", true)];
+            choose("Skip patch", &text, Icon::Warning, &buttons, 1)
         }
         Question::Skip {
             state,

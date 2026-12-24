@@ -185,6 +185,8 @@ pub(super) fn bar_menu<R>(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui
     // A menu higher than what is below the bar scrolls: moved up it would cover the bar.
     let below = ui.ctx().content_rect().bottom() - ui.max_rect().bottom() - 6.0;
     let (response, popup) = MenuButton::new(title).ui(ui, |ui| {
+        // Else egui gives a popup 400 px at most, and the Commands menu is longer.
+        ui.set_max_height(below);
         let area = egui::ScrollArea::vertical().max_height(below);
         widgets::scroll_area(ui, area, content).inner
     });

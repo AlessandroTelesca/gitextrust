@@ -30,7 +30,7 @@
 //! | `browse` | shared state and background reads of the Diff and File tree tabs |
 //! | `diff_tab` | the Diff tab: changed files and their patches |
 //! | `tree_tab` | the File tree tab: the commit's tree and file contents |
-//! | `windows` | the Blame, File history and Commit windows (egui viewports) |
+//! | `windows` | the Blame, File history, Commit, Stash and patch windows (egui viewports) |
 //! | `commit_window` | the state of the Commit dialog and its git commands |
 //! | `commit_view` | the layout of the Commit dialog |
 //! | `blame_view` | the blame of one file with the commit info above it |
@@ -49,6 +49,7 @@
 //! | `sequencer_dialogs` | the Merge, Cherry pick and Revert dialogs |
 //! | `reset_branch` | "Reset current branch" and "Reset another branch" |
 //! | `conflicts_dialog` | "Resolve merge conflicts" |
+//! | `history_tools` | bisect, the reflog, archive, format patch, apply patch and view patch file |
 //! | `operation_notice` | the bar above the history while something is in progress |
 //! | `op_prefs` | what those dialogs remember |
 //! | `settings_dialog` | the Settings dialog: its pages, and git's configuration by level |
@@ -102,6 +103,7 @@ mod filter_ops;
 pub mod fmt;
 pub mod graph_paint;
 pub mod grid;
+mod history_tools;
 mod history_window;
 pub mod left_panel;
 mod manage;
@@ -758,6 +760,14 @@ impl GitExtApp {
         if let Some(command) = outcome.branch {
             self.apply(ctx, vec![Action::Branch(command)]);
         }
+        if let Some(id) = outcome.go_to {
+            self.apply(ctx, vec![Action::GoTo(id)]);
+        }
+        if let Some(file) = outcome.view_patch
+            && let Some(r) = &self.repo
+        {
+            self.windows.open_patch(ctx, &r.info, file);
+        }
         if outcome.open_commit {
             self.apply(ctx, vec![Action::OpenCommit]);
         }
@@ -1059,7 +1069,8 @@ impl GitExtApp {
             self.after_branch_action(&ctx, outcome);
             let outcome = self.remotes.show(&ctx);
             self.after_remote_action(&ctx, outcome);
-            let outcome = self.ops.show(&ctx, self.remotes.prefs.keep_dialog_open);
+            let keep_open = self.remotes.prefs.keep_dialog_open;
+            let outcome = self.ops.show(&ctx, keep_open, self.repo.as_ref());
             self.after_operation(&ctx, outcome);
             self.show_manage(&ctx);
             self.show_filter_dialog(&ctx);
