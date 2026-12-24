@@ -16,16 +16,22 @@ use gitext_git::{
 
 #[path = "git/branch.rs"]
 mod branch;
+#[path = "git/clean.rs"]
+mod clean;
 #[path = "git/clone.rs"]
 mod clone;
 #[path = "git/commit.rs"]
 mod commit;
 #[path = "git/conflicts.rs"]
 mod conflicts;
+#[path = "git/filters.rs"]
+mod filters;
 #[path = "git/history.rs"]
 mod history;
 #[path = "git/history_random.rs"]
 mod history_random;
+#[path = "git/init.rs"]
+mod init;
 #[path = "git/interrupted.rs"]
 mod interrupted;
 #[path = "git/merge.rs"]
@@ -38,18 +44,24 @@ mod pick;
 mod place;
 #[path = "git/rebase.rs"]
 mod rebase;
+#[path = "git/reflog.rs"]
+mod reflog;
 #[path = "git/remote.rs"]
 mod remote;
 #[path = "git/remote_config.rs"]
 mod remote_config;
 #[path = "git/reset.rs"]
 mod reset;
+#[path = "git/reset_changes.rs"]
+mod reset_changes;
 #[path = "git/staging.rs"]
 mod staging;
 #[path = "git/stash.rs"]
 mod stash;
 #[path = "git/tag.rs"]
 mod tag;
+#[path = "git/undo.rs"]
+mod undo;
 #[path = "git/worktrees.rs"]
 mod worktrees;
 

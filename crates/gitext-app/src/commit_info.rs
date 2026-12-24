@@ -329,6 +329,7 @@ mod tests {
             id: ObjectId::from_hex(&[b'a'; 40]).unwrap(),
             tree: ObjectId::from_hex(&[b'b'; 40]).unwrap(),
             parents: Vec::new(),
+            rewritten_parents: None,
             author_time: 0,
             commit_time: 0,
             author: "A".into(),

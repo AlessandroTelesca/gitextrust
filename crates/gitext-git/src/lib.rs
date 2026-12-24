@@ -43,6 +43,13 @@
 //! | Tags: create, delete, push, read | [`create_tag`], [`delete_tags`], [`push_tag`], [`push_all_tags`], [`delete_remote_tag`], [`tag_details`] | `FormCreateTag`, `FormDeleteTag` |
 //! | Manage remotes and branch upstreams | [`configured_remotes`], [`add_remote`], [`set_remote_urls`], [`set_remote_enabled`], [`rename_remote`], [`remove_remote`], [`branch_upstreams`] | `FormRemotes`, `ConfigFileRemoteSettingsManager` |
 //! | Linked work trees | [`list_worktrees`], [`add_worktree`], [`remove_worktree`], [`prune_worktrees`] | `FormManageWorktree`, `FormCreateWorktree` |
+//! | Commit list filters: revision, path, branch, reflog | [`LogOptions::filter`], [`LogFilter`], [`parse_branch_filter`], [`Revision::graph_parents`] | `FormRevisionFilter`, `FilterInfo`, `FilterToolBar` |
+//! | Reflog | [`reflog_refs`], [`read_reflog`] | `FormReflog` |
+//! | Undo the last commit | [`check_undo_last_commit`], [`undo_last_commit`] | `FormBrowse` |
+//! | Reset all or unstaged changes | [`preview_reset_changes`], [`reset_changes`] | `FormResetChanges`, `GitModule.ResetAllChanges` |
+//! | Remove untracked files | [`clean_preview`], [`clean`] | `FormCleanupRepository`, `Commands.Clean` |
+//! | Create a repository | [`init_repository`] | `FormInit`, `GitModule.Init` |
+//! | Earlier commit messages | [`previous_commit_messages`] | `GitModule.GetPreviousCommitMessages` |
 //! | Clone, list a remote's branches | [`clone_repository`], [`list_remote_branches`], [`clone_directory_name`] | `FormClone`, `Commands.Clone` |
 //!
 //! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
@@ -82,10 +89,10 @@
 //!
 //! # What is not ported (yet)
 //!
-//! Stashes as revisions, git notes, reflog selector, `GetRevisionsFromRange/List`, `git am`
+//! Stashes as revisions, git notes, the reflog selector as a column of the commit list,
+//! `GetRevisionsFromRange/List`, `git am`
 //! (only detected), patches, bisect,
-//! revision filters (author, date, message, path), `--boundary`/`--parents`/`--first-parent`
-//! options, the encodings other than UTF-8 for commit data and file contents, resetting selected
+//! `--boundary` and `FilterInfo.LastRevisionToDisplayHash`, the encodings other than UTF-8 for commit data and file contents, resetting selected
 //! lines of staged changes, GE's own commit templates (an
 //! application setting), `SSH_ASKPASS`/`DISPLAY`/`HOME`
 //! overrides and `TERM=msys` of `EnvironmentConfiguration` (Windows/network specific),
@@ -96,6 +103,7 @@ mod blame;
 mod branch;
 mod cache;
 mod cherry_pick;
+mod clean;
 mod clone;
 mod commit;
 mod conflicts;
@@ -105,8 +113,11 @@ mod error;
 mod git_config;
 mod head_log;
 mod history;
+mod init;
 mod interrupted;
 mod log;
+mod log_filter;
+mod log_rewrite;
 mod merge;
 mod mergetool;
 mod object_id;
@@ -115,10 +126,12 @@ mod patch;
 mod path;
 mod progress;
 mod rebase;
+mod reflog;
 mod refs;
 mod remote;
 mod remote_config;
 mod reset;
+mod reset_changes;
 mod revert;
 mod runner;
 mod running;
@@ -128,6 +141,7 @@ mod stash;
 mod status;
 mod tag;
 mod tree;
+mod undo;
 mod worktree;
 mod worktrees;
 
@@ -144,13 +158,14 @@ pub use branch::{
 };
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
 pub use cherry_pick::{CherryPickOptions, cherry_pick};
+pub use clean::{CleanItem, CleanMode, CleanOptions, CleanPlan, CleanReport, clean, clean_preview};
 pub use clone::{
     CloneBranch, CloneOptions, CloneResult, PartialClone, clone_directory_name, clone_repository,
     list_remote_branches,
 };
 pub use commit::{
     CommitOptions, CommitResult, commit, commit_template, format_commit_message,
-    last_commit_message,
+    last_commit_message, previous_commit_messages,
 };
 pub use conflicts::{
     ConflictedFile, Resolution, Side, SideLabels, list_conflicts, mark_resolved, resolve,
@@ -165,9 +180,13 @@ pub use git_config::{ConfigLevel, GitConfig, read_git_config, set_git_config};
 pub use history::{
     FileHistory, FileRevision, HistoryGraph, HistoryOptions, file_history, history_of,
 };
+pub use init::{InitResult, RepositoryKind, init_repository};
 pub use log::{
     LOG_FORMAT, LogEvent, LogOptions, LogReader, LogTask, Parser, Revision, SortOrder,
     read_revision,
+};
+pub use log_filter::{
+    BranchFilter, Branches, DiffSearch, FilterDate, LogFilter, MergeCommits, parse_branch_filter,
 };
 pub use merge::{MergeOptions, merge};
 pub use mergetool::{
@@ -188,6 +207,7 @@ pub use rebase::{
     RebaseOptions, TodoCommand, TodoItem, TodoList, edit_todo, rebase, rebase_todo, remaining_todo,
     supports_update_refs,
 };
+pub use reflog::{ReflogEntry, read_reflog, reflog_refs};
 pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
 pub use remote::{
     BranchPush, FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions,
@@ -203,6 +223,10 @@ pub use remote_config::{
 pub use reset::{
     MovedBranch, ResetMode, ResetPreview, ResetResult, UnreachableCommit, branch_checked_out_in,
     move_branch, reset, reset_preview,
+};
+pub use reset_changes::{
+    ResetChangesPreview, ResetChangesReport, ResetOutdated, ResetScope, preview_reset_changes,
+    reset_changes,
 };
 pub use revert::{RevertOptions, revert};
 pub use runner::{CancelToken, GitRunner, GitStream, Output};
@@ -230,6 +254,7 @@ pub use tree::{
     BINARY_PROBE_LEN, EntryKind, TreeEntry, is_binary, list_index, list_tree, parse_tree,
     read_blob, read_file,
 };
+pub use undo::{Undo, UndoRefusal, UndoableCommit, check_undo_last_commit, undo_last_commit};
 pub use worktree::{
     ResetReport, reset_paths_worktree, stage_paths, staged_diff, unstage_paths, unstaged_diff,
 };

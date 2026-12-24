@@ -82,6 +82,7 @@ impl Artificial {
             id: self.id(),
             tree: ObjectId::from_bytes([0; 20]),
             parents,
+            rewritten_parents: None,
             author_time: 0,
             commit_time: 0,
             author: Arc::clone(&nobody),

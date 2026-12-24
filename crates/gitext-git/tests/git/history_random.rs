@@ -7,7 +7,7 @@ use super::*;
 
 use gitext_git::HistoryGraph;
 
-const NAMES: [&str; 3] = ["f", "d/g", "h"];
+pub(crate) const NAMES: [&str; 3] = ["f", "d/g", "h"];
 
 /// Xorshift: the same histories on every run.
 struct Rng(u64);
@@ -22,7 +22,7 @@ impl Rng {
 }
 
 /// Run git with the given date; many of the random steps cannot be done, which is fine.
-fn attempt(r: &Repo, args: &[&str], clock: i64) -> bool {
+pub(crate) fn attempt(r: &Repo, args: &[&str], clock: i64) -> bool {
     let date = format!("{clock} +0000");
     git_cmd(r.path())
         .env("GIT_AUTHOR_DATE", &date)
@@ -52,7 +52,7 @@ fn save(r: &Repo, name: &str, text: &str) {
 }
 
 /// A history of some twenty steps. With `skew` some commits are dated before their parents.
-fn build(seed: u64, skew: bool) -> Repo {
+pub(crate) fn build(seed: u64, skew: bool) -> Repo {
     let mut rng = Rng(seed * 2_654_435_761 + 12345);
     let r = Repo::new();
     let mut clock = 1_600_000_000i64;
@@ -160,10 +160,31 @@ fn build(seed: u64, skew: bool) -> Repo {
 
 /// Compare what the File history window shows of `file` with git. Returns how many rows it was.
 fn compare(r: &Repo, file: &str, start: Option<ObjectId>, follow: bool, label: &str) -> usize {
+    compare_in(r, file, start, follow, Mode::Simplified, label)
+}
+
+/// GE's "Show full history" and "Simplify merges".
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Simplified,
+    Full,
+    FullSimplifiedMerges,
+}
+
+fn compare_in(
+    r: &Repo,
+    file: &str,
+    start: Option<ObjectId>,
+    follow: bool,
+    mode: Mode,
+    label: &str,
+) -> usize {
     let options = HistoryOptions {
         start,
         follow_renames: follow,
         all_bodies: true,
+        full_history: mode != Mode::Simplified,
+        simplify_merges: mode == Mode::FullSimplifiedMerges,
         ..HistoryOptions::default()
     };
     let path = Path::new(file);
@@ -179,7 +200,7 @@ fn compare(r: &Repo, file: &str, start: Option<ObjectId>, follow: bool, label: &
     names.sort();
     names.dedup();
     let runner = r.runner();
-    let graph = HistoryGraph::read(&runner, &names, start, CancelToken::new()).unwrap();
+    let graph = HistoryGraph::read_with(&runner, &names, &options, CancelToken::new()).unwrap();
     let mut by_id: HashMap<ObjectId, FileRevision> =
         listed.into_iter().map(|h| (h.revision.id, h)).collect();
     let unlisted = graph
@@ -197,6 +218,12 @@ fn compare(r: &Repo, file: &str, start: Option<ObjectId>, follow: bool, label: &
 
     let from = start.map_or("HEAD".to_owned(), |s| s.to_hex());
     let mut args = vec!["--literal-pathspecs", "log", "--graph", "--parents"];
+    if options.full_history {
+        args.push("--full-history");
+    }
+    if options.simplify_merges {
+        args.push("--simplify-merges");
+    }
     args.extend(["--format=%x01%H|%P", &from, "--"]);
     args.extend(names.iter().map(|p| p.to_str().unwrap()));
     let log = git_in(r.path(), &args);
@@ -249,4 +276,30 @@ fn random_histories_are_joined_as_git_joins_them() {
     }
     // The generator still makes histories worth comparing.
     assert!(rows > 200, "{rows}");
+}
+
+#[test]
+fn random_full_histories_are_joined_as_git_joins_them() {
+    let mut rows = [0, 0, 0];
+    let modes = [Mode::Simplified, Mode::Full, Mode::FullSimplifiedMerges];
+    for seed in 1..=8 {
+        let r = build(seed, seed % 4 == 0);
+        for file in NAMES {
+            for (n, &mode) in modes.iter().enumerate() {
+                let label = format!("seed {seed}, {file}, mode {n}");
+                rows[n] += compare_in(&r, file, None, true, mode, &label);
+                let label = format!("{label}, not followed");
+                rows[n] += compare_in(&r, file, None, false, mode, &label);
+            }
+        }
+        for (n, &mode) in modes.iter().enumerate() {
+            let label = format!("seed {seed}, directory, mode {n}");
+            rows[n] += compare_in(&r, "d", None, false, mode, &label);
+        }
+    }
+    // The full history is longer, and simplifying its merges shortens it again.
+    assert!(
+        rows[1] > rows[2] && rows[2] >= rows[0] && rows[0] > 200,
+        "{rows:?}"
+    );
 }

@@ -12,12 +12,16 @@
 //!         --exclude=refs/notes/* --exclude=refs/stash <session-ref excludes> --all --
 //! ```
 //!
+//! What [`LogOptions::filter`] adds is in the `log_filter` module; a filtered log also gets its
+//! graph parents from [`Revision::graph_parents`].
+//!
 //! `-z` makes git separate the records with NUL instead of newline (messages contain newlines).
 //! `%aN`/`%aE`/`%cN`/`%cE` honour `.mailmap`, as in the C#. The default order is git's own
 //! (reverse chronological), the C# default `RevisionSortOrder.GitDefault`; the revision graph
 //! expects exactly the order the C# reader produces, which is the order of this output.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -26,6 +30,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::CommandCache;
 use crate::error::{GitError, Result};
+use crate::log_filter::{Branches, LogFilter, is_wildcard};
+use crate::log_rewrite::Rewrite;
 use crate::object_id::ObjectId;
 use crate::refs::{GitRef, RefFilter, RefsSnapshot};
 use crate::runner::{CancelToken, GitRunner, GitStream};
@@ -62,36 +68,97 @@ pub struct LogOptions {
     pub refs: RefFilter,
     /// Revisions to walk instead of `--all`, e.g. `["HEAD"]` for the current branch only.
     pub revisions: Vec<String>,
-    /// Stop after this many commits (`--max-count`).
+    /// Stop after this many commits (`--max-count`), GE's "commit limit".
     pub max_count: Option<usize>,
+    /// The revision, path and branch filters. The default filters nothing.
+    pub filter: LogFilter,
 }
 
 impl LogOptions {
-    /// The arguments for `git log`, in order.
-    pub fn git_args(&self) -> Vec<String> {
-        let mut a: Vec<String> = vec![
-            "log".into(),
-            "-z".into(),
-            format!("--pretty=format:{LOG_FORMAT}"),
-        ];
-        match self.sort {
-            SortOrder::GitDefault => {}
-            SortOrder::AuthorDate => a.push("--author-date-order".into()),
-            SortOrder::Topology => a.push("--topo-order".into()),
-        }
+    /// The arguments for `git log`, in order. [`LogReader`] first adjusts the filter (see
+    /// [`LogFilter`]).
+    pub fn git_args(&self) -> Vec<OsString> {
+        let filter = &self.filter;
+        let mut a = self.global_args(true);
+        a.extend(["log", "-z"].map(OsString::from));
+        a.push(format!("--pretty=format:{LOG_FORMAT}").into());
+        a.extend(self.sort_arg());
         if let Some(n) = self.max_count {
-            a.push(format!("--max-count={n}"));
+            a.push(format!("--max-count={n}").into());
         }
-        if self.revisions.is_empty() {
-            a.extend(self.refs.log_excludes());
-            a.push("--all".into());
-        } else {
+        filter.push_since(&mut a);
+        filter.push_commit_filters(&mut a);
+        filter.push_simplification(&mut a);
+        self.push_walk(&mut a);
+        a.extend(filter.paths.iter().map(OsString::from));
+        a
+    }
+
+    /// What goes before `log`.
+    pub(crate) fn global_args(&self, with_paths: bool) -> Vec<OsString> {
+        let mut a: Vec<OsString> = Vec::new();
+        if with_paths && self.filter.literal_paths && !self.filter.paths.is_empty() {
+            a.push("--literal-pathspecs".into());
+        }
+        if self.filter.is_active() {
+            a.extend(["-c", "log.showSignature=false"].map(OsString::from));
+        }
+        a
+    }
+
+    pub(crate) fn sort_arg(&self) -> Option<OsString> {
+        match self.sort {
+            SortOrder::GitDefault => None,
+            SortOrder::AuthorDate => Some("--author-date-order".into()),
+            SortOrder::Topology => Some("--topo-order".into()),
+        }
+    }
+
+    /// Which commits are walked, up to and including `--`.
+    pub(crate) fn push_walk(&self, a: &mut Vec<OsString>) {
+        let filter = &self.filter;
+        if filter.first_parent {
+            a.push("--first-parent".into());
+        }
+        if filter.reflog {
+            a.push("--reflog".into());
+        }
+        // The newest stash, which the current branch or a branch filter would leave out.
+        // `refs/stash` alone would mean `refs/stash/*` to --glob.
+        let stash = self
+            .refs
+            .include_stash
+            .then(|| "--glob=refs/stas[h]".into());
+        let words: Vec<&String> = match &filter.branches {
+            // Never an option, whatever was typed.
+            Branches::Matching(words) => words.iter().filter(|w| !w.starts_with('-')).collect(),
+            _ => Vec::new(),
+        };
+        if !self.revisions.is_empty() {
             // A branch may be called `--output=<file>`.
             a.push("--end-of-options".into());
-            a.extend(self.revisions.iter().cloned());
+            a.extend(self.revisions.iter().map(OsString::from));
+        } else if filter.branches == Branches::Current {
+            a.extend(stash);
+            a.extend(["--end-of-options", "HEAD"].map(OsString::from));
+        } else if !words.is_empty() {
+            a.extend(stash);
+            let (patterns, revisions): (Vec<&String>, Vec<&String>) =
+                words.into_iter().partition(|w| is_wildcard(w));
+            a.extend(patterns.iter().map(|p| format!("--branches={p}").into()));
+            a.push("--end-of-options".into());
+            a.extend(revisions.into_iter().map(OsString::from));
+        } else {
+            a.extend(self.refs.log_excludes().into_iter().map(OsString::from));
+            a.extend(
+                filter
+                    .exclude_refs
+                    .iter()
+                    .map(|p| format!("--exclude={p}").into()),
+            );
+            a.push("--all".into());
         }
         a.push("--".into());
-        a
     }
 }
 
@@ -102,8 +169,12 @@ pub struct Revision {
     pub id: ObjectId,
     /// Tree id (`%T`).
     pub tree: ObjectId,
-    /// Parents in order (`%P`); first parent first.
+    /// Parents in order (`%P`); first parent first. Always the real ones, also in a filtered
+    /// log: to act on the commit.
     pub parents: Vec<ObjectId>,
+    /// Set in a filtered log where the graph has to join this commit to others than
+    /// [`parents`](Self::parents): read it through [`graph_parents`](Self::graph_parents).
+    pub rewritten_parents: Option<Box<[ObjectId]>>,
     /// Author date, seconds since the Unix epoch (`%at`).
     pub author_time: i64,
     /// Commit date, seconds since the Unix epoch (`%ct`).
@@ -132,6 +203,12 @@ pub struct Revision {
 }
 
 impl Revision {
+    /// The parents to draw the graph with: in a filtered log the nearest listed ancestors
+    /// (GE's and git's `--parents`), otherwise [`parents`](Self::parents).
+    pub fn graph_parents(&self) -> &[ObjectId] {
+        self.rewritten_parents.as_deref().unwrap_or(&self.parents)
+    }
+
     /// The first parent, if any.
     pub fn first_parent(&self) -> Option<ObjectId> {
         self.parents.first().copied()
@@ -240,6 +317,7 @@ impl Parser {
             id,
             tree,
             parents,
+            rewritten_parents: None,
             author_time,
             commit_time,
             author,
@@ -375,7 +453,11 @@ pub struct LogReader {
     splitter: RecordSplitter,
     parser: Parser,
     refs: Arc<RefsSnapshot>,
+    /// Set for a filtered log.
+    rewrite: Option<Rewrite>,
     done: bool,
+    /// How git ended, until the commits that waited are handed out.
+    failure: Option<GitError>,
 }
 
 impl LogReader {
@@ -401,13 +483,34 @@ impl LogReader {
         refs: Arc<RefsSnapshot>,
         token: CancelToken,
     ) -> Result<LogReader> {
-        let stream = runner.stream_with(options.git_args(), token)?;
+        let mut runner = runner.clone();
+        let mut prepared = None;
+        let mut rewrite = None;
+        if options.filter != LogFilter::default() {
+            let filter = options.filter.prepared(&runner, &refs, &token)?;
+            // git folds the case of other than ASCII letters only in the user's locale.
+            let typed = [&filter.author, &filter.committer, &filter.message];
+            if !filter.match_case
+                && (typed.iter().any(|t| !t.is_ascii()) || !filter.diff_content.is_ascii())
+            {
+                runner = runner.with_user_locale();
+            }
+            let options = LogOptions {
+                filter,
+                ..options.clone()
+            };
+            rewrite = Rewrite::open(&runner, &options, &token)?;
+            prepared = Some(options);
+        }
+        let stream = runner.stream_with(prepared.as_ref().unwrap_or(options).git_args(), token)?;
         Ok(LogReader {
             stream,
             splitter: RecordSplitter::new(),
             parser: Parser::new(options.all_bodies),
             refs,
+            rewrite,
             done: false,
+            failure: None,
         })
     }
 
@@ -431,18 +534,18 @@ impl Iterator for LogReader {
     type Item = Result<Revision>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.done {
-            return None;
-        }
         loop {
+            if let Some(rev) = self.rewrite.as_mut().and_then(Rewrite::pop) {
+                return Some(Ok(rev));
+            }
+            if self.done {
+                return self.failure.take().map(Err);
+            }
             match self.splitter.next_record(&mut self.stream) {
-                Err(e) => {
-                    self.done = true;
-                    return Some(Err(e.into()));
-                }
+                Err(e) => self.end(Some(e.into())),
                 Ok(None) => {
-                    self.done = true;
-                    return self.stream.finish().err().map(Err);
+                    let failure = self.stream.finish().err();
+                    self.end(failure);
                 }
                 Ok(Some((a, b))) => {
                     if a == b {
@@ -456,9 +559,22 @@ impl Iterator for LogReader {
                         rev.refs = decorations.to_vec();
                     }
                     rev.is_head = self.refs.head.id == Some(rev.id);
-                    return Some(Ok(rev));
+                    match &mut self.rewrite {
+                        Some(rewrite) => rewrite.push(rev),
+                        None => return Some(Ok(rev)),
+                    }
                 }
             }
+        }
+    }
+}
+
+impl LogReader {
+    fn end(&mut self, failure: Option<GitError>) {
+        self.done = true;
+        self.failure = failure;
+        if let Some(rewrite) = &mut self.rewrite {
+            rewrite.finish();
         }
     }
 }
@@ -736,13 +852,14 @@ mod tests {
     fn default_args_match_the_c_sharp_command() {
         let a = LogOptions::default().git_args();
         assert_eq!(a[..2], ["log", "-z"]);
-        assert!(a.contains(&"--all".to_owned()));
-        assert!(a.contains(&"--exclude=refs/stash".to_owned()));
-        assert_eq!(a.last().map(String::as_str), Some("--"));
+        assert!(a.iter().any(|a| a == "--all"));
+        assert!(a.iter().any(|a| a == "--exclude=refs/stash"));
+        assert_eq!(a.last().and_then(|a| a.to_str()), Some("--"));
+        assert_eq!(a.len(), 12, "no arguments of a filter: {a:?}");
         let topo = LogOptions {
             sort: SortOrder::Topology,
             ..LogOptions::default()
         };
-        assert!(topo.git_args().contains(&"--topo-order".to_owned()));
+        assert!(topo.git_args().iter().any(|a| a == "--topo-order"));
     }
 }

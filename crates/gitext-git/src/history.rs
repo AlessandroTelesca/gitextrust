@@ -19,11 +19,13 @@
 //!
 //! `--follow` neither simplifies the history nor rewrites parents, and it changes to the former
 //! name at one point of the log, so it passes over what other branches did under that name later.
-//! Once it has ended, [`HistoryGraph`] asks git about all the names, as Git Extensions does with
-//! its default "Show full history" and "Simplify merges" unchecked:
+//! Once it has ended, [`HistoryGraph`] asks git about all the names, as Git Extensions does,
+//! with its "Show full history" and "Simplify merges" ([`HistoryOptions::full_history`],
+//! [`HistoryOptions::simplify_merges`], both off by default):
 //!
 //! ```text
-//! git --literal-pathspecs rev-list --parents <start> -- <every name>
+//! git --literal-pathspecs rev-list --parents [--full-history [--simplify-merges]]
+//!     <start> -- <every name>
 //! ```
 //!
 //! That is which commits the history has (a change whose result a merge dropped is not one), in
@@ -59,6 +61,13 @@ pub struct HistoryOptions {
     ///
     /// [`LogOptions::all_bodies`]: crate::LogOptions::all_bodies
     pub all_bodies: bool,
+    /// GE's "Show full history" (`--full-history`, `FullHistoryInFileHistory`): also what
+    /// merges simplified away. With [`follow_renames`](Self::follow_renames) the additional
+    /// commits come from [`HistoryGraph::read_with`] and [`HistoryGraph::read_unlisted`].
+    pub full_history: bool,
+    /// GE's "Simplify merges" (`--simplify-merges`), only with
+    /// [`full_history`](Self::full_history): leave out the merges that add nothing.
+    pub simplify_merges: bool,
 }
 
 impl Default for HistoryOptions {
@@ -69,6 +78,8 @@ impl Default for HistoryOptions {
             exact_renames_only: false,
             max_count: None,
             all_bodies: false,
+            full_history: false,
+            simplify_merges: false,
         }
     }
 }
@@ -99,6 +110,10 @@ impl HistoryOptions {
                 a.push("--find-copies".into());
             }
         }
+        if !self.follow_renames {
+            // --follow has no history simplification to turn off.
+            a.extend(self.simplification().iter().map(OsString::from));
+        }
         if let Some(n) = self.max_count {
             a.push(format!("--max-count={n}").into());
         }
@@ -110,6 +125,14 @@ impl HistoryOptions {
         a.push("--".into());
         a.push(file.into());
         a
+    }
+
+    fn simplification(&self) -> &'static [&'static str] {
+        match (self.full_history, self.simplify_merges) {
+            (false, _) => &[],
+            (true, false) => &["--full-history"],
+            (true, true) => &["--full-history", "--simplify-merges"],
+        }
     }
 }
 
@@ -314,9 +337,11 @@ impl Iterator for FileHistory {
 }
 
 /// `git rev-list` for the commits that touch any of `names`, from `start` (HEAD if `None`).
-fn rev_list_args(flag: &str, start: &str, names: &[PathBuf]) -> Vec<OsString> {
-    let mut args: Vec<OsString> = ["--literal-pathspecs", "rev-list", flag, start, "--"]
+fn rev_list_args(flags: &[&str], start: &str, names: &[PathBuf]) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["--literal-pathspecs", "rev-list"]
         .iter()
+        .chain(flags)
+        .chain(&[start, "--"])
         .map(OsString::from)
         .collect();
     args.extend(names.iter().map(OsString::from));
@@ -343,8 +368,9 @@ fn rev_list(
     Ok(())
 }
 
-/// How the commits of a history hang together: the commits git's default history simplification
-/// has of it, newest first, each with its parents rewritten to commits it has.
+/// How the commits of a history hang together: the commits git's history simplification has of
+/// it (see [`HistoryOptions::full_history`]), newest first, each with its parents rewritten to
+/// commits it has.
 #[derive(Debug, Default)]
 pub struct HistoryGraph {
     order: Vec<ObjectId>,
@@ -360,9 +386,29 @@ impl HistoryGraph {
         start: Option<ObjectId>,
         token: CancelToken,
     ) -> Result<HistoryGraph> {
-        let start = start.map_or_else(|| "HEAD".to_owned(), |id| id.to_hex());
+        let options = HistoryOptions {
+            start,
+            ..HistoryOptions::default()
+        };
+        Self::read_with(runner, names, &options, token)
+    }
+
+    /// [`read`](Self::read) with the history settings of `options`: its start,
+    /// [`full_history`](HistoryOptions::full_history) and
+    /// [`simplify_merges`](HistoryOptions::simplify_merges).
+    pub fn read_with(
+        runner: &GitRunner,
+        names: &[PathBuf],
+        options: &HistoryOptions,
+        token: CancelToken,
+    ) -> Result<HistoryGraph> {
+        let start = options
+            .start
+            .map_or_else(|| "HEAD".to_owned(), |id| id.to_hex());
         let mut graph = HistoryGraph::default();
-        let args = rev_list_args("--parents", &start, names);
+        let mut flags = vec!["--parents"];
+        flags.extend(options.simplification());
+        let args = rev_list_args(&flags, &start, names);
         rev_list(runner, args, token, |id, parents| {
             graph.order.push(id);
             graph.parents.insert(id, parents);
@@ -403,6 +449,10 @@ impl HistoryGraph {
                 "--find-renames",
                 "--find-copies",
                 "--no-walk=unsorted",
+                // Every commit asked for, also a merge that the path would drop, with all its
+                // parents.
+                "--sparse",
+                "--full-history",
             ]
             .iter()
             .map(OsString::from)
@@ -485,7 +535,7 @@ pub fn history_of(
     token: CancelToken,
 ) -> Result<HashSet<ObjectId>> {
     let mut found = HashSet::new();
-    let args = rev_list_args("--full-history", rev, names);
+    let args = rev_list_args(&["--full-history"], rev, names);
     rev_list(runner, args, token, |id, _| {
         found.insert(id);
     })?;

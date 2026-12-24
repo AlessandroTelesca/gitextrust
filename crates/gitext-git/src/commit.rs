@@ -184,6 +184,54 @@ pub fn last_commit_message(runner: &GitRunner) -> Result<Option<String>> {
     Ok(out.success().then(|| out.stdout_lossy().trim().to_owned()))
 }
 
+/// GE's "commit message history" of the commit window (`GetPreviousCommitMessages`): the
+/// messages of the last `count` commits of HEAD, newest first, without empty ones. With
+/// `mine_only` only of commits whose author is `user.name <user.email>`. Empty on an unborn
+/// branch.
+pub fn previous_commit_messages(
+    runner: &GitRunner,
+    count: usize,
+    mine_only: bool,
+) -> Result<Vec<String>> {
+    let mut args = vec![
+        "-c".to_owned(),
+        "log.showSignature=false".to_owned(),
+        "log".to_owned(),
+        "-z".to_owned(),
+        format!("--max-count={count}"),
+        "--encoding=UTF-8".to_owned(),
+        "--format=%B".to_owned(),
+    ];
+    if mine_only {
+        let setting = |key: &str| -> Result<String> {
+            let out = runner.run(["config", "--get", key])?;
+            Ok(out.stdout_lossy().trim_end_matches('\n').to_owned())
+        };
+        let mut pattern = String::new();
+        let author = format!("{} <{}>", setting("user.name")?, setting("user.email")?);
+        for c in author.chars() {
+            if ".[\\*^$".contains(c) {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
+        args.push("--basic-regexp".to_owned());
+        args.push(format!("--author=^{pattern}$"));
+    }
+    args.push("HEAD".to_owned());
+    args.push("--".to_owned());
+    let out = runner.run(args)?;
+    if !out.success() {
+        return Ok(Vec::new());
+    }
+    Ok(out
+        .stdout
+        .split(|&b| b == 0)
+        .map(|m| String::from_utf8_lossy(m).trim_end_matches('\n').to_owned())
+        .filter(|m| !m.trim().is_empty())
+        .collect())
+}
+
 /// The content of the `commit.template` file, or `None` if none is configured. `~` is expanded;
 /// a relative path starts at the work tree root. A configured but unreadable file is an error
 /// naming it. Commit a message that started from it with [`CommitOptions::using_template`].
