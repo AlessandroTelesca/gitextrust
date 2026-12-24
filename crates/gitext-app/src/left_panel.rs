@@ -1,6 +1,6 @@
-//! The left panel: GE's `RepoObjectsTree` (`LeftPanel/RepoObjectsTree.axaml`), without worktrees
-//! and submodules. A 25 px tool strip, a 26 px search row and the tree of branches, remotes, tags
-//! and stashes, every row painted by one routine (indent, chevron, icon, label, label-only
+//! The left panel: GE's `RepoObjectsTree` (`LeftPanel/RepoObjectsTree.axaml`), without
+//! worktrees. A 25 px tool strip, a 26 px search row and the tree of branches, remotes, tags,
+//! submodules and stashes, every row painted by one routine (indent, chevron, icon, label, label-only
 //! selection).
 //!
 //! Colours and sizes are quoted from `Styles/GitExtensionsVisualParity.axaml`
@@ -27,9 +27,11 @@ use crate::repo::{RefNode, RemoteNode, RepoView};
 use crate::stash_menu;
 use crate::stash_ops::{StashCommand, StashStart};
 use crate::stash_view::stash_label;
+use crate::submodule_ops::SubmoduleCommand;
+use crate::submodule_tree::PanelNode;
 use crate::tag_menu;
 use crate::tag_ops::TagCommand;
-use crate::ui_chrome::context_menu;
+use crate::ui_chrome::{context_menu, menu_item, menu_separator};
 
 /// `RowDefinitions="25,26,*"`: the tool strip row.
 const STRIP_HEIGHT: f32 = 25.0;
@@ -58,6 +60,10 @@ const ICON_SIZE: f32 = metrics::ICON_SIZE;
 /// and fill are transparent (the palette's `tree_selection_inactive_*` colours are only used when
 /// this is `false`).
 const HIDE_INACTIVE_SELECTION: bool = true;
+
+/// Row key of the "Submodules" header, after the tags, and its toggle in the tool strip.
+const SUBMODULES_KEY: &str = "m";
+const SUBMODULES_TOGGLE: usize = 4;
 
 /// Row key of the "Stashes" header, the last section, and its toggle in the tool strip.
 const STASHES_KEY: &str = "s";
@@ -134,7 +140,7 @@ const TOGGLES: [(&str, Icon, bool); 6] = [
     ("Remotes", Icon::Remote, true),
     ("Worktrees", Icon::Worktree, false),
     ("Tags", Icon::Tag, true),
-    ("Submodules", Icon::Submodules, false),
+    ("Submodules", Icon::Submodules, true),
     ("Stashes", Icon::Stash, true),
 ];
 
@@ -184,6 +190,8 @@ struct Row<'a> {
     has_children: bool,
     leaf: Option<&'a GitRef>,
     stash: Option<&'a Stash>,
+    /// The top project or a submodule.
+    project: Option<&'a PanelNode>,
 }
 
 /// Row key of the folder of the inactive remotes (GE's "Inactive").
@@ -215,6 +223,7 @@ fn push_children<'a>(
                 has_children: false,
                 leaf: Some(r),
                 stash: None,
+                project: None,
             }),
             None => {
                 let expanded = !st.collapsed.contains(&key);
@@ -234,6 +243,7 @@ fn push_children<'a>(
                     has_children: !child.children.is_empty(),
                     leaf: None,
                     stash: None,
+                    project: None,
                 });
                 if expanded {
                     push_children(st, child, &key, depth + 1, section, skip, out);
@@ -275,6 +285,7 @@ fn flatten<'a>(st: &TreeState, view: &'a RepoView) -> Vec<Row<'a>> {
             has_children: !node.children.is_empty() || !inactive.is_empty() || !empty.is_empty(),
             leaf: None,
             stash: None,
+            project: None,
         });
         if expanded {
             let from = out.len();
@@ -283,10 +294,125 @@ fn flatten<'a>(st: &TreeState, view: &'a RepoView) -> Vec<Row<'a>> {
             push_inactive(st, node, &inactive, &mut out);
         }
     }
+    if !st.hidden[SUBMODULES_TOGGLE] {
+        push_submodules(st, view, &mut out);
+    }
     if !st.hidden[STASHES_TOGGLE] {
         push_stashes(st, view, &mut out);
     }
     out
+}
+
+/// The top project of the submodule tree, if there is one.
+fn top_project(view: &RepoView) -> Option<&PanelNode> {
+    let panel = &view.submodules.loaded()?.panel;
+    let none = panel.children.is_empty() && panel.current;
+    (!none).then_some(panel)
+}
+
+fn push_submodules<'a>(st: &TreeState, view: &'a RepoView, out: &mut Vec<Row<'a>>) {
+    let expanded = !st.collapsed.contains(SUBMODULES_KEY);
+    let top = top_project(view);
+    out.push(Row {
+        key: SUBMODULES_KEY.to_owned(),
+        depth: 0,
+        kind: Kind::Section,
+        name: "Submodules",
+        icon: Icon::FolderSubmodule,
+        expanded,
+        has_children: top.is_some(),
+        leaf: None,
+        stash: None,
+        project: None,
+    });
+    if let Some(top) = top
+        && expanded
+    {
+        push_project(st, top, SUBMODULES_KEY, 1, out);
+    }
+}
+
+fn push_project<'a>(
+    st: &TreeState,
+    node: &'a PanelNode,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<Row<'a>>,
+) {
+    let key = format!("{prefix}/{}", node.key);
+    let expanded = !st.collapsed.contains(&key);
+    let has_children = !node.children.is_empty();
+    let is_project = node.work_tree.is_some();
+    out.push(Row {
+        key: key.clone(),
+        depth,
+        kind: if has_children {
+            Kind::Folder
+        } else {
+            Kind::Leaf
+        },
+        name: &node.label,
+        icon: if is_project {
+            Icon::FolderSubmodule
+        } else {
+            Icon::FolderClosed
+        },
+        expanded: expanded && has_children,
+        has_children,
+        leaf: None,
+        stash: None,
+        project: is_project.then_some(node),
+    });
+    if expanded {
+        for child in &node.children {
+            push_project(st, child, &key, depth + 1, out);
+        }
+    }
+}
+
+/// GE's context menu of a `SubmoduleNode`.
+fn submodule_menu(ui: &mut Ui, node: &PanelNode, actions: &mut Vec<Action>) {
+    let Some(work_tree) = &node.work_tree else {
+        return;
+    };
+    let mut entry = |ui: &mut Ui, icon: Option<Icon>, text: &str, command: SubmoduleCommand| {
+        if menu_item(ui, icon, text, None, true).clicked() {
+            actions.push(Action::Submodule(command));
+            ui.close();
+        }
+    };
+    if !node.current {
+        let open = SubmoduleCommand::Open {
+            work_tree: work_tree.clone(),
+            select: None,
+        };
+        entry(ui, Some(Icon::FolderOpen), "Open", open);
+    }
+    let new = SubmoduleCommand::OpenNew(work_tree.clone());
+    entry(ui, None, "Open in a new window", new);
+    menu_separator(ui);
+    if node.current {
+        let icon = Some(Icon::Submodules);
+        entry(ui, icon, "Manage...", SubmoduleCommand::Manage);
+    }
+    if let Some((superproject, path)) = &node.parent {
+        let update = SubmoduleCommand::Update {
+            superproject: superproject.clone(),
+            path: path.clone(),
+        };
+        entry(ui, Some(Icon::SubmodulesUpdate), "Update", update);
+    }
+    if node.current {
+        let icon = Some(Icon::SubmodulesSync);
+        entry(ui, icon, "Synchronize", SubmoduleCommand::SynchronizeAll);
+    }
+    menu_separator(ui);
+    let reset = SubmoduleCommand::Reset(work_tree.clone());
+    entry(ui, Some(Icon::ResetWorkingDirChanges), "Reset", reset);
+    let stash = SubmoduleCommand::Stash(work_tree.clone());
+    entry(ui, Some(Icon::Stash), "Stash", stash);
+    let commit = SubmoduleCommand::Commit(work_tree.clone());
+    entry(ui, Some(Icon::CommitDirtySubmodules), "Commit", commit);
 }
 
 fn inactive_remotes(view: &RepoView) -> Vec<&str> {
@@ -342,6 +468,7 @@ fn push_empty_remotes<'a>(section: &str, names: &[&'a str], from: usize, out: &m
                 has_children: false,
                 leaf: None,
                 stash: None,
+                project: None,
             },
         );
     }
@@ -368,6 +495,7 @@ fn push_inactive<'a>(
         has_children,
         leaf: None,
         stash: None,
+        project: None,
     };
     let row = folder(
         INACTIVE_KEY.to_owned(),
@@ -422,6 +550,7 @@ fn push_stashes<'a>(st: &TreeState, view: &'a RepoView, out: &mut Vec<Row<'a>>) 
         has_children: !view.stashes.is_empty(),
         leaf: None,
         stash: None,
+        project: None,
     });
     if !expanded {
         return;
@@ -436,6 +565,7 @@ fn push_stashes<'a>(st: &TreeState, view: &'a RepoView, out: &mut Vec<Row<'a>>) 
         has_children: false,
         leaf: None,
         stash: Some(stash),
+        project: None,
     }));
 }
 
@@ -455,6 +585,19 @@ fn all_folder_keys(view: &RepoView) -> Vec<String> {
         out.push(section.key().to_owned());
         walk(section.node(view), section.key(), &mut out);
     }
+    fn projects(node: &PanelNode, prefix: &str, out: &mut Vec<String>) {
+        if !node.children.is_empty() {
+            let key = format!("{prefix}/{}", node.key);
+            out.push(key.clone());
+            for child in &node.children {
+                projects(child, &key, out);
+            }
+        }
+    }
+    if let Some(top) = top_project(view) {
+        projects(top, SUBMODULES_KEY, &mut out);
+    }
+    out.push(SUBMODULES_KEY.to_owned());
     out.push(INACTIVE_KEY.to_owned());
     out.push(STASHES_KEY.to_owned());
     out
@@ -539,6 +682,20 @@ fn search_matches(st: &TreeState, view: &RepoView, needle: &str) -> Vec<String> 
                 out.push(key.clone());
             }
             queue.push_back((key, child));
+        }
+    }
+    if !st.hidden[SUBMODULES_TOGGLE] {
+        if "submodules".contains(&needle) {
+            out.push(SUBMODULES_KEY.to_owned());
+        }
+        let top = top_project(view).map(|top| (SUBMODULES_KEY.to_owned(), top));
+        let mut projects: VecDeque<(String, &PanelNode)> = top.into_iter().collect();
+        while let Some((prefix, node)) = projects.pop_front() {
+            let key = format!("{prefix}/{}", node.key);
+            if node.label.to_lowercase().contains(&needle) {
+                out.push(key.clone());
+            }
+            projects.extend(node.children.iter().map(|child| (key.clone(), child)));
         }
     }
     if !st.hidden[STASHES_TOGGLE] {
@@ -867,6 +1024,11 @@ pub(crate) fn row_content_x(depth: usize) -> f32 {
     depth as f32 * INDENT + CHEVRON_MARGIN + CHEVRON_WIDTH + CHEVRON_MARGIN
 }
 
+/// Painted in bold: the branch checked out, and the project shown.
+fn is_current(row: &Row) -> bool {
+    row.leaf.is_some_and(|r| r.is_checked_out) || row.project.is_some_and(|p| p.current)
+}
+
 fn label_font(bold: bool) -> FontId {
     FontId::new(
         metrics::UI_FONT_SIZE,
@@ -886,7 +1048,7 @@ fn content_width(ui: &Ui, view: &RepoView, rows: &[Row]) -> f32 {
     let Some(widest) = rows.iter().max_by(|a, b| guess(a).total_cmp(&guess(b))) else {
         return 0.0;
     };
-    let bold = widest.leaf.is_some_and(|r| r.is_checked_out);
+    let bold = is_current(widest);
     let galley = ui
         .painter()
         .layout_no_wrap(text(widest), label_font(bold), palette().text);
@@ -1044,7 +1206,7 @@ fn tree(
                 vec2(CHEVRON_MARGIN + CHEVRON_WIDTH + CHEVRON_MARGIN, ROW_HEIGHT),
             );
 
-            let bold = row.leaf.is_some_and(|r| r.is_checked_out);
+            let bold = is_current(row);
             // GE's `BaseBranchLeafNode.DisplayText`: `name (2↑ 1↓)`.
             let counts = row.leaf.and_then(|r| view.ahead_behind_of(r));
             let text = match (&counts, row.stash) {
@@ -1071,9 +1233,11 @@ fn tree(
             resp.widget_info(|| {
                 WidgetInfo::selected(Role::TreeItem, true, selected, label.clone())
             });
-            let resp = match row.leaf {
-                Some(r) => resp.on_hover_text(&r.full_name),
-                None => resp,
+            let work_tree = row.project.and_then(|p| p.work_tree.as_ref());
+            let resp = match (row.leaf, work_tree) {
+                (Some(r), _) => resp.on_hover_text(&r.full_name),
+                (None, Some(dir)) => resp.on_hover_text(dir.display().to_string()),
+                (None, None) => resp,
             };
             // The counts have a node of their own; the row is still named after its ref.
             if let Some(counts) = &counts {
@@ -1097,8 +1261,9 @@ fn tree(
                     .clicked();
             // GE's `RemoteRepoNode.OnDoubleClick` manages the remote instead of expanding it.
             let remote = remote_of(view, &row.key).filter(|_| row.kind == Kind::Folder);
-            let toggled =
-                chevron_clicked || (expandable && remote.is_none() && resp.double_clicked());
+            // A double click on a project opens it.
+            let toggles = expandable && remote.is_none() && row.project.is_none();
+            let toggled = chevron_clicked || (toggles && resp.double_clicked());
             if toggled {
                 if row.expanded {
                     st.collapsed.insert(row.key.clone());
@@ -1141,6 +1306,23 @@ fn tree(
                     actions.push(Action::Stash(StashCommand::Window(open)));
                 }
                 context_menu(&resp, |ui| stash_menu::node_menu(ui, stash, actions));
+            }
+            if let Some(project) = row.project
+                && let Some(work_tree) = &project.work_tree
+            {
+                // GE's `SubmoduleNode.OnDoubleClick`: the project shown opens a second window.
+                if resp.double_clicked() && !chevron_clicked {
+                    let work_tree = work_tree.clone();
+                    actions.push(Action::Submodule(if project.current {
+                        SubmoduleCommand::OpenNew(work_tree)
+                    } else {
+                        SubmoduleCommand::Open {
+                            work_tree,
+                            select: None,
+                        }
+                    }));
+                }
+                context_menu(&resp, |ui| submodule_menu(ui, project, actions));
             }
             if let Some(remote) = remote {
                 if resp.double_clicked() && !chevron_clicked {

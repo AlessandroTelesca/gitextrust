@@ -11,6 +11,7 @@ use crate::config::{
 };
 use crate::op_prefs::OperationPrefs;
 use crate::settings_dialog::{Answer, AppSettings, GitPage, SettingsDialog};
+use crate::submodule_ops::SubmodulePrefs;
 
 /// Save what changed from `before` to `after`, and say what the settings are now. `current` is
 /// what the application holds.
@@ -73,6 +74,8 @@ impl GitExtApp {
                 .as_ref()
                 .map_or_else(CommitPrefs::default, CommitPrefs::load),
             shell: self.external.prefs().clone(),
+            // Read from its file whenever it is wanted.
+            submodules: self.manage.submodules.prefs(),
         }
     }
 
@@ -103,6 +106,7 @@ impl GitExtApp {
         read(&dir, errors_of, |p: OperationPrefs| self.ops.set_prefs(p));
         read(&dir, errors_of, |_: CommitPrefs| {});
         read(&dir, errors_of, |p: ShellPrefs| self.external.set_prefs(p));
+        read(&dir, errors_of, |_: SubmodulePrefs| {});
         errors
     }
 
@@ -163,6 +167,7 @@ impl GitExtApp {
         save!(operations, |p| self.ops.set_prefs(p));
         save!(commit, |_| {});
         save!(shell, |p| self.external.set_prefs(p));
+        save!(submodules, |_| {});
         self.windows.reload_prefs(ctx);
 
         let (written, result) = dialog.git.save();

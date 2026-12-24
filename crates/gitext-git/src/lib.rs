@@ -289,9 +289,10 @@ pub use status::{
     WorkTreeStatus, parse_status, status,
 };
 pub use submodules::{
-    AddSubmodule, Submodule, SubmoduleChange, SubmoduleCommit, SubmoduleNode, SubmoduleRelation,
-    SubmoduleStatus, SubmoduleTree, SubmoduleUpdate, Superproject, add_submodule, list_submodules,
-    remove_submodule, submodule_change, submodule_head, submodule_summary, submodule_tree,
+    AddSubmodule, Submodule, SubmoduleChange, SubmoduleCommit, SubmoduleDetails, SubmoduleNode,
+    SubmoduleRelation, SubmoduleStatus, SubmoduleTree, SubmoduleUpdate, Superproject,
+    add_submodule, list_submodules, remove_submodule, submodule_branches_containing,
+    submodule_change, submodule_details, submodule_head, submodule_summary, submodule_tree,
     superproject, sync_submodules, update_submodules,
 };
 pub use tag::{

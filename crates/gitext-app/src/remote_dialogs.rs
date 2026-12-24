@@ -8,7 +8,7 @@ use std::sync::Arc;
 use egui::{
     Context, Frame, Id, Key, Margin, Popup, PopupCloseBehavior, Rect, ScrollArea, Stroke, Ui, vec2,
 };
-use gitext_git::{ForceMode, TagMode};
+use gitext_git::{ForceMode, RecurseSubmodules, TagMode};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
@@ -87,6 +87,7 @@ pub(crate) struct PushDialog {
     force_with_lease: bool,
     force: bool,
     replace_tracking: bool,
+    recurse_submodules: RecurseSubmodules,
     tag: String,
     force_tags: bool,
     /// The "Push multiple branches" page.
@@ -116,8 +117,10 @@ impl RemoteDialog {
         Self::Pull(Box::new(PullDialog::new(data, prefs, action)))
     }
 
-    pub(crate) fn push(data: &Arc<RemoteData>) -> Self {
-        Self::Push(Box::new(PushDialog::new(data)))
+    pub(crate) fn push(data: &Arc<RemoteData>, prefs: &RemotePrefs) -> Self {
+        let mut dialog = PushDialog::new(data);
+        dialog.recurse_submodules = prefs.recurse_submodules;
+        Self::Push(Box::new(dialog))
     }
 
     /// Tick "Force with lease" of a push dialog.
@@ -601,6 +604,7 @@ impl PushDialog {
             force_with_lease: false,
             force: false,
             replace_tracking: false,
+            recurse_submodules: RecurseSubmodules::Check,
             tag: String::new(),
             force_tags: false,
             multiple: MultiPush::default(),
@@ -873,10 +877,21 @@ impl PushDialog {
                 self.force_with_lease = false;
             }
             ui.add_space(6.0);
-            ui.add_enabled_ui(false, |ui| {
-                ui.label("Recursive submodules");
-                let _ = ui.button("None");
-            });
+            let label = ui.label("Recursive submodules");
+            egui::ComboBox::from_id_salt("push_recurse_submodules")
+                .selected_text(recurse_label(self.recurse_submodules))
+                .show_ui(ui, |ui| {
+                    for choice in [
+                        RecurseSubmodules::None,
+                        RecurseSubmodules::Check,
+                        RecurseSubmodules::OnDemand,
+                    ] {
+                        let text = recurse_label(choice);
+                        ui.selectable_value(&mut self.recurse_submodules, choice, text);
+                    }
+                })
+                .response
+                .labelled_by(label.id);
         });
         ui.checkbox(&mut self.replace_tracking, "Replace tracking reference");
         ui.add_enabled(
@@ -997,6 +1012,7 @@ impl PushDialog {
             force_answered: false,
             delete_answered: false,
             retried: false,
+            recurse_submodules: self.recurse_submodules,
         })
     }
 }
@@ -1148,5 +1164,14 @@ impl DeleteRemoteDialog {
             plan.locals = self.tracking();
         }
         DialogOutcome::Delete(plan)
+    }
+}
+
+/// GE's entries of "Recursive submodules".
+fn recurse_label(recurse: RecurseSubmodules) -> &'static str {
+    match recurse {
+        RecurseSubmodules::None => "None",
+        RecurseSubmodules::Check => "Check",
+        RecurseSubmodules::OnDemand => "On-demand",
     }
 }

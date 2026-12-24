@@ -26,7 +26,11 @@ impl Action {
     /// Whether this cannot be done without a working directory.
     pub(crate) fn needs_work_tree(&self) -> bool {
         match self {
-            Action::OpenCommit | Action::ResetChanges(_) | Action::Stash(_) => true,
+            // GE has no submodules in a bare repository.
+            Action::OpenCommit
+            | Action::ResetChanges(_)
+            | Action::Stash(_)
+            | Action::Submodule(_) => true,
             Action::Branch(command) => command.needs_work_tree(),
             Action::External(command) => command.needs_work_tree(),
             Action::Remote(command) => command.needs_work_tree(),

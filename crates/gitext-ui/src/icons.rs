@@ -111,6 +111,10 @@ icons! {
     FileExplorer => "file_explorer", "Browse in file explorer";
     Worktree => "worktree", "Worktrees";
     Submodules => "submodules", "Submodules";
+    SubmodulesUpdate => "submodules_update", "Update submodules";
+    SubmodulesSync => "submodules_sync", "Synchronize submodules";
+    FolderSubmodule => "folder_submodule", "A submodule in the submodule drop-down and tree";
+    NavigateUp => "navigate_up", "Go to the superproject";
     SubmoduleDirty => "submodule_dirty", "Submodule with changes of its own";
     SubmoduleRevisionDown => "submodule_revision_down", "Submodule at another commit";
     Warning => "warning", "Warning";

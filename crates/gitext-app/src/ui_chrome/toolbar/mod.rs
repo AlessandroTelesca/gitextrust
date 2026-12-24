@@ -50,7 +50,8 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         layout_buttons(ui, has_repo, app.show_left_panel, actions);
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(has_repo, |ui| {
-            submodules_button(ui);
+            let submodules = app.repo.as_ref().map(|r| &r.submodules);
+            submodules_button(ui, submodules, actions);
             let worktrees = app.repo.as_ref().map(|r| r.info.root());
             let worktrees = worktrees.and_then(|w| app.manage.worktrees.list(w));
             worktree_menu::toolbar_button(ui, worktrees, actions);

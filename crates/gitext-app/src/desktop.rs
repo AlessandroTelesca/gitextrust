@@ -98,10 +98,15 @@ fn key() -> Id {
     Id::unique("desktop")
 }
 
+/// The desktop of `ctx`; one without programs if none was installed.
+pub(crate) fn installed(ctx: &Context) -> Desktop {
+    ctx.data(|d| d.get_temp(key())).unwrap_or_default()
+}
+
 /// Open `url` in the default browser. egui's own `open_url` needs a feature that is not enabled,
 /// so ask the desktop directly. Best effort: failures are ignored.
 pub(crate) fn open_url(ctx: &Context, url: &str) {
-    let desktop: Desktop = ctx.data(|d| d.get_temp(key())).unwrap_or_default();
+    let desktop = installed(ctx);
     if let Some(program) = desktop.find("xdg-open") {
         let launch = Launch {
             program,

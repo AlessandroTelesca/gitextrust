@@ -15,7 +15,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gitext_git::{LocalChanges, redact_passwords};
+use gitext_git::{LocalChanges, RecurseSubmodules, redact_passwords};
 
 /// How many recent repositories are remembered.
 pub const MAX_RECENT: usize = 20;
@@ -797,6 +797,9 @@ pub struct RemotePrefs {
     pub confirm_fetch_prune: bool,
     /// What a rejected push does; `None` asks.
     pub on_rejected: Option<RejectedAction>,
+    /// "Recursive submodules" of the push dialog (GE's `RecursiveSubmodules`, "Check" by
+    /// default).
+    pub recurse_submodules: RecurseSubmodules,
 }
 
 impl Default for RemotePrefs {
@@ -810,6 +813,7 @@ impl Default for RemotePrefs {
             confirm_tracking: true,
             confirm_fetch_prune: true,
             on_rejected: None,
+            recurse_submodules: RecurseSubmodules::Check,
         }
     }
 }
@@ -840,6 +844,13 @@ impl Prefs for RemotePrefs {
                         .find(|(_, n)| *n == value)
                         .map(|(a, _)| *a);
                 }
+                "recursive_submodules" => {
+                    prefs.recurse_submodules = match value {
+                        "none" => RecurseSubmodules::None,
+                        "on-demand" => RecurseSubmodules::OnDemand,
+                        _ => RecurseSubmodules::Check,
+                    };
+                }
                 _ => {}
             }
         }
@@ -860,7 +871,19 @@ impl Prefs for RemotePrefs {
             ("confirm_tracking", yes_no(self.confirm_tracking)),
             ("confirm_fetch_prune", yes_no(self.confirm_fetch_prune)),
             ("on_rejected", rejected.into_iter().collect()),
+            (
+                "recursive_submodules",
+                vec![recurse_name(self.recurse_submodules).to_owned()],
+            ),
         ]
+    }
+}
+
+fn recurse_name(recurse: RecurseSubmodules) -> &'static str {
+    match recurse {
+        RecurseSubmodules::None => "none",
+        RecurseSubmodules::Check => "check",
+        RecurseSubmodules::OnDemand => "on-demand",
     }
 }
 
@@ -1422,6 +1445,7 @@ mod tests {
             confirm_tracking: false,
             confirm_fetch_prune: false,
             on_rejected: Some(RejectedAction::DefaultPull),
+            recurse_submodules: RecurseSubmodules::OnDemand,
         };
         store(&prefs, &cfg);
         assert_eq!(RemotePrefs::load(&cfg), prefs);

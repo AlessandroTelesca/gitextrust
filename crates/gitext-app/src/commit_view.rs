@@ -2,7 +2,7 @@
 //! the diff of the selected file above the commit buttons and the message on the right, and a
 //! status bar.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use egui::text::{CCursor, CCursorRange};
 use egui::{
@@ -20,6 +20,7 @@ use crate::commit_window::{Busy, CommitWindow, Content, Focus, Prompt, Side};
 use crate::dialogs;
 use crate::diff_tab::{FileRow, ROW_HEIGHT, file_row};
 use crate::discard_ops::DiscardCommand;
+use crate::submodule_ops::SubmoduleCommand;
 use crate::ui_chrome::{context_menu, menu_item, menu_separator};
 
 // `FormCommit.axaml`.
@@ -292,6 +293,7 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
     let active = w.current == side;
     let mut clicked: Option<(PathBuf, bool)> = None;
     let mut double = None;
+    let mut submodule = None;
     let mut scroll = std::mem::take(&mut w.lists[index].scroll);
     scroll.show(
         ui,
@@ -327,6 +329,11 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
                     if menu_item(ui, None, "Reset file changes...", Some("R"), idle).clicked() {
                         command = Some(ListCommand::Reset);
                     }
+                    let alone = w.lists[index].selected.iter().all(|p| *p == entry.path);
+                    if entry.submodule.is_some() && alone {
+                        menu_separator(ui);
+                        submodule_menu(ui, w, &entry.path, idle, &mut submodule);
+                    }
                     menu_separator(ui);
                     if menu_item(ui, None, "Copy path", None, true).clicked() {
                         command = Some(ListCommand::CopyPaths);
@@ -352,6 +359,9 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
     if double.is_some() {
         command = Some(ListCommand::Move);
     }
+    if let Some(command) = submodule {
+        w.submodule_command(ui.ctx(), command);
+    }
     match command {
         Some(ListCommand::Move) => w.move_selected(side),
         Some(ListCommand::Reset) => w.ask_reset_files(side),
@@ -364,6 +374,50 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
             ui.ctx().copy_text(paths.join("\n"));
         }
         None => {}
+    }
+}
+
+/// GE's entries for a submodule in the file lists.
+fn submodule_menu(
+    ui: &mut Ui,
+    w: &CommitWindow,
+    path: &Path,
+    idle: bool,
+    picked: &mut Option<SubmoduleCommand>,
+) {
+    let dir = w.work_tree().join(path);
+    let update = SubmoduleCommand::Update {
+        superproject: w.work_tree().to_owned(),
+        path: path.to_owned(),
+    };
+    let entries = [
+        (Some(Icon::SubmodulesUpdate), "Update submodule", update),
+        (
+            Some(Icon::ResetWorkingDirChanges),
+            "Reset submodule changes",
+            SubmoduleCommand::Reset(dir.clone()),
+        ),
+        (
+            Some(Icon::Stash),
+            "Stash submodule changes",
+            SubmoduleCommand::Stash(dir.clone()),
+        ),
+        (
+            Some(Icon::CommitDirtySubmodules),
+            "Commit submodule changes",
+            SubmoduleCommand::Commit(dir.clone()),
+        ),
+        (
+            None,
+            "Open with Git Extensions",
+            SubmoduleCommand::OpenNew(dir),
+        ),
+    ];
+    for (icon, text, command) in entries {
+        if menu_item(ui, icon, text, None, idle).clicked() {
+            *picked = Some(command);
+            ui.close();
+        }
     }
 }
 
@@ -639,6 +693,13 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
             w.push_only();
         } else {
             w.start_commit(true);
+        }
+    }
+    if let Some(mut stage) = w.stage_in_superproject() {
+        let checkbox = egui::Checkbox::new(&mut stage, "Stage in superproject");
+        let tooltip = "Stage current submodule in superproject after commit";
+        if ui.add(checkbox).on_hover_text(tooltip).changed() {
+            w.set_stage_in_superproject(stage);
         }
     }
     let mut amend = w.amend;

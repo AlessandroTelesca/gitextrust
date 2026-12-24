@@ -27,6 +27,7 @@ use crate::browse::{
     Browse, ListScroll, Loaded, Loader, Recent, SIZE_LIMIT, Slot, display, note, split_panes,
 };
 use crate::copy_menu;
+use crate::submodule_text;
 use crate::ui_chrome::{context_menu, menu_item, menu_separator};
 use crate::windows::{OpenRequest, PathKind, WindowKind};
 
@@ -71,6 +72,8 @@ pub(crate) struct DiffTab {
     scroll: ListScroll,
     /// What was selected at the last frame, to scroll to a selection that changed by itself.
     shown: Option<(ObjectId, PathBuf)>,
+    /// A submodule to open: its path and the commit to show there.
+    pub(crate) open_submodule: Option<(PathBuf, Option<ObjectId>)>,
 }
 
 impl Default for DiffTab {
@@ -85,6 +88,7 @@ impl Default for DiffTab {
             view: DiffViewState::default(),
             scroll: ListScroll::default(),
             shown: None,
+            open_submodule: None,
         }
     }
 }
@@ -365,6 +369,7 @@ fn file_list(
         tab.shown = selection;
     }
     let mut clicked = None;
+    let mut submodule = None;
     tab.scroll.show(
         ui,
         "diff_file_scroll",
@@ -386,7 +391,18 @@ fn file_list(
                     clicked = Some(i);
                     focused = true;
                 }
+                // GE opens a submodule that is double-clicked.
+                if file.is_submodule && response.double_clicked() {
+                    submodule = Some(i);
+                }
                 context_menu(&response, |ui| {
+                    if file.is_submodule {
+                        let text = "Open submodule";
+                        if menu_item(ui, Some(Icon::Submodules), text, None, true).clicked() {
+                            submodule = Some(i);
+                        }
+                        menu_separator(ui);
+                    }
                     let history = menu_item(
                         ui,
                         Some(Icon::FileHistory),
@@ -413,6 +429,11 @@ fn file_list(
         tab.preferred = Some(files[i].path.clone());
         tab.shown = Some((commit, files[i].path.clone()));
         ui.ctx().request_repaint();
+    }
+    if let Some(file) = submodule.map(|i| &files[i]) {
+        // The commit of the row that was looked at; the work tree and the index have none.
+        let commit = file.new_id.filter(|_| !is_artificial(commit));
+        tab.open_submodule = Some((file.path.clone(), commit));
     }
     open
 }
@@ -605,6 +626,12 @@ fn read_diff(
 /// Read and lay out one patch (slow for large ones: the changed words are matched here).
 fn load_diff(runner: &GitRunner, cache: &CommandCache, key: &DiffKey, force: bool) -> DiffContent {
     let diff = read_diff(runner, cache, key);
+    let unstaged = Artificial::of(key.commit) == Some(Artificial::WorkTree);
+    if let Ok(diff) = &diff
+        && let Some(doc) = submodule_text::document(runner, &key.path, diff, unstaged)
+    {
+        return DiffContent::Document(doc);
+    }
     let size = |d: &FileDiff| d.raw.len() as u64;
     match diff {
         Err(e) => DiffContent::Message(ViewMessage::Text(e.to_string())),

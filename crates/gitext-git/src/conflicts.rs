@@ -39,6 +39,14 @@ pub struct ConflictedFile {
     pub conflict: Conflict,
 }
 
+impl ConflictedFile {
+    /// Some side records a submodule here.
+    pub fn is_submodule(&self) -> bool {
+        let stages = [self.conflict.base, self.conflict.ours, self.conflict.theirs];
+        stages.iter().any(|s| s.mode == crate::diff::MODE_SUBMODULE)
+    }
+}
+
 /// One version of a conflicted file, by its stage in the index.
 ///
 /// **In a rebase `Ours` and `Theirs` are swapped from the user's point of view**: `Ours` is the

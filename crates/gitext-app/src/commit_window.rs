@@ -20,9 +20,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use gitext_git::{
     ChangeStatus, CommitOptions, FileDiff, FilePatch, GitError, GitRunner, LineKind, PatchOptions,
-    StatusEntry, StatusOptions, commit, commit_template, last_commit_message, operation_state,
-    prepared_message, reset_lines_worktree, reset_paths_worktree, stage_lines, stage_paths,
-    staged_diff, status, unstage_lines, unstage_paths, unstaged_diff,
+    StatusEntry, StatusOptions, Superproject, commit, commit_template, last_commit_message,
+    operation_state, prepared_message, reset_lines_worktree, reset_paths_worktree, stage_lines,
+    stage_paths, staged_diff, status, superproject, unstage_lines, unstage_paths, unstaged_diff,
 };
 use gitext_ui::Icon;
 use gitext_ui::diff_view::{DiffDocument, DiffViewState, ViewMessage};
@@ -33,6 +33,8 @@ use crate::config::{CommitPrefs, ConfigDir, Prefs};
 use crate::conflicts_dialog::ConflictsDialog;
 use crate::diff_tab::{LineMap, build_document, compare_paths, filter_regex};
 use crate::ops::Target;
+use crate::submodule_text;
+use crate::submodule_tree::may_be_submodule;
 pub(crate) use actions::{Gpg, Options};
 
 /// Changed lines of a patch, as `(hunk, line)`.
@@ -135,6 +137,8 @@ pub(crate) struct Snapshot {
     no_amend: bool,
     /// The message git prepared for the next commit, if it did.
     prepared: Option<String>,
+    /// What this repository is a submodule of.
+    superproject: Option<Superproject>,
 }
 
 /// Read once, when the dialog opens.
@@ -399,6 +403,9 @@ fn read_repository(runner: &GitRunner) -> Box<Snapshot> {
             .flatten()
             .is_some_and(|s| !s.editing || s.conflicts),
         prepared: read_prepared(runner),
+        superproject: may_be_submodule(runner.cwd())
+            .then(|| superproject(runner).ok().flatten())
+            .flatten(),
     })
 }
 
@@ -601,6 +608,19 @@ pub(crate) fn reset_files(
 /// Read and lay out the patch of one file.
 fn load_diff(runner: &GitRunner, side: Side, entry: &StatusEntry, force: bool) -> Content {
     let diff = side_diff(runner, side, entry);
+    let unstaged = side == Side::Unstaged;
+    if entry.submodule.is_some()
+        && entry.conflict.is_none()
+        && let Ok(diff) = &diff
+        && let Some(doc) = submodule_text::document(runner, &entry.path, diff, unstaged)
+    {
+        return Content::Document {
+            doc,
+            map: Vec::new(),
+            diff: Arc::new(diff.clone()),
+            partial: false,
+        };
+    }
     let size = |d: &FileDiff| d.raw.len() as u64;
     match diff {
         Err(e) => Content::Message(ViewMessage::Text(e.to_string())),

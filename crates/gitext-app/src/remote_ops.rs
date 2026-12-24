@@ -17,9 +17,9 @@ use egui::{Context, ViewportId};
 use gitext_git::{
     BranchInfo, BranchPush, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner, ObjectId,
     ProgressEvent, PullMode, PullOptions, PushOptions, PushResult, PushStatus, PushedRef,
-    RejectReason, Remote, RemoteContext, StatusOptions, TagMode, Unfinished, fetch, list_branches,
-    list_remotes, prune_remote, pull, push, push_branches, push_destination_heads,
-    redact_passwords, status, unfinished,
+    RecurseSubmodules, RejectReason, Remote, RemoteContext, StatusOptions, TagMode, Unfinished,
+    fetch, list_branches, list_remotes, prune_remote, pull, push, push_branches,
+    push_destination_heads, redact_passwords, status, unfinished,
 };
 use gitext_ui::Icon;
 
@@ -318,6 +318,8 @@ pub(crate) struct PushPlan {
     pub(crate) delete_answered: bool,
     /// The push is repeated after a pull: a second rejection is not answered without asking.
     pub(crate) retried: bool,
+    /// "Recursive submodules", of a branch push.
+    pub(crate) recurse_submodules: RecurseSubmodules,
 }
 
 /// The branches "Delete remote branch" removes, one push per remote.
@@ -403,6 +405,7 @@ fn push_options(plan: &PushPlan) -> PushOptions {
             remote_branch,
         } => {
             options.set_upstream = plan.set_upstream;
+            options.recurse_submodules = plan.recurse_submodules;
             if local == ALL_REFS {
                 options.all = true;
             } else {
@@ -898,6 +901,8 @@ pub(crate) struct Outcome {
     pub(crate) then: Option<OpCommand>,
     /// A push succeeded.
     pub(crate) pushed: bool,
+    /// A pull ended without conflicts.
+    pub(crate) pulled: bool,
 }
 
 /// The state of the fetch, pull and push actions.
@@ -1170,7 +1175,7 @@ impl RemoteOps {
                 self.submit(Some(action), out);
             }
             RemoteCommand::Push { now } => {
-                session.dialog = Some(RemoteDialog::push(&data));
+                session.dialog = Some(RemoteDialog::push(&data, &self.prefs));
                 if now {
                     self.submit(None, out);
                 }
@@ -1178,7 +1183,7 @@ impl RemoteOps {
             RemoteCommand::CommitPush {
                 force_with_lease, ..
             } => {
-                let mut dialog = RemoteDialog::push(&data);
+                let mut dialog = RemoteDialog::push(&data, &self.prefs);
                 if force_with_lease {
                     dialog.force_with_lease();
                 }
@@ -1284,7 +1289,13 @@ impl RemoteOps {
                 });
                 self.advance_pull(plan, out);
             }
-            DialogOutcome::Push(plan) => self.advance_push(plan, out),
+            DialogOutcome::Push(plan) => {
+                // Remembered, as GE does, when a push is asked for.
+                let chosen = plan.recurse_submodules;
+                let shown = self.prefs.recurse_submodules;
+                self.remember(|p| keep_choice(&mut p.recurse_submodules, chosen, &shown));
+                self.advance_push(plan, out);
+            }
             DialogOutcome::Delete(plan) => self.advance_delete(plan, out),
         }
     }
@@ -1580,6 +1591,7 @@ impl RemoteOps {
                 } else if done.upstream_removed && !plan.is_url {
                     session.question = Some(Question::PruneStale(plan.source.clone()));
                 }
+                out.pulled = done.is_clean_pull();
                 if done.is_clean_pull()
                     && let Some(push) = then_push
                 {

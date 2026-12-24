@@ -761,6 +761,18 @@ pub fn submodule_change(
     if old == new && !dirty {
         return Ok(None);
     }
+    Ok(Some(describe(own.as_ref(), path, old, new, dirty)?))
+}
+
+/// What a step from `old` to `new` amounts to; `own` is a runner in the submodule, if it is
+/// cloned.
+fn describe(
+    own: Option<&GitRunner>,
+    path: &Path,
+    old: Option<ObjectId>,
+    new: Option<ObjectId>,
+    dirty: bool,
+) -> Result<SubmoduleChange> {
     let mut change = SubmoduleChange {
         path: path.to_owned(),
         old,
@@ -772,7 +784,7 @@ pub fn submodule_change(
         old_commit: None,
         new_commit: None,
     };
-    if let Some(own) = &own {
+    if let Some(own) = own {
         if let Some(old) = old {
             change.old_commit = commit_of(own, old)?;
         }
@@ -788,7 +800,7 @@ pub fn submodule_change(
             SubmoduleRelation::SameCommit
         }
         (Some(old), Some(new)) => {
-            if let Some(own) = &own
+            if let Some(own) = own
                 && let Some((added, removed)) = left_right(own, new, old)?
             {
                 (change.added, change.removed) = (Some(added), Some(removed));
@@ -808,7 +820,135 @@ pub fn submodule_change(
             }
         }
     };
-    Ok(Some(change))
+    Ok(change)
+}
+
+/// Most commits [`submodule_details`] lists.
+const LISTED_COMMITS: usize = 100;
+
+/// A [`SubmoduleChange`] with what GE's diff view shows besides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmoduleDetails {
+    /// The two ends and their relation.
+    pub change: SubmoduleChange,
+    /// The commits between them, newest first: `true` for one that only `new` has. At most a
+    /// hundred.
+    pub commits: Vec<(bool, SubmoduleCommit)>,
+    /// There are more than listed.
+    pub more: bool,
+    /// `git status --short` of the submodule, if it is `dirty`.
+    pub status: Option<String>,
+}
+
+/// Describe the step from `old` to `new` of the submodule at `path`, as the lines of a patch
+/// give them (`Subproject commit <id>`): of a commit, the index or the work tree. A submodule
+/// that is not cloned leaves the commits unknown.
+pub fn submodule_details(
+    runner: &GitRunner,
+    path: &Path,
+    old: Option<ObjectId>,
+    new: Option<ObjectId>,
+    dirty: bool,
+) -> Result<SubmoduleDetails> {
+    let dir = runner.cwd().join(path);
+    let own = (inside(path) && populated(&dir)).then(|| runner.in_dir(&dir));
+    let change = describe(own.as_ref(), path, old, new, dirty)?;
+    let mut details = SubmoduleDetails {
+        change,
+        commits: Vec::new(),
+        more: false,
+        status: None,
+    };
+    let Some(own) = own else {
+        return Ok(details);
+    };
+    if let (Some(old), Some(new)) = (old, new)
+        && old != new
+    {
+        let range = format!("{old}...{new}");
+        let limit = format!("-{}", LISTED_COMMITS + 1);
+        // Fails where one of the commits is not there: then there is nothing to list.
+        let out = own.run([
+            "log",
+            "--left-right",
+            "--no-show-signature",
+            "--encoding=UTF-8",
+            "--format=%m%x00%H%x00%ct%x00%an%x00%s",
+            &limit,
+            &range,
+            "--",
+        ])?;
+        if out.success() {
+            details.commits = listed_commits(&out.stdout_lossy());
+            details.more = details.commits.len() > LISTED_COMMITS;
+            details.commits.truncate(LISTED_COMMITS);
+        }
+    }
+    if dirty {
+        details.status = Some(own.run_ok(["status", "--short"])?.stdout_lossy());
+    }
+    Ok(details)
+}
+
+fn listed_commits(log: &str) -> Vec<(bool, SubmoduleCommit)> {
+    log.lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(5, '\0');
+            let added = fields.next()? == ">";
+            let id = ObjectId::from_hex(fields.next()?.as_bytes())?;
+            let time = fields.next()?.parse().ok()?;
+            let author = fields.next()?.to_owned();
+            let subject = fields.next()?.to_owned();
+            let commit = SubmoduleCommit {
+                id,
+                subject,
+                author,
+                time,
+            };
+            Some((added, commit))
+        })
+        .collect()
+}
+
+/// The branches (local and remote-tracking) of the submodule at `path` that contain all of
+/// `commits`: where a conflict of the two can be solved (GE's checkout dialog of
+/// `FormMergeSubmodule`). Empty if it is not cloned or has none of them.
+pub fn submodule_branches_containing(
+    runner: &GitRunner,
+    path: &Path,
+    commits: &[ObjectId],
+) -> Result<Vec<String>> {
+    let dir = runner.cwd().join(path);
+    if !inside(path) || !populated(&dir) || commits.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own = runner.in_dir(dir);
+    let mut branches: Option<Vec<String>> = None;
+    for commit in commits {
+        let commit = commit.to_hex();
+        let out = own.run([
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "--contains",
+            &commit,
+            "refs/heads",
+            "refs/remotes",
+        ])?;
+        if !out.success() {
+            return Ok(Vec::new());
+        }
+        let found: Vec<String> = out
+            .stdout_lossy()
+            .lines()
+            .filter(|name| !name.ends_with("/HEAD"))
+            .map(str::to_owned)
+            .collect();
+        branches = Some(match branches {
+            None => found,
+            Some(all) => all.into_iter().filter(|b| found.contains(b)).collect(),
+        });
+    }
+    Ok(branches.unwrap_or_default())
 }
 
 /// The text of `git submodule summary` for the submodule at `path`: the commits between the one

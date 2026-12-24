@@ -73,6 +73,8 @@ mod sha256;
 mod start_page;
 #[path = "app/stash.rs"]
 mod stash;
+#[path = "app/submodules.rs"]
+mod submodules;
 #[path = "app/support.rs"]
 mod support;
 #[path = "app/tags.rs"]

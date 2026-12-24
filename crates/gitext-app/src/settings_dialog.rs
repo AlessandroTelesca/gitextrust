@@ -23,6 +23,7 @@ use crate::config::{
 };
 use crate::dialogs::{self, FolderBrowser, Picked};
 use crate::op_prefs::OperationPrefs;
+use crate::submodule_ops::SubmodulePrefs;
 
 /// Every setting of the program that the dialog shows, and what stands in the same files.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,6 +37,7 @@ pub(crate) struct AppSettings {
     pub(crate) operations: OperationPrefs,
     pub(crate) commit: CommitPrefs,
     pub(crate) shell: ShellPrefs,
+    pub(crate) submodules: SubmodulePrefs,
 }
 
 /// What the user asked for.
@@ -426,6 +428,18 @@ impl SettingsDialog {
                 "Changes stashed by a checkout",
                 &POP,
                 &mut edit.checkout.pop_stash,
+            );
+            ui.label("Submodules:");
+            const UPDATE: [(Option<bool>, &str); 3] = [
+                (None, "Ask whether to update them"),
+                (Some(true), "Update them"),
+                (Some(false), "Leave them"),
+            ];
+            choice(
+                ui,
+                "Update submodules on checkout",
+                &UPDATE,
+                &mut edit.submodules.update_on_checkout,
             );
         });
     }

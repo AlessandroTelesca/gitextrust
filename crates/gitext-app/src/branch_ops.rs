@@ -171,6 +171,8 @@ pub(crate) struct Outcome {
     pub(crate) message: Option<(&'static str, String, Icon)>,
     /// Conflicts were left behind: the title and text of the question whether to solve them.
     pub(crate) resolve: Option<(&'static str, String)>,
+    /// Another commit was checked out, without conflicts.
+    pub(crate) checked_out: bool,
 }
 
 /// The state of the branch actions.
@@ -334,8 +336,16 @@ fn perform(runner: &GitRunner, request: Request) -> Event {
                 });
                 refused.and_then(|refused| match refused {
                     Some(text) => Ok(Event::Failed(title, text, None)),
-                    None => create_branch(runner, &name, &start, checkout, orphan)
-                        .map(|()| Event::Changed),
+                    None => create_branch(runner, &name, &start, checkout, orphan).map(|()| {
+                        if checkout {
+                            Event::CheckedOut {
+                                stashed: false,
+                                conflicts: false,
+                            }
+                        } else {
+                            Event::Changed
+                        }
+                    }),
                 })
             }
         },
@@ -615,6 +625,7 @@ impl BranchOps {
                 }
                 Event::CheckedOut { stashed, conflicts } => {
                     out.reload = true;
+                    out.checked_out = !conflicts;
                     session.dialog = None;
                     if conflicts {
                         out.resolve = Some((

@@ -25,6 +25,7 @@ use crate::commit_window::has_conflict_markers;
 use crate::dialogs;
 use crate::ops::{OpCommand, Target};
 use crate::sequencer_ops::error_text;
+use crate::submodule_dialogs::{MergeAnswer, MergeSubmodule};
 
 const WIDTH: f32 = 720.0;
 const LIST_HEIGHT: f32 = 160.0;
@@ -102,6 +103,8 @@ pub(crate) struct ConflictsDialog {
     tool: Option<CancelToken>,
     prompt: Option<Prompt>,
     save_as: Option<SaveAs>,
+    /// The window of a conflicted submodule.
+    submodule: Option<Box<MergeSubmodule>>,
     /// There were conflicts while the dialog was open.
     had_files: bool,
     changed: bool,
@@ -295,6 +298,7 @@ impl ConflictsDialog {
             tool: None,
             prompt: None,
             save_as: None,
+            submodule: None,
             had_files: false,
             changed: false,
             close: false,
@@ -309,7 +313,7 @@ impl ConflictsDialog {
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.running || self.tool.is_some()
+        self.running || self.tool.is_some() || self.submodule.as_ref().is_some_and(|s| s.is_busy())
     }
 
     /// Whether the merge tool is open.
@@ -328,7 +332,33 @@ impl ConflictsDialog {
         self.spawn(|runner| Event::Read(read(runner)));
     }
 
+    fn after_merge(&mut self, answer: MergeAnswer) {
+        if answer.close {
+            self.submodule = None;
+        }
+        if answer.changed {
+            self.changed = true;
+            self.rescan();
+        }
+        if let Some((title, text, icon)) = answer.message {
+            self.prompt = Some(Prompt::Info(title, text, icon));
+        }
+    }
+
+    /// The window of the selected submodule's conflict.
+    fn open_submodule(&mut self) {
+        let Some((data, file)) = self.data.as_ref().zip(self.selected_file()) else {
+            return;
+        };
+        let dialog = MergeSubmodule::new(self.target.clone(), file, &data.labels);
+        self.submodule = Some(Box::new(dialog));
+    }
+
     pub(crate) fn poll(&mut self) {
+        if let Some(submodule) = &mut self.submodule {
+            let answer = submodule.poll();
+            self.after_merge(answer);
+        }
         while let Ok(event) = self.events.1.try_recv() {
             self.running = false;
             match event {
@@ -460,6 +490,12 @@ impl ConflictsDialog {
         let Some(file) = self.selected_file() else {
             return;
         };
+        if file.is_submodule() {
+            if !self.is_busy() {
+                self.open_submodule();
+            }
+            return;
+        }
         if !two_sided(file.conflict.kind) || self.is_busy() {
             return;
         }
@@ -519,7 +555,10 @@ impl ConflictsDialog {
             }
             return out;
         }
-        let covered = self.tool.is_some() || self.prompt.is_some() || self.save_as.is_some();
+        let covered = self.tool.is_some()
+            || self.prompt.is_some()
+            || self.save_as.is_some()
+            || self.submodule.is_some();
         let keys = !covered && !self.running;
         let mut then = None;
         let (cancel, close) = dialogs::dialog(
@@ -550,6 +589,9 @@ impl ConflictsDialog {
             self.show_prompt(ctx, &mut out);
         } else if self.save_as.is_some() {
             self.show_save_as(ctx);
+        } else if let Some(submodule) = &mut self.submodule {
+            let answer = submodule.show(ctx);
+            self.after_merge(answer);
         }
         out
     }
@@ -561,6 +603,7 @@ impl ConflictsDialog {
         let data = self.data.as_ref();
         let file = self.selected_file();
         let kind = file.map(|f| f.conflict.kind);
+        let submodule = file.is_some_and(ConflictedFile::is_submodule);
         ui.add_space(4.0);
         let (text, lines) = match (data, file) {
             (Some(data), Some(file)) => (
@@ -573,6 +616,11 @@ impl ConflictsDialog {
                 "There are no unresolved merge conflicts.".to_owned(),
                 Vec::new(),
             ),
+        };
+        let text = if submodule {
+            text.replace("The file", "The submodule")
+        } else {
+            text
         };
         ui.horizontal(|ui| {
             ui.add(icons::image(ui.ctx(), Icon::Information));
@@ -593,6 +641,10 @@ impl ConflictsDialog {
         // "Close" is a dialog button: the others have its height.
         ui.spacing_mut().interact_size.y = metrics::DIALOG_BUTTON_HEIGHT;
         ui.horizontal_wrapped(|ui| match kind {
+            // GE solves it in `FormMergeSubmodule`: a tool and files do not apply.
+            Some(_) if submodule => {
+                merge |= ui.button("Merge submodule...").clicked();
+            }
             Some(kind) if two_sided(kind) => {
                 let name = tool.as_deref().unwrap_or("mergetool");
                 merge |= ui.button(format!("Open in {name}")).clicked();
@@ -632,7 +684,7 @@ impl ConflictsDialog {
                 deed = Some(Deed::MarkSolved);
             }
             save = ui
-                .add_enabled(some, egui::Button::new("Save version as..."))
+                .add_enabled(some && !submodule, egui::Button::new("Save version as..."))
                 .clicked();
             rescan = ui.button("Rescan merge conflicts").clicked();
             if let Some(operation) = operation
@@ -661,13 +713,14 @@ impl ConflictsDialog {
                 if key(Key::M) {
                     merge = true;
                 }
-                if key(Key::L) && kind.is_some() {
+                let files = kind.is_some() && !submodule;
+                if key(Key::L) && files {
                     deed = Some(Deed::Take(Side::Ours));
                 }
-                if key(Key::R) && kind.is_some() {
+                if key(Key::R) && files {
                     deed = Some(Deed::Take(Side::Theirs));
                 }
-                if key(Key::B) && kind.is_some() {
+                if key(Key::B) && files {
                     deed = Some(Deed::Take(Side::Base));
                 }
                 rescan |= key(Key::F5);

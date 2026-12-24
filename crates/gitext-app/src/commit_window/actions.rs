@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::Context;
-use gitext_git::{GpgSign, previous_commit_messages, submodule_changes_message};
+use gitext_git::{GpgSign, previous_commit_messages, stage_paths, submodule_changes_message};
 use gitext_ui::Icon;
 
 use super::{CommitWindow, Event, Focus, Prompt, Side};
@@ -18,6 +18,7 @@ use crate::config::{CommitPrefs, ConfigDir, Prefs, remember};
 use crate::discard_ops::{self, DiscardCommand, DiscardOps};
 use crate::ops::Target;
 use crate::remote_ops::{self, RemoteCommand, RemoteOps};
+use crate::submodule_ops::{self, Ask, SubmoduleCommand, SubmoduleOps, SubmodulePrefs};
 
 /// The GPG choice of the "Options" menu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,10 +69,19 @@ pub(super) struct Sessions {
     branches: BranchOps,
     discard: DiscardOps,
     templates: Option<Box<TemplateDialog>>,
+    submodules: SubmoduleOps,
+    /// The "Stage in superproject" checkbox.
+    stage_in_superproject: bool,
+    /// For what goes on after the window is closed; set once it was drawn.
+    ctx: Option<Context>,
 }
 
 impl Sessions {
     pub(super) fn new(config_dir: Option<ConfigDir>, askpass: Option<PathBuf>) -> Self {
+        let mut submodules = SubmoduleOps::new(config_dir.clone());
+        if let Some(program) = askpass.clone() {
+            submodules.set_askpass(program);
+        }
         let mut remotes = RemoteOps::new(config_dir.clone());
         remotes.runner.askpass = askpass;
         Self {
@@ -79,6 +89,9 @@ impl Sessions {
             branches: BranchOps::new(config_dir.clone()),
             discard: DiscardOps::new(config_dir),
             templates: None,
+            stage_in_superproject: submodules.prefs().stage_in_superproject,
+            submodules,
+            ctx: None,
         }
     }
 }
@@ -98,18 +111,23 @@ impl CommitWindow {
             || sessions.remotes.is_active()
             || sessions.branches.is_active()
             || sessions.discard.is_active()
+            || sessions.submodules.is_active()
             || sessions.templates.is_some()
     }
 
     /// Whether such a command is running, which closing the window would stop halfway.
     pub(crate) fn is_working(&self) -> bool {
         let sessions = &self.sessions;
-        sessions.remotes.is_busy() || sessions.branches.is_busy() || sessions.discard.is_busy()
+        sessions.remotes.is_busy()
+            || sessions.branches.is_busy()
+            || sessions.discard.is_busy()
+            || sessions.submodules.is_busy()
     }
 
     /// The application ends: stop a running push.
     pub(crate) fn shutdown(&mut self) {
         self.sessions.remotes.shutdown();
+        self.sessions.submodules.shutdown();
     }
 
     fn target(&self) -> Target {
@@ -157,6 +175,7 @@ impl CommitWindow {
         if std::mem::take(&mut self.then_push) {
             self.start_push(true, amended);
         } else {
+            self.stage_in_superproject_now();
             self.close_after_commit();
         }
     }
@@ -223,6 +242,7 @@ impl CommitWindow {
             return;
         }
         if push.pushed {
+            self.stage_in_superproject_now();
             self.close_after_commit();
         } else {
             let text = "The commit was made, but it was not pushed.".to_owned();
@@ -242,6 +262,9 @@ impl CommitWindow {
         }
         if let Some((title, text, icon)) = out.message {
             self.say(title, text, icon);
+        }
+        if out.pulled {
+            self.update_submodules_after_checkout();
         }
         if out.resolve {
             self.resolve_conflicts();
@@ -296,6 +319,81 @@ impl CommitWindow {
         if let Some((title, text)) = out.resolve {
             self.say(title, text, Icon::Warning);
         }
+        if out.checked_out {
+            self.update_submodules_after_checkout();
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Submodules
+    // -----------------------------------------------------------------------------------------
+
+    /// Whether "Stage in superproject" shows (in a submodule), and is checked.
+    pub(crate) fn stage_in_superproject(&self) -> Option<bool> {
+        self.snapshot.as_ref()?.superproject.as_ref()?;
+        Some(self.sessions.stage_in_superproject)
+    }
+
+    pub(crate) fn set_stage_in_superproject(&mut self, stage: bool) {
+        self.sessions.stage_in_superproject = stage;
+        let mut prefs: SubmodulePrefs = self.sessions.submodules.prefs();
+        remember(&mut prefs, self.config_dir.as_ref(), |p| {
+            p.stage_in_superproject = stage;
+        });
+    }
+
+    /// GE stages the submodule in its superproject once it is committed (and pushed).
+    fn stage_in_superproject_now(&mut self) {
+        if self.stage_in_superproject() != Some(true) {
+            return;
+        }
+        let superproject = self.snapshot.as_ref().and_then(|s| s.superproject.clone());
+        let (Some(superproject), Some(ctx)) = (superproject, self.sessions.ctx.clone()) else {
+            return;
+        };
+        let runner = self.runner.in_dir(&superproject.work_tree);
+        // The window may be gone before git is: the main window hears how it went.
+        let spawned = std::thread::Builder::new()
+            .name("git-superproject".into())
+            .spawn(move || {
+                let staged = stage_paths(&runner, &[superproject.path]);
+                let error = staged.err().map(|e| e.to_string());
+                let done = Ask::Staged(superproject.work_tree, error);
+                submodule_ops::ask(&ctx, done);
+            });
+        if let Err(e) = spawned {
+            let text = format!("Cannot start a thread: {e}");
+            self.say("Stage in superproject", text, Icon::Warning);
+        }
+    }
+
+    /// "Update submodule" and the other entries of a submodule in the file lists.
+    pub(crate) fn submodule_command(&mut self, ctx: &Context, command: SubmoduleCommand) {
+        if self.busy.is_some() || self.is_covered() {
+            return;
+        }
+        let target = self.target();
+        let out = self.sessions.submodules.run(ctx, target, command);
+        if let Some(dir) = &out.commit {
+            submodule_ops::ask(ctx, Ask::Commit(dir.clone()));
+        }
+        self.after_submodules(out);
+    }
+
+    fn update_submodules_after_checkout(&mut self) {
+        let target = self.target();
+        let out = self.sessions.submodules.after_checkout(target);
+        self.after_submodules(out);
+    }
+
+    fn after_submodules(&mut self, out: submodule_ops::Outcome) {
+        if out.changed {
+            self.refresh();
+            (self.committed)(false);
+        }
+        if let Some((title, text, icon)) = out.message {
+            self.say(title, text, icon);
+        }
     }
 
     /// "Reset all changes" and "Reset unstaged changes".
@@ -329,17 +427,31 @@ impl CommitWindow {
         self.after_branch(out);
         let out = self.sessions.discard.poll();
         self.after_discard(out);
+        let out = self.sessions.submodules.poll();
+        self.after_submodules(out);
         self.settle_push();
     }
 
     /// Draw the dialogs of the controllers.
     pub(crate) fn show_sessions(&mut self, ctx: &Context) {
+        if self.sessions.ctx.is_none() {
+            self.sessions.ctx = Some(ctx.clone());
+        }
         let out = self.sessions.remotes.show(ctx);
         self.after_remote(out);
         let out = self.sessions.branches.show(ctx, None);
         self.after_branch(out);
         let out = self.sessions.discard.show(ctx);
         self.after_discard(out);
+        let free = !self.sessions.remotes.is_active()
+            && !self.sessions.branches.is_active()
+            && self.prompt.is_none();
+        let keep_open = self.sessions.remotes.prefs.keep_dialog_open;
+        let (out, keep) = self.sessions.submodules.show(ctx, keep_open, free);
+        if let Some(keep) = keep {
+            self.sessions.remotes.set_keep_dialog_open(keep);
+        }
+        self.after_submodules(out);
         if let Some(dialog) = &mut self.sessions.templates
             && let Some(answer) = dialog.show(ctx)
         {

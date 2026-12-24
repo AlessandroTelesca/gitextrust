@@ -25,7 +25,7 @@
 //! | `quit` | the question before closing while git writes |
 //! | [`graph_paint`] | stroking `gitext-graph` rows with egui, graph column width |
 //! | [`repo`] | one open repository: log task, graph, refs, selection, full-message loader |
-//! | [`left_panel`] | branches / remotes / tags tree |
+//! | [`left_panel`] | branches / remotes / tags / submodules / stashes tree |
 //! | [`commit_info`] | the Commit tab |
 //! | `browse` | shared state and background reads of the Diff and File tree tabs |
 //! | `diff_tab` | the Diff tab: changed files and their patches |
@@ -56,6 +56,8 @@
 //! | `push_multiple` | the "Push multiple branches" page of the push dialog |
 //! | `repo_ops`, `repo_dialogs` | creating repositories, favourites, entries that are gone |
 //! | `external_ops` | the file explorer, the terminal, Git GUI, GitK and the command log |
+//! | `submodule_ops`, `submodule_dialogs` | the submodule commands, the manage, add and conflict windows |
+//! | `submodule_tree`, `submodule_text` | the tree of projects, and a submodule in the diff views |
 //! | [`desktop`] | starting other programs |
 //! | `terminal` | which terminal that is |
 //! | `command_log_window` | the Git command log window |
@@ -130,6 +132,10 @@ mod stash_menu;
 mod stash_ops;
 mod stash_view;
 mod stash_window;
+mod submodule_dialogs;
+mod submodule_ops;
+mod submodule_text;
+mod submodule_tree;
 mod tag_dialogs;
 mod tag_menu;
 mod tag_notes;
@@ -234,6 +240,7 @@ pub(crate) enum Action {
     Filter(filter_ops::FilterCommand),
     Repos(repo_ops::RepoCommand),
     External(external_ops::ExternalCommand),
+    Submodule(submodule_ops::SubmoduleCommand),
 }
 
 /// Top-level application state.
@@ -355,6 +362,7 @@ impl GitExtApp {
         let repo_ops = repo_ops::RepoOps::new(options.config_dir.clone());
         let external =
             external_ops::External::new(options.desktop.clone(), options.config_dir.as_ref());
+        let manage = manage::Manage::new(options.config_dir.clone());
         Self {
             options,
             recent,
@@ -377,7 +385,7 @@ impl GitExtApp {
             stash,
             tags: TagOps::default(),
             ops,
-            manage: manage::Manage::default(),
+            manage,
             was_focused: true,
             quit: quit::Quit::default(),
             settings: None,
@@ -442,6 +450,7 @@ impl GitExtApp {
         log.or_else(|| self.ops.log())
             .or_else(|| self.tags.runner.log())
             .or_else(|| self.manage.remotes.runner.log())
+            .or_else(|| self.manage.submodules.log())
     }
 
     /// Whether a merge, cherry-pick, revert, reset or conflict command (or the reading before
@@ -471,6 +480,7 @@ impl GitExtApp {
         self.tags.runner.askpass = Some(program.clone());
         self.windows.set_askpass(program.clone());
         self.manage.remotes.runner.askpass = Some(program.clone());
+        self.manage.submodules.set_askpass(program.clone());
         self.remotes.runner.askpass = Some(program);
     }
 
@@ -663,6 +673,7 @@ impl GitExtApp {
                 Action::Filter(command) => self.filter_command(ctx, command),
                 Action::Repos(command) => self.repo_command(ctx, command),
                 Action::External(command) => self.external_command(ctx, command),
+                Action::Submodule(command) => self.submodule_command(ctx, command),
                 Action::GoTo(id) => {
                     if let Some(r) = &mut self.repo
                         && !r.is_loading()
@@ -714,6 +725,9 @@ impl GitExtApp {
         }
         if let Some((title, text)) = outcome.resolve {
             self.offer_resolve(ctx, title, text);
+        }
+        if outcome.checked_out {
+            self.update_submodules_after_checkout(ctx);
         }
     }
 
@@ -777,6 +791,9 @@ impl GitExtApp {
                 icon,
             });
             ctx.request_repaint();
+        }
+        if outcome.pulled {
+            self.update_submodules_after_checkout(ctx);
         }
         let mut actions = Vec::new();
         if outcome.resolve {
@@ -1080,6 +1097,14 @@ impl GitExtApp {
             || self.settings.is_some();
         self.windows.set_blocked(&ctx, blocked);
 
+        let submodule = self.repo.as_mut().and_then(|r| {
+            let (path, select) = r.browse.diff.open_submodule.take()?;
+            let work_tree = r.info.work_tree.as_deref()?.join(path);
+            Some(submodule_ops::SubmoduleCommand::Open { work_tree, select })
+        });
+        if let Some(command) = submodule {
+            self.apply(&ctx, vec![Action::Submodule(command)]);
+        }
         if let Some(r) = &mut self.repo
             && let Some(mut request) = r.browse.open.take()
         {

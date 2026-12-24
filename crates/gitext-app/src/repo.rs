@@ -22,6 +22,7 @@ use gitext_ui::theme::LANE_COLOR_COUNT;
 use crate::artificial::{Artificial, ChangeCounts, INDEX_ID, is_artificial};
 use crate::browse::Browse;
 use crate::config::strip_password;
+use crate::submodule_tree::Submodules;
 use crate::tag_notes::TagNotes;
 
 /// Rows built beyond the last visible one. The graph needs up to 60 look-ahead rows while the log
@@ -470,6 +471,8 @@ pub struct RepoView {
     pub detail: DetailLoader,
     /// What the Diff and File tree tabs have read and selected.
     pub(crate) browse: Browse,
+    /// The submodules, read with the log.
+    pub(crate) submodules: Submodules,
     /// Rows `0..built` were passed to `cache_to`.
     built: usize,
     started: Instant,
@@ -511,6 +514,7 @@ impl RepoView {
         let browse = Browse::new(runner.clone(), Arc::clone(&wake));
         let mut view = RepoView {
             browse,
+            submodules: Submodules::default(),
             info,
             runner,
             task: None,
@@ -562,6 +566,7 @@ impl RepoView {
                 }
             });
         drop(spawned);
+        self.submodules.load(&self.info, &self.runner, &self.wake);
         // A read that is under way may be older than what made the log be read again.
         self.work.rx = None;
         self.refresh_status();
@@ -899,6 +904,7 @@ impl RepoView {
         self.detail.poll();
         self.browse.poll();
         let mut changed = self.poll_status();
+        changed |= self.submodules.poll(&self.info, &self.runner, &self.wake);
         changed |= self.tag_notes.sync(
             &self.runner,
             self.refs.as_deref(),
@@ -1009,6 +1015,13 @@ impl RepoView {
         if !is_artificial(id) {
             self.detail.request(&self.runner, id, wake);
         }
+    }
+
+    /// Select `id` once it is listed, and scroll there: the commit a submodule is opened at.
+    pub(crate) fn preselect(&mut self, id: ObjectId) {
+        let wake = Arc::clone(&self.wake);
+        self.select(id, None, move || wake());
+        self.reveal_selection = true;
     }
 
     /// The grid row of the selection (looked up lazily; `None` if the commit is not in the list).

@@ -48,7 +48,6 @@ entries for things that do nothing yet: menu entries are greyed out, and toolbar
 implemented yet" in their tooltips. Still missing, among others:
 
 - the reflog window and bisect
-- submodule management
 - patches and archiving a revision
 - plugins and translations
 
@@ -243,6 +242,22 @@ answer it is light.
   changes that are nowhere else or is locked. The main and the open worktree cannot be deleted.
 - Deleting and pruning name the commits and unfinished operations that would be lost, and ask again
   if that changes while the question is up.
+
+### Submodules
+
+- **Repository menu:** manage submodules (list, details, add, update, synchronise, pull, remove),
+  update all and synchronise all.
+- The toolbar button and the "Submodules" tree of the side panel lead into nested submodules and
+  back to the superproject; in a submodule the button opens the superproject.
+- Where a diff shows a submodule you see the old and the new commit, how they are related and the
+  commits between them. A double click in the Diff tab opens the submodule at that commit.
+- In the commit window a submodule can be updated, reset, stashed, committed or opened in its own
+  window. In a submodule, "Stage in superproject" stages the new commit above after a commit.
+- A conflicted submodule is solved in its own window: check out the wanted branch in it, or stage
+  what is checked out.
+- "Recursive submodules" of the Push dialog: none, check (the default) or push them on demand.
+- After a checkout or a pull you are asked whether to update the submodules; the answer can be
+  remembered, and changed in the settings.
 
 ## Screenshots
 

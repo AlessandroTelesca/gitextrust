@@ -74,7 +74,7 @@ One more Fugue icon, `eye_closed.png` (`Icon::EyeClosed`), is the port's `EyeClo
 `NOTICE.md` records as replaced by Fugue's shadowless `eye-close.png`; it has not been compared with
 the download as the 28 above were.
 
-**Modified or composite icons.** These 49 files have no pixel-identical Fugue icon: they are
+**Modified or composite icons.** These 53 files have no pixel-identical Fugue icon: they are
 recoloured, redrawn or combined versions made by the Avalonia/Git Extensions authors, and the original
 authors' `NOTICE.md` states that all shipped icons come from the sets in the table above (Fugue,
 FatCow, LED, Octicons, Boolean, Clean 3D), with the non-commercial ones replaced. Their individual source
@@ -110,6 +110,10 @@ is not recorded upstream. The branch icons (`branch*.png`) descend from the LED 
 | `file_tree.png` | `Icon::FileTree` |
 | `diff.png` | `Icon::Diff` |
 | `submodules.png` | `Icon::Submodules` |
+| `submodules_update.png` | `Icon::SubmodulesUpdate` (upstream `SubmodulesUpdate.png`) |
+| `submodules_sync.png` | `Icon::SubmodulesSync` (upstream `SubmodulesSync.png`) |
+| `folder_submodule.png` | `Icon::FolderSubmodule` (upstream `FolderSubmodule.png`) |
+| `navigate_up.png` | `Icon::NavigateUp` (upstream `NavigateUp.png`) |
 | `arrow_up.png` | `Icon::ArrowUp` |
 | `arrow_down.png` | `Icon::ArrowDown` |
 | `renamed.png` | `Icon::Renamed` (upstream `FileStatusRenamed.png`) |
