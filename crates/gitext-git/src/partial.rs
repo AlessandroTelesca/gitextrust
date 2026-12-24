@@ -38,6 +38,7 @@
 use std::collections::HashSet;
 use std::io;
 
+use crate::discover::require_work_tree;
 use crate::error::{GitError, Result};
 use crate::patch::{FileDiff, FilePatch, Hunk, LineKind, parse_patch, split_raw};
 use crate::runner::GitRunner;
@@ -368,6 +369,10 @@ fn apply(
     reverse: bool,
     unidiff_zero: bool,
 ) -> Result<()> {
+    // Outside a work tree `git apply` patches the files of the directory it is run in.
+    if to == ApplyTo::WorkTree {
+        require_work_tree(runner)?;
+    }
     let mut args = vec![
         "-c",
         "apply.ignoreWhitespace=no",

@@ -153,6 +153,8 @@ struct Session {
     id: u64,
     runner: GitRunner,
     work_tree: PathBuf,
+    /// No working directory.
+    bare: bool,
     dialog: Option<Dialog>,
     prompt: Option<Prompt>,
     /// The progress text of the command that is running.
@@ -471,7 +473,11 @@ impl BranchOps {
     ) -> Outcome {
         let wake_ctx = ctx.clone();
         let wake: Wake = Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT));
-        let out = self.run_on(repo.info.runner(), repo.work_tree(), wake, command);
+        let out = self.run_on(repo.info.runner(), repo.root(), wake, command);
+        // `run_on` is for those with a work tree; this caller may have a bare repository.
+        if let Some(session) = &mut self.session {
+            session.bare = repo.is_bare();
+        }
         ctx.request_repaint();
         out
     }
@@ -494,6 +500,7 @@ impl BranchOps {
             id: self.opened,
             runner,
             work_tree,
+            bare: false,
             dialog: None,
             prompt: None,
             busy: None,
@@ -575,6 +582,11 @@ impl BranchOps {
                 Event::Names(..) | Event::Validated(..) => {}
                 Event::Open(command, refs) => {
                     session.dialog = Dialog::new(command, Some(&refs));
+                    if session.bare
+                        && let Some(dialog) = &mut session.dialog
+                    {
+                        dialog.without_work_tree();
+                    }
                 }
                 Event::OpenCheckout {
                     branch,

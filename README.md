@@ -76,8 +76,7 @@ implemented yet" in their tooltips. Still missing, among others:
 - Progress and log of `git clone` in a window you can abort, with password questions on top. A
   failed clone leaves the dialog as it was and tells you about anything left on the disk. The app
   never deletes a folder itself.
-- Afterwards the new repository is added to the recent ones and you are asked whether to open it. A
-  bare clone cannot be opened yet.
+- Afterwards the new repository is added to the recent ones and you are asked whether to open it.
 - A password in a URL is taken out before the URL is remembered. git itself stores such a URL,
   password included, in the new repository's `.git/config`.
 
@@ -90,6 +89,12 @@ answer it is light.
 
 ### Browsing
 
+- **SHA-1 and SHA-256** repositories.
+- **Bare repositories** (and their linked work trees, which are ordinary ones): history, diffs,
+  file tree, blame, file history, creating, renaming and deleting branches, tags, remotes, fetch,
+  push and work trees. There are no working directory and index rows; what needs a working
+  directory is greyed, with that reason in its tooltip, and Pull fetches. git's refusals
+  (`safe.directory`, `safe.bareRepository`) are explained when you open such a repository.
 - **Commit graph** with coloured lanes over all branches, remotes and tags.
 - **Ref labels** in the grid; a local branch and its remote branch share one label.
 - **Working directory** and **Commit index** rows above the checked-out commit, with the number of

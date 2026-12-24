@@ -34,7 +34,7 @@ fn recent_repositories_persist_through_the_config_dir() {
     {
         let mut h = harness(GitExtApp::with_options(options(Some(&cfg), Some(&repo))));
         wait_until(&mut h, "the history to load", loaded);
-        let work_tree = h.state().repo().unwrap().info.work_tree.clone();
+        let work_tree = h.state().repo().unwrap().root();
         assert_eq!(h.state().recent().paths(), std::slice::from_ref(&work_tree));
         let text = std::fs::read_to_string(cfg.join("recent.txt")).unwrap();
         assert_eq!(text.trim(), work_tree.to_string_lossy());

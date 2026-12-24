@@ -96,7 +96,8 @@ pub(super) fn a_bare_repository_has_an_entry_without_files() {
     let bare = trees.path().join("bare.git");
     r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
     let list = list_worktrees(&isolated(&bare)).unwrap();
-    assert!(list[0].bare && list[0].main && !list[0].current);
+    // What is open in a bare repository is its own entry.
+    assert!(list[0].bare && list[0].main && list[0].current);
     assert_eq!(list[0].head, None);
 }
 

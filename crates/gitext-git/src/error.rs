@@ -32,11 +32,6 @@ pub enum GitError {
         /// What `git` wrote to stderr.
         stderr: String,
     },
-    /// The directory is a bare repository. Bare repositories are not supported yet.
-    BareRepository {
-        /// The git directory of the bare repository.
-        git_dir: PathBuf,
-    },
     /// The operation was cancelled through a [`CancelToken`](crate::CancelToken).
     Cancelled,
     /// `git` produced output that this crate cannot parse.
@@ -67,13 +62,6 @@ impl fmt::Display for GitError {
             }
             GitError::NotARepository { path, .. } => {
                 write!(f, "{} is not inside a git repository", path.display())
-            }
-            GitError::BareRepository { git_dir } => {
-                write!(
-                    f,
-                    "{} is a bare repository (not supported yet)",
-                    git_dir.display()
-                )
             }
             GitError::Cancelled => write!(f, "operation cancelled"),
             GitError::Parse(m) => write!(f, "cannot parse git output: {m}"),

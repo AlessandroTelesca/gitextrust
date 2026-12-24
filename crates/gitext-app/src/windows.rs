@@ -394,7 +394,7 @@ impl Windows {
             ),
             WindowKind::History => {
                 let history =
-                    HistoryWindow::new(runner, &info.work_tree, refs, request, config_dir, wake);
+                    HistoryWindow::new(runner, info.root(), refs, request, config_dir, wake);
                 (
                     history.title(),
                     HISTORY_SIZE,
@@ -402,7 +402,7 @@ impl Windows {
                 )
             }
         };
-        let tree = &info.work_tree;
+        let tree = info.root();
         self.push(ctx, viewport, title, size, MIN_SIZE, loader, page, tree);
     }
 
@@ -413,9 +413,12 @@ impl Windows {
         info: &RepoInfo,
         config_dir: Option<ConfigDir>,
     ) {
+        let Some(work_tree) = info.work_tree.as_deref() else {
+            return;
+        };
         let open = self.open.iter().find(|(_, w)| {
             let w = lock(w);
-            !w.closed && matches!(&w.page, Page::Commit(c) if c.work_tree() == info.work_tree)
+            !w.closed && matches!(&w.page, Page::Commit(c) if c.work_tree() == work_tree)
         });
         if let Some((id, _)) = open {
             ctx.send_viewport_cmd_to(*id, ViewportCommand::Focus);
@@ -423,17 +426,11 @@ impl Windows {
         }
         let viewport = self.new_viewport(ctx);
         let wake = Arc::clone(&viewport.wake);
-        let written = wrote(
-            ctx,
-            viewport.id,
-            &info.work_tree,
-            &self.peers,
-            &self.written,
-        );
+        let written = wrote(ctx, viewport.id, work_tree, &self.peers, &self.written);
         let runner = info.runner();
         let loader = Loader::new(runner.clone(), Arc::clone(&wake));
         let askpass = self.askpass.clone();
-        let commit = CommitWindow::new(runner, &info.work_tree, config_dir, askpass, wake, written);
+        let commit = CommitWindow::new(runner, work_tree, config_dir, askpass, wake, written);
         let title = commit.title();
         let page = Page::Commit(Box::new(commit));
         self.push(
@@ -444,7 +441,7 @@ impl Windows {
             COMMIT_MIN_SIZE,
             loader,
             page,
-            &info.work_tree,
+            work_tree,
         );
     }
 
@@ -457,10 +454,13 @@ impl Windows {
         config_dir: Option<ConfigDir>,
         start: StashStart,
     ) {
+        let Some(work_tree) = info.work_tree.as_deref() else {
+            return;
+        };
         self.drop_closed();
         let open = self.open.iter().find(|(_, w)| {
             let w = lock(w);
-            !w.closed && matches!(&w.page, Page::Stash(s) if s.work_tree() == info.work_tree)
+            !w.closed && matches!(&w.page, Page::Stash(s) if s.work_tree() == work_tree)
         });
         if let Some((id, window)) = open {
             if let Page::Stash(s) = &mut lock(window).page
@@ -477,13 +477,7 @@ impl Windows {
         let loader = Loader::new(info.runner(), Arc::clone(&wake));
         // Staged, stashed and applied changes move no ref: the status says it all.
         let changed: Wake = {
-            let wrote = wrote(
-                ctx,
-                viewport.id,
-                &info.work_tree,
-                &self.peers,
-                &self.written,
-            );
+            let wrote = wrote(ctx, viewport.id, work_tree, &self.peers, &self.written);
             Arc::new(move || wrote(false))
         };
         let runner = info.runner();
@@ -492,8 +486,8 @@ impl Windows {
             changed,
             blocked: Arc::clone(&self.blocked),
         };
-        let mut stash = StashWindow::new(runner, &info.work_tree, config_dir, start, links);
-        if let Some(draft) = self.drafts.remove(&info.work_tree) {
+        let mut stash = StashWindow::new(runner, work_tree, config_dir, start, links);
+        if let Some(draft) = self.drafts.remove(work_tree) {
             stash.message = draft;
         }
         let page = Page::Stash(Box::new(stash));
@@ -505,7 +499,7 @@ impl Windows {
             STASH_MIN_SIZE,
             loader,
             page,
-            &info.work_tree,
+            work_tree,
         );
     }
 
@@ -743,7 +737,7 @@ mod tests {
         gitext_ui::theme::apply(&ctx, gitext_ui::theme::Theme::Light);
         let dir = std::env::temp_dir().join("gitextrust-no-such-repository");
         let info = RepoInfo {
-            work_tree: dir.clone(),
+            work_tree: Some(dir.clone()),
             git_dir: dir.join(".git"),
             common_dir: dir.join(".git"),
             object_format: gitext_git::ObjectFormat::Sha1,

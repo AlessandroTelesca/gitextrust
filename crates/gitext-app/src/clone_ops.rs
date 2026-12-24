@@ -72,9 +72,9 @@ struct Session {
     drawn: bool,
     /// The source and options of the clone that runs.
     cloning: Option<CloneOptions>,
-    /// The clone succeeded: where it is, and whether it is bare. What is left is to say so
-    /// once its window is closed.
-    cloned: Option<(PathBuf, bool)>,
+    /// The clone succeeded: where it is. What is left is to ask whether to open it, once its
+    /// window is closed.
+    cloned: Option<PathBuf>,
     /// The source whose branches are being read.
     listing: Option<String>,
     /// The URL of the open repository's remote, being read.
@@ -295,7 +295,7 @@ impl CloneOps {
             .prefs
             .destination
             .clone()
-            .or_else(|| repo.and_then(|r| parent(&r.work_tree())))
+            .or_else(|| repo.and_then(|r| parent(&r.root())))
             .unwrap_or_default();
         let dialog = CloneDialog::new(
             self.prefs.sources.clone(),
@@ -399,9 +399,10 @@ impl CloneOps {
                     let source = options.source.to_string_lossy().into_owned();
                     let destination = session.dialog.destination().to_owned();
                     // As git names it, so that opening it does not list it a second time.
-                    let listed = discover(&path).map_or_else(|_| path.clone(), |i| i.work_tree);
+                    let listed =
+                        discover(&path).map_or_else(|_| path.clone(), |i| i.root().to_owned());
                     out.cloned = Some(listed);
-                    session.cloned = Some((path, options.bare));
+                    session.cloned = Some(path);
                     let destination = Some(destination);
                     let shown = session.shown_destination.clone();
                     self.remember(|p| {
@@ -447,22 +448,6 @@ impl CloneOps {
             if !keep_open && self.runner.window_succeeded() {
                 self.runner.close_window();
             }
-            if !self.runner.has_window()
-                && let Some((path, true)) = &session.cloned
-            {
-                out.message = Some((
-                    "Clone",
-                    format!(
-                        "The repository has been cloned successfully to {}.\n\nIt is a bare \
-                         repository, which GitExtRust cannot open yet.",
-                        path.display()
-                    ),
-                    Icon::Information,
-                ));
-                self.session = None;
-                ctx.request_repaint();
-                return out;
-            }
         }
         if session
             .listing
@@ -488,7 +473,7 @@ impl CloneOps {
         let mut answer = None;
         if hold {
             ctx.request_repaint();
-        } else if let Some((path, _)) = session.cloned.as_ref().filter(|_| question) {
+        } else if let Some(path) = session.cloned.as_ref().filter(|_| question) {
             answer = dialogs::choose(
                 ctx,
                 "Open",
@@ -508,7 +493,7 @@ impl CloneOps {
 
         if let Some(answer) = answer {
             if answer == Some(0) {
-                out.open = session.cloned.take().map(|(path, _)| path);
+                out.open = session.cloned.take();
             }
             self.session = None;
             ctx.request_repaint();

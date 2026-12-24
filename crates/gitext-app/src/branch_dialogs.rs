@@ -19,6 +19,7 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
 use crate::artificial::is_artificial;
+use crate::bare;
 use crate::branch_ops::{BranchCommand, CheckoutRequest, Request};
 use crate::dialogs::sentence;
 use crate::fmt;
@@ -143,6 +144,8 @@ pub(crate) struct CreateDialog {
     clear: bool,
     /// The repository has no commits: only an orphan branch can be made.
     unborn: bool,
+    /// The repository has no working directory: the branch cannot be checked out.
+    bare: bool,
 }
 
 /// Which of the three options for a remote branch is selected.
@@ -277,6 +280,7 @@ impl Dialog {
                     orphan: unborn,
                     clear: !unborn,
                     unborn,
+                    bare: false,
                 }))
             }
             BranchCommand::CheckoutRevision { rev } => {
@@ -324,6 +328,16 @@ impl Dialog {
             error: None,
             focus: true,
         }))
+    }
+
+    /// The dialog of a bare repository: "Create branch" cannot check out or make an orphan.
+    pub(crate) fn without_work_tree(&mut self) {
+        if let Self::Create(d) = self {
+            d.bare = true;
+            d.checkout = false;
+            d.orphan = false;
+            d.clear = false;
+        }
     }
 
     /// The "Local changes" choice and whether to remember it.
@@ -886,7 +900,9 @@ impl CreateDialog {
         submit |= labeled(ui, "Branch name", LABEL, |ui, label| {
             self.name.show(ui, "create_branch_name", label, field_w)
         });
-        if self.unborn {
+        if self.unborn && self.bare {
+            ui.label("The repository has no commits: there is nothing to create a branch on.");
+        } else if self.unborn {
             ui.label("Creating orphan branch (repository has no commits)");
         } else {
             ui.add_enabled_ui(!self.orphan, |ui| {
@@ -901,9 +917,10 @@ impl CreateDialog {
         }
         labeled(ui, "", LABEL, |ui, _| {
             ui.add_enabled(
-                !self.orphan,
+                !self.orphan && !self.bare,
                 egui::Checkbox::new(&mut self.checkout, "Checkout after create"),
-            );
+            )
+            .on_disabled_hover_text(if self.bare { bare::REASON } else { "" });
         });
         if !self.unborn {
             let id = repo.and_then(|r| find_commit(r, &self.revision, self.preset.as_ref()));
@@ -913,10 +930,11 @@ impl CreateDialog {
             ui.horizontal(|ui| {
                 let orphan = ui
                     .add_enabled(
-                        !self.unborn,
+                        !self.unborn && !self.bare,
                         egui::Checkbox::new(&mut self.orphan, "Create orphan"),
                     )
-                    .on_hover_text("New branch will have NO parents");
+                    .on_hover_text("New branch will have NO parents")
+                    .on_disabled_hover_text(if self.bare { bare::REASON } else { "" });
                 // `chkCreateOrphan_CheckedChanged`: an orphan is always checked out.
                 if orphan.changed() && self.orphan {
                     self.checkout = true;
@@ -929,7 +947,7 @@ impl CreateDialog {
             });
         });
         error_slot(ui, self.name.error());
-        let enabled = self.name.error().is_none();
+        let enabled = self.name.error().is_none() && !(self.unborn && self.bare);
         submit |= default_button(
             ui,
             Some(Icon::BranchCreate),

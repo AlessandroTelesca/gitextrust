@@ -161,7 +161,7 @@ fn cloning_from_the_start_page_shows_progress_and_opens_the_repository() {
     row(&h, "First");
     assert!(!has(&h, Role::TextInput, "Repository to clone:"));
 
-    let work_tree = h.state().repo().unwrap().info.work_tree.clone();
+    let work_tree = h.state().repo().unwrap().root();
     assert_eq!(
         std::fs::canonicalize(&work_tree).unwrap(),
         std::fs::canonicalize(&target).unwrap()
@@ -181,7 +181,7 @@ fn cloning_from_the_start_menu_of_an_open_repository_asks_before_it_switches() {
     let current = fx.root.join("current");
     run(&fx.root, &["clone", "-q", "sample.git", "current"]);
     let mut h = open_configured(&fx.conf, &current);
-    let before = h.state().repo().unwrap().info.work_tree.clone();
+    let before = h.state().repo().unwrap().root();
     let start_clone = |h: &mut Harness<'_, GitExtApp>| {
         h.get_by_label("Start").click();
         h.step();
@@ -215,11 +215,11 @@ fn cloning_from_the_start_menu_of_an_open_repository_asks_before_it_switches() {
     assert!(h.state().process_log().is_none(), "closes on success");
     click(&mut h, Role::Button, "No");
     assert!(!has(&h, Role::TextInput, "Repository to clone:"));
-    assert_eq!(h.state().repo().unwrap().info.work_tree, before);
+    assert_eq!(h.state().repo().unwrap().root(), before);
     let cloned = std::fs::canonicalize(fx.work.join("mine")).unwrap();
     assert_eq!(h.state().recent().paths(), [cloned, before.clone()]);
 
-    // The last destination comes back; a bare clone cannot be opened.
+    // The last destination comes back; a bare clone is offered like any other.
     start_clone(&mut h);
     assert_eq!(value_of(&h, "Destination:"), fx.work());
     fill(&mut h, "Repository to clone:", &fx.source);
@@ -230,9 +230,11 @@ fn cloning_from_the_start_menu_of_an_open_repository_asks_before_it_switches() {
     );
     fill(&mut h, "Subdirectory to create:", "central.git");
     click(&mut h, Role::Button, "Clone");
-    wait_until(&mut h, "the message", |app| app.message_text().is_some());
-    let text = close_message(&mut h);
-    assert!(text.contains("bare repository"), "{text}");
+    wait_for_label(&mut h, Role::Label, "Open");
+    click(&mut h, Role::Button, "Yes");
+    wait_until(&mut h, "the bare repository", |app| {
+        app.repo().is_some_and(|r| r.is_bare()) && loaded(app)
+    });
     let central = fx.work.join("central.git");
     assert_eq!(
         run(&central, &["rev-parse", "--is-bare-repository"]),
@@ -240,7 +242,7 @@ fn cloning_from_the_start_menu_of_an_open_repository_asks_before_it_switches() {
     );
     assert_eq!(h.state().recent().paths()[0], central);
     assert!(!has(&h, Role::TextInput, "Repository to clone:"));
-    assert_eq!(h.state().repo().unwrap().info.work_tree, before);
+    assert_eq!(h.state().repo().unwrap().root(), central);
 }
 
 #[test]

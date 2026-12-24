@@ -239,7 +239,7 @@ impl TagOps {
         self.session = Some(Session {
             id: self.opened,
             runner: repo.info.runner(),
-            work_tree: repo.info.work_tree.clone(),
+            work_tree: repo.root(),
             wake: Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT)),
             command: command.clone(),
             tags,

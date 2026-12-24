@@ -7,6 +7,8 @@
 
 #[path = "app/artificial.rs"]
 mod artificial;
+#[path = "app/bare.rs"]
+mod bare;
 #[path = "app/blame.rs"]
 mod blame;
 #[path = "app/branches.rs"]

@@ -11,6 +11,7 @@
 //! sparse checkout is turned off, the files come back *before* the setting is removed: git
 //! restores nothing once it is off.
 
+use crate::discover::require_work_tree;
 use crate::error::Result;
 use crate::progress::ProgressEvent;
 use crate::remote::{RemoteContext, RemoteResult, git_paths};
@@ -150,6 +151,7 @@ pub fn save_sparse_checkout(
     context: &RemoteContext,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<RemoteResult> {
+    require_work_tree(runner)?;
     let done = RemoteResult {
         exit: Some(0),
         output_log: String::new(),

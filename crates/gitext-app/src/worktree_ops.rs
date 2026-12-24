@@ -497,7 +497,7 @@ impl WorktreeOps {
     }
 
     fn read_toolbar_list(&mut self, ctx: &Context, repo: &RepoView) {
-        let work_tree = repo.info.work_tree.clone();
+        let work_tree = repo.root();
         let (tx, rx) = mpsc::channel();
         let (runner, ctx) = (repo.info.runner(), ctx.clone());
         let started = thread("git-worktree-list", move || {
@@ -587,7 +587,7 @@ impl WorktreeOps {
         self.session = Some(Session {
             id: self.opened,
             runner: repo.info.runner(),
-            work_tree: repo.info.work_tree.clone(),
+            work_tree: repo.root(),
             wake: Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT)),
             manage: (command == WorktreeCommand::Manage).then(ManageDialog::default),
             create: None,

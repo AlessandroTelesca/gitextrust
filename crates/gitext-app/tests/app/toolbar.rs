@@ -20,7 +20,7 @@ fn the_working_directory_button_lists_recent_repositories_and_opens_the_dialog()
     wait_until(&mut h, "the history to load", loaded);
     h.run();
     let name = |dir: &Path| dir.file_name().unwrap().to_str().unwrap().to_owned();
-    let tree = |h: &Harness<'_, GitExtApp>| h.state().repo().unwrap().work_tree();
+    let tree = |h: &Harness<'_, GitExtApp>| h.state().repo().unwrap().root();
 
     click(&mut h, Role::Button, &name(&dir));
     click(&mut h, Role::MenuItem, "Open...");
@@ -32,7 +32,7 @@ fn the_working_directory_button_lists_recent_repositories_and_opens_the_dialog()
     click(&mut h, Role::Button, &name(&dir));
     click(&mut h, Role::MenuItem, &other.display().to_string());
     wait_until(&mut h, "the other repository", |app| {
-        app.repo().is_some_and(|r| r.work_tree() == other)
+        app.repo().is_some_and(|r| r.root() == other)
     });
     assert_eq!(tree(&h), other);
     for dir in [cfg, other, dir] {

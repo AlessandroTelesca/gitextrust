@@ -5,6 +5,7 @@ use gitext_ui::Icon;
 use gitext_ui::theme::metrics;
 
 use crate::Action;
+use crate::bare::{self, without_work_tree};
 use crate::config::PullAction;
 use crate::remote_ops::RemoteCommand;
 use crate::ui_chrome::menu_widgets::{menu_item, menu_separator, popup_style, submenu};
@@ -40,7 +41,13 @@ pub(super) fn pull_button(
     actions: &mut Vec<Action>,
 ) {
     let enabled = ui.is_enabled();
-    let (icon, tooltip) = pull_button_look(default);
+    // What the button does: a bare repository fetches where the default is to merge or rebase.
+    let does = if bare::blocks(ui.ctx(), true) {
+        without_work_tree(default)
+    } else {
+        default
+    };
+    let (icon, tooltip) = pull_button_look(does);
     let width = metrics::TOOLBAR_SPLIT_BUTTON_WIDTH;
     let (slot, _) = ui.allocate_exact_size(vec2(width, metrics::TOOLBAR_HEIGHT), Sense::hover());
     let rect = Rect::from_min_size(
@@ -78,8 +85,10 @@ pub(super) fn pull_button(
     };
     Popup::menu(&arrow).style(popup_style).show(|ui| {
         for &(action, text) in entries() {
-            if menu_item(ui, Some(entry_icon(action)), text, None, true).clicked() {
-                actions.push(Action::Remote(RemoteCommand::Pull(action)));
+            let command = RemoteCommand::Pull(action);
+            let needs = command.needs_work_tree();
+            if bare::menu_item(ui, Some(entry_icon(action)), text, None, true, needs).clicked() {
+                actions.push(Action::Remote(command));
                 ui.close();
             }
             if action == PullAction::OpenDialog {

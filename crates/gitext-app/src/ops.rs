@@ -32,8 +32,7 @@ use crate::rebase_dialog::{OwnCut, RebaseStart};
 use crate::repo::RepoView;
 use crate::reset_branch::ResetBranchOps;
 use crate::sequencer_ops::SequencerOps;
-use crate::ui_chrome::menu_item;
-use crate::{ConfigDir, branch_ops::BranchCommand};
+use crate::{ConfigDir, bare, branch_ops::BranchCommand};
 
 /// An operation the menus, keys and the notice ask for.
 #[derive(Clone, Debug)]
@@ -95,7 +94,9 @@ pub(crate) fn menu_entry(
     actions: &mut Vec<Action>,
     command: Option<OpCommand>,
 ) {
-    if menu_item(ui, icon, text, shortcut, command.is_some()).clicked()
+    // All of them want the working directory, also where there is nothing to act on.
+    let needs = command.as_ref().is_none_or(OpCommand::needs_work_tree);
+    if bare::menu_item(ui, icon, text, shortcut, command.is_some(), needs).clicked()
         && let Some(command) = command
     {
         actions.push(Action::Operation(command));
@@ -276,7 +277,7 @@ impl Ops {
         let wake_ctx = ctx.clone();
         self.target = Some(Target {
             runner: repo.info.runner(),
-            work_tree: repo.work_tree(),
+            work_tree: repo.root(),
             wake: Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT)),
         });
         ctx.request_repaint();

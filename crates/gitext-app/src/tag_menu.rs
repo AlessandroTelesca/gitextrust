@@ -11,7 +11,7 @@ use crate::ops::{self, OpCommand};
 use crate::rebase_dialog;
 use crate::tag_ops::{Outcome, TagCommand};
 use crate::ui_chrome::{menu_item, menu_separator, submenu};
-use crate::{Action, Dialog, GitExtApp};
+use crate::{Action, Dialog, GitExtApp, bare};
 
 fn entry(
     ui: &mut Ui,
@@ -21,7 +21,7 @@ fn entry(
     action: Action,
     actions: &mut Vec<Action>,
 ) {
-    if menu_item(ui, icon, text, shortcut, true).clicked() {
+    if bare::menu_item(ui, icon, text, shortcut, true, action.needs_work_tree()).clicked() {
         actions.push(action);
         ui.close();
     }

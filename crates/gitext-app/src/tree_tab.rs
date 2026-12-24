@@ -182,7 +182,12 @@ fn load_dirs(
 }
 
 /// Draw the tab for the selected commit.
-pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>, work_tree: &Path) {
+pub(crate) fn show(
+    ui: &mut Ui,
+    browse: &mut Browse,
+    commit: Option<ObjectId>,
+    work_tree: Option<&Path>,
+) {
     let Some(commit) = commit else {
         note(ui, "No revision selected");
         return;
@@ -273,7 +278,12 @@ fn open_request(kind: WindowKind, commit: ObjectId, row: &Row) -> Option<OpenReq
 }
 
 /// The tree pane. Returns a window the user asked for.
-fn tree(ui: &mut Ui, tab: &mut TreeTab, commit: ObjectId, work_tree: &Path) -> Option<OpenRequest> {
+fn tree(
+    ui: &mut Ui,
+    tab: &mut TreeTab,
+    commit: ObjectId,
+    work_tree: Option<&Path>,
+) -> Option<OpenRequest> {
     let problem = match tab.listings.get(&commit).and_then(|m| m.get(Path::new(""))) {
         None => Some("Loading…".to_owned()),
         Some(Err(e)) => Some(e.clone()),

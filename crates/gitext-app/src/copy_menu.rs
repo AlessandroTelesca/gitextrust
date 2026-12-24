@@ -76,11 +76,14 @@ pub(crate) fn revision_submenu(ui: &mut Ui, rev: &Revision, message: &str) {
     });
 }
 
-/// "Copy path(s)" of the file `path` of the work tree at `work_tree`.
-pub(crate) fn paths_submenu(ui: &mut Ui, work_tree: &Path, path: &Path) {
+/// "Copy path(s)" of the file `path` of the work tree at `work_tree`; a bare repository has
+/// none, so there is no full path.
+pub(crate) fn paths_submenu(ui: &mut Ui, work_tree: Option<&Path>, path: &Path) {
     submenu(ui, None, "Copy path(s)", |ui| {
-        let full = work_tree.join(path).display().to_string();
-        copy_item(ui, None, "Copy full path", None, &full);
+        if let Some(work_tree) = work_tree {
+            let full = work_tree.join(path).display().to_string();
+            copy_item(ui, None, "Copy full path", None, &full);
+        }
         let relative = path.display().to_string();
         copy_item(ui, None, "Copy relative path", None, &relative);
     });

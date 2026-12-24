@@ -138,7 +138,12 @@ pub(crate) fn filter_regex(text: &str) -> Option<Regex> {
 }
 
 /// Draw the tab for the selected commit.
-pub(crate) fn show(ui: &mut Ui, browse: &mut Browse, commit: Option<ObjectId>, work_tree: &Path) {
+pub(crate) fn show(
+    ui: &mut Ui,
+    browse: &mut Browse,
+    commit: Option<ObjectId>,
+    work_tree: Option<&Path>,
+) {
     let Some(commit) = commit else {
         note(ui, "No revision selected");
         return;
@@ -273,7 +278,7 @@ fn file_list(
     tab: &mut DiffTab,
     commit: ObjectId,
     files: Option<&Result<Arc<FileList>, String>>,
-    work_tree: &Path,
+    work_tree: Option<&Path>,
 ) -> Option<OpenRequest> {
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     ui.add_sized(

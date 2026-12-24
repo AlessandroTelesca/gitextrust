@@ -118,7 +118,7 @@ impl GitExtApp {
 
     /// Take over finished background work.
     pub(crate) fn poll_manage(&mut self, ctx: &Context) {
-        let work_tree = self.repo.as_ref().map(|r| r.info.work_tree.as_path());
+        let work_tree = self.repo.as_ref().map(|r| r.info.root());
         self.manage.remotes.retain(work_tree);
         self.manage.worktrees.retain(work_tree);
         let outcome = self.manage.remotes.poll();

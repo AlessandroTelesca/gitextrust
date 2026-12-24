@@ -60,7 +60,8 @@
 //! | `.gitignore`, exclude, `.gitattributes`, `.mailmap` | [`git_text_file_path`], [`read_text_file`], [`save_text_file`], [`add_ignore_patterns`], [`preview_ignored`] | `FormGitIgnore`, `FormAddToGitIgnore`, `FormGitAttributes`, `FormMailMap` |
 //! | The git command log | [`command_log`](fn@command_log), [`command_log_revision`], [`CommandEntry`] | `Logging/CommandLog.cs`, `FormGitCommandLog` |
 //!
-//! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
+//! Run them with a runner rooted at the repository ([`RepoInfo::runner`]; in a bare repository
+//! what needs a work tree fails). The diff, blame,
 //! history and tree functions block: call them off the UI thread. Their results are
 //! `Send`. Paths are [`PathBuf`](std::path::PathBuf)s relative to the work tree root with git's
 //! bytes unchanged; text content is decoded as UTF-8, lossily.

@@ -111,7 +111,7 @@ fn the_grid_menu_copies_the_parts_of_a_commit_and_the_file_menus_copy_paths() {
 
     row(&h, "Append delta").click();
     h.step();
-    let full = h.state().repo().unwrap().work_tree().join(JOURNAL);
+    let full = h.state().repo().unwrap().root().join(JOURNAL);
     for tab in ["Diff", "File tree"] {
         click(&mut h, Role::Tab, tab);
         let (role, label) = if tab == "Diff" {

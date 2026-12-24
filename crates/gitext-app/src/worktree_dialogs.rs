@@ -364,7 +364,7 @@ fn head(worktree: &Worktree) -> String {
 }
 
 fn openable(worktree: &Worktree) -> bool {
-    !worktree.current && !worktree.bare && worktree.prunable.is_none()
+    !worktree.current && worktree.prunable.is_none()
 }
 
 /// The main work tree and the open one cannot be removed.

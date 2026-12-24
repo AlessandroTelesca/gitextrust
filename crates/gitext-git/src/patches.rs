@@ -17,6 +17,7 @@ use std::io::{BufRead, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use crate::discover::require_work_tree;
 use crate::error::Result;
 use crate::patch::{FilePatch, split_patch};
 use crate::path;
@@ -169,6 +170,7 @@ pub fn apply_diff(
     context: &RemoteContext,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<RemoteResult> {
+    require_work_tree(runner)?;
     let mut args: Vec<OsString> = vec!["apply".into()];
     if ignore_whitespace {
         args.push("--ignore-whitespace".into());

@@ -330,6 +330,16 @@ fn read_work_state(
     info: &RepoInfo,
     paths: &OnceLock<OperationPaths>,
 ) -> WorkState {
+    // A bare repository has no status, stash or operation, only the configured user.
+    if info.is_bare() {
+        return WorkState {
+            status: Err(String::new()),
+            user: read_user(runner),
+            stashes: None,
+            autostash: false,
+            operation: None,
+        };
+    }
     let operation = read_operation(runner, paths);
     WorkState {
         status: status(runner, &StatusOptions::default()).map_err(|e| e.to_string()),
@@ -494,6 +504,8 @@ impl RepoView {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let runner = info.runner();
+        // The rows are about the working directory and the index.
+        let show_artificial = show_artificial && !info.is_bare();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (_, rx) = mpsc::channel();
         let browse = Browse::new(runner.clone(), Arc::clone(&wake));
@@ -801,6 +813,7 @@ impl RepoView {
 
     /// Show or hide the working directory and commit index rows.
     pub(crate) fn set_show_artificial(&mut self, show: bool) {
+        let show = show && !self.is_bare();
         if self.show_artificial != show {
             self.show_artificial = show;
             self.reload();
@@ -839,11 +852,10 @@ impl RepoView {
 
     /// Display name of the repository (its directory name).
     pub fn name(&self) -> String {
-        self.info
-            .work_tree
-            .file_name()
+        let root = self.info.root();
+        root.file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.info.work_tree.display().to_string())
+            .unwrap_or_else(|| root.display().to_string())
     }
 
     /// The checked out branch, or `HEAD` text for a detached head, once the refs are known.
@@ -1037,9 +1049,14 @@ impl RepoView {
         Arc::clone(&self.wake)
     }
 
-    /// Path of the working tree.
-    pub fn work_tree(&self) -> PathBuf {
-        self.info.work_tree.clone()
+    /// The folder of the repository: the working tree, or a bare repository itself.
+    pub fn root(&self) -> PathBuf {
+        self.info.root().to_owned()
+    }
+
+    /// Whether the repository has no working directory (see `bare`).
+    pub fn is_bare(&self) -> bool {
+        self.info.is_bare()
     }
 }
 

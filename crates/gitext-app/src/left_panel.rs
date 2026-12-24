@@ -1218,9 +1218,9 @@ pub(crate) fn show(ui: &mut Ui, view: &RepoView, actions: &mut Vec<Action>) -> O
     let state_id = ui.make_persistent_id("repo_objects_tree_state");
     let tree_id = ui.make_persistent_id("repo_objects_tree_focus");
     let mut st: TreeState = ui.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
-    if st.repo != view.info.work_tree {
+    if st.repo != view.info.root() {
         st = TreeState {
-            repo: view.info.work_tree.clone(),
+            repo: view.info.root().to_owned(),
             // As GE shows them the first time.
             collapsed: HashSet::from([STASHES_KEY.to_owned()]),
             ..TreeState::default()

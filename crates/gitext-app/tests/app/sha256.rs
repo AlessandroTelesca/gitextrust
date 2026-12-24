@@ -6,7 +6,8 @@ use crate::support::*;
 
 #[test]
 fn history_diff_staging_and_committing() {
-    let dir = make_commit_repo_of("sha256", "sha256");
+    let _format = Sha256::on();
+    let dir = make_commit_repo("sha256");
     std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
     run(&dir, &["commit", "-q", "-a", "-m", "Change"]);
     let parent = run(&dir, &["rev-parse", "HEAD"]);

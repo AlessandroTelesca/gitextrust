@@ -5,6 +5,7 @@ use gitext_git::ResetScope;
 use gitext_ui::Icon;
 
 use crate::artificial::is_artificial;
+use crate::bare;
 use crate::branch_ops::BranchCommand;
 use crate::discard_ops::DiscardCommand;
 use crate::ops::{self, OpCommand};
@@ -21,20 +22,21 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
         .repo
         .as_ref()
         .and_then(|r| r.refs.as_ref()?.head.branch_short_name().map(str::to_owned));
-    let commit = menu_item(
+    let commit = bare::menu_item(
         ui,
         Some(Icon::CommitClean),
         "Commit...",
         Some("Ctrl+Space"),
         has_repo,
+        Action::OpenCommit.needs_work_tree(),
     );
     if commit.clicked() {
         actions.push(Action::OpenCommit);
         ui.close();
     }
-    let undo = menu_item(ui, None, "Undo last commit...", None, has_repo);
-    if undo.clicked() {
-        let undo = OpCommand::Discard(DiscardCommand::UndoLastCommit);
+    let undo = OpCommand::Discard(DiscardCommand::UndoLastCommit);
+    let text = "Undo last commit...";
+    if bare::menu_item(ui, None, text, None, has_repo, undo.needs_work_tree()).clicked() {
         actions.push(Action::Operation(undo));
         ui.close();
     }
@@ -62,15 +64,17 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
         ("Reset changes...", DiscardCommand::Reset(ResetScope::All)),
         ("Clean working directory...", DiscardCommand::Clean),
     ] {
-        if menu_item(ui, None, text, None, has_repo).clicked() {
-            actions.push(Action::Operation(OpCommand::Discard(command)));
+        let command = OpCommand::Discard(command);
+        if bare::menu_item(ui, None, text, None, has_repo, command.needs_work_tree()).clicked() {
+            actions.push(Action::Operation(command));
             ui.close();
         }
     }
     stub_entries(ui, &[SEP]);
     let mut branch = |ui: &mut Ui, icon, text, shortcut, command: Option<BranchCommand>| {
         let enabled = has_repo && command.is_some();
-        if menu_item(ui, icon, text, shortcut, enabled).clicked()
+        let needs = command.as_ref().is_some_and(BranchCommand::needs_work_tree);
+        if bare::menu_item(ui, icon, text, shortcut, enabled, needs).clicked()
             && let Some(command) = command
         {
             actions.push(Action::Branch(command));

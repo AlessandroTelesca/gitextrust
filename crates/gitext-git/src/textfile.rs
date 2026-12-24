@@ -18,6 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::atomic_write::{link_target, replace_file};
+use crate::discover::require_work_tree;
 use crate::error::{GitError, Result};
 use crate::path;
 use crate::remote::git_paths;
@@ -39,6 +40,9 @@ pub enum GitTextFile {
 
 /// Where the file is, whether it exists or not. The runner must be rooted at the work tree.
 pub fn git_text_file_path(runner: &GitRunner, file: GitTextFile) -> Result<PathBuf> {
+    if file != GitTextFile::InfoExclude {
+        require_work_tree(runner)?;
+    }
     let name = match file {
         GitTextFile::GitIgnore => ".gitignore",
         GitTextFile::GitAttributes => ".gitattributes",

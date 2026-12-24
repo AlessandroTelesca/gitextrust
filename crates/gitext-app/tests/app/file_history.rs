@@ -17,7 +17,7 @@ fn file_history_window_follows_the_rename_and_shows_each_revision() {
     click(&mut h, Role::Tab, "Diff");
     pick_from_menu(&mut h, Role::ListItem, JOURNAL, "File history");
 
-    let work_tree = h.state().repo().unwrap().work_tree();
+    let work_tree = h.state().repo().unwrap().root();
     let title = format!("File History - {JOURNAL} - {}", work_tree.display());
     assert_eq!(h.state().window_titles(), std::slice::from_ref(&title));
 

@@ -11,6 +11,7 @@ use gitext_git::{GitRef, ObjectId, RefKind, Revision};
 use gitext_ui::{Icon, widgets};
 
 use crate::Action;
+use crate::bare;
 use crate::branch_ops::BranchCommand;
 use crate::copy_menu;
 use crate::ops::{self, OpCommand};
@@ -31,8 +32,10 @@ fn entry(
     actions: &mut Vec<Action>,
     command: impl FnOnce() -> BranchCommand,
 ) {
-    if menu_item(ui, Some(icon), text, shortcut, true).clicked() {
-        actions.push(Action::Branch(command()));
+    let command = command();
+    let needs = command.needs_work_tree();
+    if bare::menu_item(ui, Some(icon), text, shortcut, true, needs).clicked() {
+        actions.push(Action::Branch(command));
         ui.close();
     }
 }
@@ -86,8 +89,13 @@ fn delete_remote(r: &GitRef) -> Action {
 /// The commit's "Rebase current branch on": right away, to the todo list, or with the dialog.
 fn rebase_submenu(ui: &mut Ui, id: ObjectId, onto: Option<String>, actions: &mut Vec<Action>) {
     let text = "Rebase current branch on";
-    let Some(onto) = onto else {
-        return disabled_submenu(ui, Some(Icon::Rebase), text);
+    let bare = bare::blocks(ui.ctx(), true);
+    let Some(onto) = onto.filter(|_| !bare) else {
+        let row = disabled_submenu(ui, Some(Icon::Rebase), text);
+        if bare {
+            row.on_hover_text(bare::REASON);
+        }
+        return;
     };
     submenu(ui, Some(Icon::Rebase), text, |ui| {
         let start = |mode| {
@@ -153,7 +161,14 @@ pub(crate) fn revision_menu(
 
     copy_menu::revision_submenu(ui, rev, message);
     menu_separator(ui);
-    if !others.is_empty() || !remotes.is_empty() {
+    // Submenus of nothing but what wants a working directory are greyed as a whole.
+    let bare = bare::blocks(ui.ctx(), true);
+    if bare {
+        let checkout = (Icon::BranchCheckout, "Checkout branch...");
+        for (icon, text) in [checkout, (Icon::Merge, "Merge into current branch...")] {
+            disabled_submenu(ui, Some(icon), text).on_hover_text(bare::REASON);
+        }
+    } else if !others.is_empty() || !remotes.is_empty() {
         submenu(ui, Some(Icon::BranchCheckout), "Checkout branch...", |ui| {
             long_list(ui, others.len() + remotes.len(), |ui| {
                 for r in &others {
@@ -183,7 +198,7 @@ pub(crate) fn revision_menu(
         .filter(|r| r.kind == RefKind::Tag && clicked.is_none_or(|name| r.short_name() == name))
         .chain(others.iter().chain(&remotes).copied())
         .collect();
-    if !targets.is_empty() || !holds_current {
+    if !bare && (!targets.is_empty() || !holds_current) {
         merge_entry(ui, id, &targets, actions);
     }
     // As GE: the first of its tags and other branches, else the commit unless HEAD is on it.

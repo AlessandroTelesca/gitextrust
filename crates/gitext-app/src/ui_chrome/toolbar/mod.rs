@@ -6,6 +6,7 @@ use gitext_ui::{Icon, widgets};
 
 use super::filter_strip::filter_strip;
 use crate::artificial::commit_button;
+use crate::bare;
 use crate::repo::RepoView;
 use crate::{Action, GitExtApp, stash_menu, worktree_menu};
 
@@ -31,7 +32,7 @@ use work_dir::work_dir_button;
 pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let has_repo = app.repo.is_some();
     let work_dir = app.repo.as_ref().map(|r| {
-        let tree = &r.info.work_tree;
+        let tree = r.info.root();
         let short = tree.file_name().map_or_else(
             || tree.display().to_string(),
             |n| n.to_string_lossy().into(),
@@ -50,7 +51,7 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(has_repo, |ui| {
             submodules_button(ui);
-            let worktrees = app.repo.as_ref().map(|r| r.info.work_tree.as_path());
+            let worktrees = app.repo.as_ref().map(|r| r.info.root());
             let worktrees = worktrees.and_then(|w| app.manage.worktrees.list(w));
             worktree_menu::toolbar_button(ui, worktrees, actions);
             if let Some((short, full)) = work_dir.as_ref() {
@@ -67,14 +68,22 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             pull_button(ui, app.remotes.prefs.default_pull, one_remote, actions);
             let tracking = app.repo.as_ref().and_then(RepoView::current_tracking);
             push_button(ui, tracking, actions);
-            let tooltip = "Commit (Ctrl+Space)";
-            let (icon, text) = commit_button(app.repo.as_ref().and_then(RepoView::status));
-            if widgets::toolbar_button_text(ui, icon, &text, tooltip).clicked() {
-                actions.push(Action::OpenCommit);
-            }
-            let count = app.stash.prefs().show_count;
-            let count = app.repo.as_ref().filter(|_| count).map(|r| r.stashes.len());
-            stash_menu::toolbar_button(ui, count, actions);
+            // Commit and stash need the working directory.
+            let bare = app.repo.as_ref().is_some_and(RepoView::is_bare);
+            ui.add_enabled_ui(has_repo && !bare, |ui| {
+                let tooltip = "Commit (Ctrl+Space)";
+                let (icon, text) = commit_button(app.repo.as_ref().and_then(RepoView::status));
+                let commit = widgets::toolbar_button_text(ui, icon, &text, tooltip);
+                if commit.clicked() {
+                    actions.push(Action::OpenCommit);
+                }
+                if bare {
+                    commit.on_disabled_hover_text(bare::REASON);
+                }
+                let count = app.stash.prefs().show_count;
+                let count = app.repo.as_ref().filter(|_| count).map(|r| r.stashes.len());
+                stash_menu::toolbar_button(ui, count, actions);
+            });
         });
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(has_repo, shell_buttons);

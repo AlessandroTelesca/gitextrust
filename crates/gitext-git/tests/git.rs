@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use gitext_git::{
     Blame, BlameOptions, CancelToken, ChangeStatus, ChangedFile, CommandCache, DiffBase, DiffSpec,
-    EntryKind, FileDiff, FileHistory, FilePatch, FileRevision, GitError, GitRunner, HistoryOptions,
-    IgnoreWhitespace, LineKind, LogEvent, LogOptions, LogReader, LogTask, ObjectFormat, ObjectId,
-    PatchOptions, RefKind, RefsSnapshot, Revision, SortOrder, TreeEntry, blame, changed_files,
-    discover, file_diff, file_history, is_binary, list_tree, read_blob, read_file, read_revision,
+    EntryKind, FileDiff, FileHistory, FilePatch, FileRevision, GitError, GitRunner, GitTextFile,
+    HistoryOptions, IgnoreWhitespace, LineKind, LogEvent, LogOptions, LogReader, LogTask,
+    ObjectFormat, ObjectId, PatchOptions, RefKind, RefsSnapshot, Revision, SortOrder, TreeEntry,
+    blame, changed_files, discover, file_diff, file_history, is_binary, list_tree, read_blob,
+    read_file, read_revision,
 };
 
 #[path = "git/archive.rs"]
@@ -505,7 +506,8 @@ fn discovery_normal_subdirectory_and_non_repo() {
     std::fs::create_dir_all(r.path().join("a/b")).unwrap();
     for start in [r.path().to_owned(), r.path().join("a/b")] {
         let info = discover(&start).unwrap();
-        assert_eq!(canon(&info.work_tree), canon(r.path()));
+        assert_eq!(canon(info.root()), canon(r.path()));
+        assert!(!info.is_bare());
         assert_eq!(canon(&info.git_dir), canon(&r.path().join(".git")));
         assert_eq!(info.git_dir, info.common_dir);
         assert!(!info.is_linked_worktree());
@@ -547,7 +549,7 @@ fn a_line_break_in_a_path_does_not_lead_to_another_repository() {
     }
     git(&main, &["commit", "-q", "--allow-empty", "-m", "one"]);
     let info = discover(&main).unwrap();
-    assert_eq!(info.work_tree, main);
+    assert_eq!(info.root(), main);
     assert_eq!(info.git_dir, main.join(".git"));
     assert_eq!(info.common_dir, main.join(".git"));
 
@@ -556,7 +558,7 @@ fn a_line_break_in_a_path_does_not_lead_to_another_repository() {
         &["worktree", "add", "-q", linked.to_str().unwrap(), "-b", "w"],
     );
     let info = discover(&linked).unwrap();
-    assert_eq!(info.work_tree, linked);
+    assert_eq!(info.root(), linked);
     assert_eq!(info.common_dir, main.join(".git"));
     // The files of a merge are found in its git directory, whose path has the line break.
     git(&main, &["commit", "-q", "--allow-empty", "-m", "two"]);
@@ -584,7 +586,7 @@ fn discovery_linked_worktree_and_bare() {
     ]);
     let info = discover(&wt).unwrap();
     assert!(info.is_linked_worktree());
-    assert_eq!(canon(&info.work_tree), canon(&wt));
+    assert_eq!(canon(info.root()), canon(&wt));
     assert_eq!(canon(&info.common_dir), canon(&r.path().join(".git")));
     assert!(canon(&info.git_dir).starts_with(canon(&r.path().join(".git/worktrees"))));
     // The worktree's own HEAD is its branch.
@@ -593,10 +595,26 @@ fn discovery_linked_worktree_and_bare() {
 
     let bare = holder.path().join("bare.git");
     r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
-    match discover(&bare) {
-        Err(GitError::BareRepository { git_dir }) => assert_eq!(canon(&git_dir), canon(&bare)),
-        other => panic!("expected BareRepository, got {other:?}"),
+    for start in [bare.clone(), bare.join("refs/heads")] {
+        let info = discover(&start).unwrap();
+        assert!(info.is_bare() && !info.is_linked_worktree());
+        assert_eq!(info.work_tree, None);
+        assert_eq!(canon(info.root()), canon(&bare));
+        assert_eq!(canon(&info.common_dir), canon(&bare));
     }
+    // What writes files itself does not take the repository for a work tree.
+    let runner = discover(&bare).unwrap().runner();
+    let ignore = gitext_git::git_text_file_path(&runner, GitTextFile::GitIgnore);
+    assert!(ignore.is_err(), "{ignore:?}");
+    gitext_git::git_text_file_path(&runner, GitTextFile::InfoExclude).unwrap();
+    assert!(!bare.join(".gitignore").exists());
+    // A linked worktree of a bare repository is a work tree like any other.
+    let of_bare = holder.path().join("of-bare");
+    git_in(&bare, &["worktree", "add", "-q", of_bare.to_str().unwrap()]);
+    let info = discover(&of_bare).unwrap();
+    assert!(!info.is_bare() && info.is_linked_worktree());
+    assert_eq!(canon(info.root()), canon(&of_bare));
+    assert_eq!(canon(&info.common_dir), canon(&bare));
 }
 
 #[test]

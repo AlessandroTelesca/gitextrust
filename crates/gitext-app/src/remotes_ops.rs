@@ -379,7 +379,7 @@ impl RemotesOps {
         self.session = Some(Session {
             id: self.opened,
             runner: repo.info.runner(),
-            work_tree: repo.info.work_tree.clone(),
+            work_tree: repo.root(),
             wake: Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT)),
             dialog: None,
             busy: false,

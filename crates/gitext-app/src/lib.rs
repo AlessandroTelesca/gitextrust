@@ -43,6 +43,7 @@
 //! | `reset_changes` | "Reset changes" of those rows |
 //! | `commit_menus`, `commit_templates` | The menus of the commit dialog's message strip and "Commit message settings" |
 //! | `discard_ops` | "Reset changes" of everything, "Clean working directory", "Undo last commit" |
+//! | `bare` | what a bare repository cannot do, and how the menus show it |
 //! | `ops` | merge, cherry-pick, revert, reset and conflicts: the controllers behind one door |
 //! | `sequencer_ops` | merge, cherry-pick, revert, continue, skip and abort |
 //! | `sequencer_dialogs` | the Merge, Cherry pick and Revert dialogs |
@@ -66,6 +67,7 @@
 
 pub mod appearance;
 pub mod artificial;
+mod bare;
 pub mod bench;
 mod blame_view;
 mod branch_dialogs;
@@ -280,10 +282,6 @@ pub fn describe_open_error(path: &Path, err: &GitError) -> String {
         GitError::NotARepository { .. } => {
             format!("{} is not a git repository.", path.display())
         }
-        GitError::BareRepository { .. } => format!(
-            "{} is a bare repository. Bare repositories are not supported yet.",
-            path.display()
-        ),
         GitError::Spawn { source, .. } => format!(
             "git could not be started: {source}\n\nInstall git (version 2.31 or newer) and make sure it is on the PATH."
         ),
@@ -293,6 +291,18 @@ pub fn describe_open_error(path: &Path, err: &GitError) -> String {
         GitError::Failed { stderr, .. } if stderr.contains("path-format") => {
             "The installed git is too old. GitExtRust needs git 2.31 or newer.".to_owned()
         }
+        // git's two refusals to use a repository it can see (`safe.*` of git-config).
+        GitError::Failed { stderr, .. } if stderr.contains("dubious ownership") => format!(
+            "git refuses to open {}: it belongs to another user, and it is not in git's \
+             safe.directory setting.\n\n{stderr}",
+            path.display()
+        ),
+        GitError::Failed { stderr, .. } if stderr.contains("safe.bareRepository") => format!(
+            "git refuses to open the bare repository {}: the setting safe.bareRepository is \
+             \"explicit\".\n\nTo open bare repositories, set it to \"all\":\n    git config \
+             --global safe.bareRepository all",
+            path.display()
+        ),
         other => format!("Cannot open {}: {other}", path.display()),
     }
 }
@@ -466,7 +476,7 @@ impl GitExtApp {
     fn open_repo(&mut self, ctx: &Context, path: &Path, report: bool) {
         match discover(path) {
             Ok(info) => {
-                self.recent.push(&info.work_tree);
+                self.recent.push(info.root());
                 let wake_ctx = ctx.clone();
                 // Always the root: `request_repaint` from a thread would hit whichever window is
                 // being drawn at that moment.
@@ -518,12 +528,16 @@ impl GitExtApp {
             if self.manage_blocks(&action) {
                 continue;
             }
+            // Whatever a key, a double click or a menu asked for (`bare`).
+            if self.repo.as_ref().is_some_and(RepoView::is_bare) && action.needs_work_tree() {
+                continue;
+            }
             match action {
                 Action::OpenDialog => {
                     let start = self
                         .repo
                         .as_ref()
-                        .and_then(|r| r.info.work_tree.parent().map(Path::to_path_buf))
+                        .and_then(|r| r.info.root().parent().map(Path::to_path_buf))
                         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
                         .unwrap_or_else(|| PathBuf::from("/"));
                     let dialog = OpenDialog::new(&start)
@@ -907,7 +921,7 @@ impl GitExtApp {
         let regained = focused && !self.was_focused;
         self.was_focused = focused;
         if let Some(r) = &mut self.repo {
-            let mine = |committed: bool| written.contains(&(r.info.work_tree.clone(), committed));
+            let mine = |committed: bool| written.contains(&(r.info.root().to_owned(), committed));
             if mine(true) {
                 r.reload_after_commit();
             } else if (mine(false) || regained) && !self.ops.is_previewing() {
@@ -916,21 +930,19 @@ impl GitExtApp {
             r.pump();
         }
         self.poll_manage(&ctx);
-        self.ops
-            .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
+        self.ops.retain(self.repo.as_ref().map(|r| r.info.root()));
         let outcome = self.ops.poll();
         self.after_operation(&ctx, outcome);
-        self.reset
-            .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
+        self.reset.retain(self.repo.as_ref().map(|r| r.info.root()));
         self.branches
-            .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
+            .retain(self.repo.as_ref().map(|r| r.info.root()));
         let outcome = self.branches.poll();
         self.after_branch_action(&ctx, outcome);
         self.remotes
-            .retain(self.repo.as_ref().map(|r| r.info.work_tree.as_path()));
+            .retain(self.repo.as_ref().map(|r| r.info.root()));
         let outcome = self.remotes.poll();
         self.after_remote_action(&ctx, outcome);
-        let work_tree = self.repo.as_ref().map(|r| r.info.work_tree.as_path());
+        let work_tree = self.repo.as_ref().map(|r| r.info.root());
         self.stash.retain(work_tree);
         self.tags.retain(work_tree);
         let outcome = self.stash.poll();
@@ -957,6 +969,7 @@ impl GitExtApp {
             }
         });
 
+        bare::set_shown(&ctx, self.repo.as_ref().is_some_and(RepoView::is_bare));
         let mut actions = Vec::new();
         self.shortcuts(&ctx, &mut actions);
 
@@ -1055,7 +1068,7 @@ impl GitExtApp {
                 OpenOutcome::Pending => false,
                 OpenOutcome::Cancelled => true,
                 OpenOutcome::Chosen(info) => {
-                    actions.push(Action::OpenPath(info.work_tree));
+                    actions.push(Action::OpenPath(info.root().to_owned()));
                     true
                 }
             },
@@ -1130,4 +1143,27 @@ pub fn run(options: AppOptions) -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gits_refusals_of_a_repository_are_explained() {
+        let explain = |stderr: &str| {
+            let refused = GitError::Failed {
+                args: "rev-parse".into(),
+                code: Some(128),
+                stderr: stderr.into(),
+            };
+            describe_open_error(Path::new("/r"), &refused)
+        };
+        let owned = explain("fatal: detected dubious ownership in repository at '/r'");
+        assert!(owned.contains("safe.directory setting"), "{owned}");
+        let bare =
+            explain("fatal: cannot use bare repository '/r' (safe.bareRepository is 'explicit')");
+        assert!(bare.contains("safe.bareRepository all"), "{bare}");
+        assert!(explain("fatal: other").starts_with("Cannot open /r: "));
+    }
 }

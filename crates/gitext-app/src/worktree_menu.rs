@@ -83,7 +83,7 @@ fn worktree_item(ui: &mut Ui, worktree: &Worktree, actions: &mut Vec<Action>) {
     if worktree.current {
         text += " — open";
     }
-    let enabled = !worktree.current && !worktree.bare && worktree.prunable.is_none();
+    let enabled = !worktree.current && worktree.prunable.is_none();
     let icon = (!worktree.current).then_some(Icon::Worktree);
     let row = menu_item(ui, icon, &text, None, enabled)
         .on_hover_text(worktree.path.display().to_string());

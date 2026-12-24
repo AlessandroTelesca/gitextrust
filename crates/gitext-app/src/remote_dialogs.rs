@@ -12,6 +12,7 @@ use gitext_git::{ForceMode, TagMode};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
+use crate::bare::{self, without_work_tree};
 use crate::branch_dialogs::{
     COMBO_ARROW_WIDTH, combo_arrow, combo_box, default_button, error_line, group, labeled,
 };
@@ -256,6 +257,12 @@ impl PullDialog {
             PullAction::OpenDialog => prefs.default_pull,
             action => action,
         };
+        // A bare repository can only fetch (`bare`).
+        let action = if data.bare {
+            without_work_tree(action)
+        } else {
+            action
+        };
         let mut remote = Self::default_remote(data);
         let (mode, prune) = match action {
             PullAction::Rebase => (PullAction::Rebase, false),
@@ -270,6 +277,8 @@ impl PullDialog {
             }
             PullAction::Merge | PullAction::OpenDialog => (PullAction::Merge, false),
         };
+        // Also for "nothing to do" as the default action.
+        let mode = if data.bare { PullAction::Fetch } else { mode };
         let local_branch = if mode == PullAction::Fetch {
             String::new()
         } else {
@@ -408,7 +417,8 @@ impl PullDialog {
         group(ui, "Merge options", |ui| {
             let all = self.all();
             let mut action = self.action;
-            ui.add_enabled_ui(!all, |ui| {
+            let bare = self.data.bare;
+            let merges = ui.add_enabled_ui(!all && !bare, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(icons::image(ui.ctx(), Icon::Merge));
                     widgets::radio_value(
@@ -429,6 +439,9 @@ impl PullDialog {
                     );
                 });
             });
+            if bare {
+                merges.response.on_hover_text(bare::REASON);
+            }
             widgets::radio_value(
                 ui,
                 &mut action,
@@ -473,14 +486,20 @@ impl PullDialog {
                         .min_size(vec2(124.0, metrics::DIALOG_BUTTON_HEIGHT));
                 submit |= ui.add(button).clicked();
                 ui.add_space(8.0);
-                ui.checkbox(&mut self.autostash, "Auto stash");
+                let bare = self.data.bare;
+                ui.add_enabled(
+                    !bare,
+                    egui::Checkbox::new(&mut self.autostash, "Auto stash"),
+                )
+                .on_disabled_hover_text(bare::REASON);
                 for (text, width, click) in [
                     ("Stash changes", 132.0, DialogOutcome::StashChanges),
                     ("Solve conflicts", 141.0, DialogOutcome::SolveConflicts),
                 ] {
                     let button = egui::Button::new(text)
                         .min_size(vec2(width, metrics::DIALOG_BUTTON_HEIGHT));
-                    if ui.add(button).clicked() {
+                    let button = ui.add_enabled(!bare, button);
+                    if button.on_disabled_hover_text(bare::REASON).clicked() {
                         clicked = Some(click);
                     }
                 }

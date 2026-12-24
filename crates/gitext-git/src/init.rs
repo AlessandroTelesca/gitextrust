@@ -16,8 +16,7 @@ pub enum RepositoryKind {
     /// With a work tree.
     #[default]
     Personal,
-    /// GE's "Central repository, no working dir": `--bare --shared=all`. This crate cannot open
-    /// bare repositories yet.
+    /// GE's "Central repository, no working dir": `--bare --shared=all`.
     Central,
 }
 

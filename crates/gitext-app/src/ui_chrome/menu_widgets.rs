@@ -347,8 +347,8 @@ pub(crate) fn submenu<R>(
 }
 
 /// A submenu row whose submenu has nothing to offer.
-pub(crate) fn disabled_submenu(ui: &mut Ui, icon: Option<Icon>, text: &str) {
-    menu_row(ui, icon, text, None, false, true, false);
+pub(crate) fn disabled_submenu(ui: &mut Ui, icon: Option<Icon>, text: &str) -> Response {
+    menu_row(ui, icon, text, None, false, true, false)
 }
 
 /// One entry of a stub menu: icon, caption. `SEP` is a separator.

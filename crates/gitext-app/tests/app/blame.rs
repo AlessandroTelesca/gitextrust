@@ -91,7 +91,7 @@ fn blame_window_attributes_lines_and_steps_back_through_revisions() {
 #[test]
 fn both_tabs_offer_history_and_blame_by_menu_and_hotkey() {
     let (mut h, dir) = open_history_fixture("entry-points");
-    let work_tree = h.state().repo().unwrap().work_tree();
+    let work_tree = h.state().repo().unwrap().root();
     let history = |path: &str| format!("File History - {path} - {}", work_tree.display());
 
     click(&mut h, Role::Tab, "Diff");

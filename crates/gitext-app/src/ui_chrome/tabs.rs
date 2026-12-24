@@ -167,9 +167,11 @@ pub(super) fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) 
                         actions.push(Action::GoTo(id));
                     }
                 }
-                Tab::Diff => diff_tab::show(ui, &mut r.browse, r.selected, &r.info.work_tree),
+                Tab::Diff => {
+                    diff_tab::show(ui, &mut r.browse, r.selected, r.info.work_tree.as_deref())
+                }
                 Tab::FileTree => {
-                    tree_tab::show(ui, &mut r.browse, r.selected, &r.info.work_tree);
+                    tree_tab::show(ui, &mut r.browse, r.selected, r.info.work_tree.as_deref());
                 }
             }
         });

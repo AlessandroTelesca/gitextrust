@@ -110,6 +110,12 @@ fn toplevel(runner: &GitRunner) -> Result<Option<PathBuf>> {
     Ok((out.success() && !line.is_empty()).then(|| path::from_bytes(line)))
 }
 
+fn common_dir(runner: &GitRunner) -> Result<PathBuf> {
+    let out = runner.run_ok(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let line = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+    Ok(path::from_bytes(line))
+}
+
 fn canonical(path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path).ok()
 }
@@ -128,9 +134,17 @@ pub fn list_worktrees(runner: &GitRunner) -> Result<Vec<Worktree>> {
         }
         _ => return Err(failed("worktree list", &with_z)),
     };
-    let current = toplevel(runner)?.and_then(|p| canonical(&p));
+    let top = toplevel(runner)?;
+    let in_bare = top.is_none();
+    // In a bare repository there is no work tree: what is open is the repository itself.
+    let current = match top {
+        Some(top) => canonical(&top),
+        None => canonical(&common_dir(runner)?),
+    };
     for worktree in &mut worktrees {
-        worktree.current = current.is_some() && canonical(&worktree.path) == current;
+        worktree.current = (!in_bare || worktree.bare)
+            && current.is_some()
+            && canonical(&worktree.path) == current;
     }
     Ok(worktrees)
 }
@@ -427,9 +441,7 @@ fn normalized(path: &Path) -> PathBuf {
 
 /// The directory git keeps for the linked work tree at `dir`.
 fn admin_dir(runner: &GitRunner, dir: &Path) -> Result<PathBuf> {
-    let out = runner.run_ok(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-    let line = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
-    let records = path::from_bytes(line).join("worktrees");
+    let records = common_dir(runner)?.join("worktrees");
     for entry in std::fs::read_dir(&records)? {
         let admin = entry?.path();
         let Ok(link) = std::fs::read(admin.join("gitdir")) else {

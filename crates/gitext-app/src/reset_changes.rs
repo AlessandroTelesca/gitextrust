@@ -78,7 +78,7 @@ impl ResetChanges {
                 .all(|e| CommitWindow::has_new(side, std::slice::from_ref(e)));
         self.session = Some(Session {
             runner: repo.info.runner(),
-            work_tree: repo.work_tree(),
+            work_tree: repo.root(),
             state: State::Ask {
                 side,
                 has_new,

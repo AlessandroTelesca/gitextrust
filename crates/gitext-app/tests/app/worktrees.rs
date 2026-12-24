@@ -28,7 +28,7 @@ fn worktrees_of(dir: &Path) -> String {
 }
 
 fn shown_work_tree(h: &Harness<'_, GitExtApp>) -> PathBuf {
-    h.state().repo().unwrap().info.work_tree.clone()
+    h.state().repo().unwrap().root()
 }
 
 /// Open the toolbar's list of worktrees and wait until `read` says that it is the list of now.
@@ -131,7 +131,7 @@ fn worktrees_are_created_for_existing_and_new_branches() {
     assert!(worktrees_of(&dir).contains("branch refs/heads/fresh"));
     click(&mut h, Role::Button, "Yes");
     wait_for(&mut h, "the new worktree shown", |h| {
-        h.state().repo().is_some_and(|r| r.info.work_tree == fresh) && loaded(h.state())
+        h.state().repo().is_some_and(|r| r.info.root() == fresh) && loaded(h.state())
     });
     for path in [side, fresh, dir] {
         let _ = std::fs::remove_dir_all(path);
@@ -246,7 +246,7 @@ fn the_toolbar_list_prunes_and_switches_worktrees() {
     open_worktree_list(&mut h, |h| !lists_worktree(h, &gone));
     click(&mut h, Role::MenuItem, &entry);
     wait_for(&mut h, "the other worktree shown", |h| {
-        h.state().repo().is_some_and(|r| r.info.work_tree == side) && loaded(h.state())
+        h.state().repo().is_some_and(|r| r.info.root() == side) && loaded(h.state())
     });
     settle(&mut h);
 
@@ -260,7 +260,7 @@ fn the_toolbar_list_prunes_and_switches_worktrees() {
     label_with(&mut h, "Do you want to switch to the worktree?");
     click(&mut h, Role::Button, "Yes");
     wait_for(&mut h, "the main worktree shown", |h| {
-        h.state().repo().is_some_and(|r| r.info.work_tree == dir) && loaded(h.state())
+        h.state().repo().is_some_and(|r| r.info.root() == dir) && loaded(h.state())
     });
     for path in [side, dir] {
         let _ = std::fs::remove_dir_all(path);

@@ -20,9 +20,34 @@ pub(crate) const WINDOW: Vec2 = Vec2::new(923.0, 640.0);
 /// answers meanwhile, or a list that scrolls, adds more, depending on how busy the machine is.
 pub(crate) const MAX_STEPS: u64 = 64;
 
+thread_local! {
+    static SHA256: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Until dropped, the repositories this test makes with [`git`] are SHA-256 ones: for the
+/// tests that run once more against those.
+pub(crate) struct Sha256;
+
+impl Sha256 {
+    pub(crate) fn on() -> Sha256 {
+        SHA256.set(true);
+        Sha256
+    }
+}
+
+impl Drop for Sha256 {
+    fn drop(&mut self) {
+        SHA256.set(false);
+    }
+}
+
 /// Run git in `dir` with a hermetic environment and fixed identity.
 pub(crate) fn git(dir: &Path, date: &str, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    if SHA256.get() {
+        command.env("GIT_DEFAULT_HASH", "sha256");
+    }
+    let out = command
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -61,7 +86,10 @@ thread_local! {
 
 /// A path for a temporary folder of this test.
 pub(crate) fn temp_path(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("gitextrust-app-{name}-{}", std::process::id()));
+    // A test that runs once more with SHA-256 has folders of its own.
+    let format = if SHA256.get() { "-sha256" } else { "" };
+    let name = format!("gitextrust-app-{name}{format}-{}", std::process::id());
+    let path = std::env::temp_dir().join(name);
     LEFTOVERS.with(|left| left.0.borrow_mut().push(path.clone()));
     path
 }
@@ -353,14 +381,8 @@ pub(crate) fn staged_names(dir: &Path) -> Vec<String> {
 /// One commit with `a.txt`, `gone.txt` and `noeol.txt`. The app's git reads the user's
 /// configuration, so what matters is set in the repository.
 pub(crate) fn make_commit_repo(name: &str) -> PathBuf {
-    make_commit_repo_of(name, "sha1")
-}
-
-/// [`make_commit_repo`] with the object format `format` (`sha1` or `sha256`).
-pub(crate) fn make_commit_repo_of(name: &str, format: &str) -> PathBuf {
     let dir = temp_dir(name);
-    let format = format!("--object-format={format}");
-    run(&dir, &["init", "-q", "-b", "main", &format]);
+    run(&dir, &["init", "-q", "-b", "main"]);
     for (key, value) in [
         ("user.name", "Grace Hopper"),
         ("user.email", "grace@example.com"),

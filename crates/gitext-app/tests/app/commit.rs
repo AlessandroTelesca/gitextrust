@@ -62,7 +62,7 @@ fn commit_dialog_opens_from_toolbar_menu_and_hotkey_and_lists_the_files() {
 
     open_commit_dialog(&mut h);
     wait_files(&mut h, &["a.txt", "gone.txt", "new.txt"], &["noeol.txt"]);
-    let work_tree = h.state().repo().unwrap().work_tree();
+    let work_tree = h.state().repo().unwrap().root();
     let title = format!("Commit to main ({})", work_tree.display());
     assert_eq!(h.state().window_titles(), std::slice::from_ref(&title));
     h.get_by_label("Grace Hopper <grace@example.com>");

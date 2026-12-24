@@ -45,8 +45,13 @@ pub const REPOSITORY_URL: &str = "https://github.com/AlessandroTelesca/gitextrus
 pub struct DirEntry {
     /// Folder name.
     pub name: String,
-    /// Whether it contains a `.git`.
+    /// Whether it contains a `.git` or looks like a bare repository.
     pub is_repo: bool,
+}
+
+/// `HEAD`, `objects/` and `refs/`: what git itself looks for. Only for the icon of the list.
+fn looks_bare(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
 }
 
 /// Sub-folders of `dir` whose names start with `prefix` (hidden folders only when the prefix
@@ -65,7 +70,7 @@ pub fn list_dirs(dir: &Path, prefix: &str) -> Vec<DirEntry> {
             }
             let path = e.path();
             path.is_dir().then(|| DirEntry {
-                is_repo: path.join(".git").exists(),
+                is_repo: path.join(".git").exists() || looks_bare(&path),
                 name,
             })
         })

@@ -11,10 +11,8 @@ use gitext_ui::Icon;
 use gitext_ui::theme::metrics;
 
 use crate::stash_ops::{Outcome, StashCommand, StashRequest, StashStart};
-use crate::ui_chrome::{
-    SPLIT_ARROW_WIDTH, menu_item, menu_separator, paint_split_button, popup_style,
-};
-use crate::{Action, Dialog, GitExtApp};
+use crate::ui_chrome::{SPLIT_ARROW_WIDTH, menu_separator, paint_split_button, popup_style};
+use crate::{Action, Dialog, GitExtApp, bare};
 
 const STASH: &str = "Ctrl+Alt+Up";
 const STASH_STAGED: &str = "Ctrl+Shift+Alt+Up";
@@ -28,7 +26,8 @@ fn entry(
     command: StashCommand,
     actions: &mut Vec<Action>,
 ) {
-    if menu_item(ui, icon, text, shortcut, true).clicked() {
+    // Every stash command wants the working directory.
+    if bare::menu_item(ui, icon, text, shortcut, true, true).clicked() {
         actions.push(Action::Stash(command));
         ui.close();
     }
@@ -72,6 +71,10 @@ pub(crate) fn toolbar_button(ui: &mut Ui, count: Option<usize>, actions: &mut Ve
     if main.clicked() {
         actions.push(Action::Stash(StashCommand::Window(StashStart::Newest)));
     }
+    if bare::blocks(ui.ctx(), true) {
+        main.on_disabled_hover_text(bare::REASON);
+        arrow.clone().on_disabled_hover_text(bare::REASON);
+    }
     Popup::menu(&arrow).style(popup_style).show(|ui| {
         let stash = Some(Icon::Stash);
         entry(
@@ -105,7 +108,8 @@ pub(crate) fn toolbar_button(ui: &mut Ui, count: Option<usize>, actions: &mut Ve
 
 /// "Manage stashes..." of the Commands menu.
 pub(crate) fn commands_item(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
-    if menu_item(ui, Some(Icon::Stash), "Manage stashes...", None, has_repo).clicked() {
+    let text = "Manage stashes...";
+    if bare::menu_item(ui, Some(Icon::Stash), text, None, has_repo, true).clicked() {
         actions.push(Action::Stash(StashCommand::Window(StashStart::Newest)));
         ui.close();
     }
@@ -208,7 +212,7 @@ impl GitExtApp {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint_of(ViewportId::ROOT))
         };
-        let (runner, work_tree) = (r.info.runner(), r.info.work_tree.clone());
+        let (runner, work_tree) = (r.info.runner(), r.root());
         let outcome = self.stash.run(runner, work_tree, wake, request);
         self.after_stash(ctx, outcome);
     }

@@ -498,3 +498,53 @@ fn file_history_shows_the_full_history_and_simplifies_merges() {
     let text = std::fs::read_to_string(conf.join("filter.txt")).unwrap();
     assert!(text.contains("full_history=yes") && text.contains("simplify_merges=yes"));
 }
+
+#[test]
+fn the_filters_work_in_a_sha256_repository() {
+    let _format = Sha256::on();
+    each_toolbar_filter_lists_what_git_log_lists();
+    a_filtered_list_keeps_the_graph_and_the_selection();
+    the_advanced_filter_combines_its_fields();
+    file_history_shows_the_full_history_and_simplifies_merges();
+
+    // A full hash, of 64 digits, names a commit in the branch filter.
+    let (mut h, dir) = open("filter-sha256");
+    let id = run(&dir, &["rev-parse", "v0.1"]);
+    assert_eq!(id.len(), 64);
+    enter(&mut h, "Branch filter", &id);
+    assert!(h.state().message_text().is_none());
+    assert_eq!(listed(&h), ["Add readme", "Initial commit"]);
+}
+
+#[test]
+fn the_filters_work_in_a_bare_repository() {
+    let source = make_filter_fixture("filter-bare");
+    let dir = temp_path("filter-bare-git");
+    let _ = std::fs::remove_dir_all(&dir);
+    let to = dir.to_str().unwrap();
+    run(&source, &["clone", "-q", "--bare", ".", to]);
+    let mut h = open_app(&dir);
+    wait_until(&mut h, "the history", loaded);
+    h.run();
+    let everything = log_all(&dir, &[]);
+    assert_eq!(listed(&h), everything);
+
+    enter(&mut h, "Revision filter", "feature");
+    assert_eq!(listed(&h), log_all(&dir, &["-i", "--grep=feature"]));
+    assert!(listed(&h).len() < everything.len());
+    enter(&mut h, "Revision filter", "no such text");
+    assert!(listed(&h).is_empty());
+    // No working directory rows to stay.
+    assert_eq!(h.state().repo().unwrap().graph.count(), 0);
+    enter(&mut h, "Revision filter", "");
+    assert_eq!(listed(&h), everything);
+
+    let side = run(&dir, &["rev-parse", "side"]);
+    enter(&mut h, "Branch filter", &side);
+    assert_eq!(listed(&h), log(&dir, &[&side]));
+    chord(&mut h, Key::U, true);
+    assert_eq!(listed(&h), log(&dir, &["HEAD"]));
+    chord(&mut h, Key::A, true);
+    chord(&mut h, Key::S, true);
+    assert_eq!(listed(&h), log_all(&dir, &["--first-parent"]));
+}

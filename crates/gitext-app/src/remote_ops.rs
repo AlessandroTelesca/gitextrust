@@ -87,7 +87,10 @@ impl RemoteCommand {
 /// What the dialogs and the decisions need to know about the repository, read before they open.
 #[derive(Debug, Default)]
 pub(crate) struct RemoteData {
+    /// The folder of the repository (the repository itself if it is bare).
     pub(crate) work_tree: PathBuf,
+    /// No working directory: a pull can only fetch.
+    pub(crate) bare: bool,
     pub(crate) remotes: Vec<Remote>,
     /// Local branches, then remote-tracking branches.
     pub(crate) branches: Vec<BranchInfo>,
@@ -102,6 +105,9 @@ pub(crate) struct RemoteData {
 
 impl RemoteData {
     fn load(runner: &GitRunner, work_tree: &Path) -> Result<Self, GitError> {
+        // "false" in a linked work tree of a bare repository.
+        let bare = runner.run_ok(["rev-parse", "--is-bare-repository"])?;
+        let bare = bare.stdout.starts_with(b"true");
         let lines = |args: &[&str]| -> Result<Vec<String>, GitError> {
             let out = runner.run(args)?;
             Ok(out.stdout_lossy().lines().map(str::to_owned).collect())
@@ -132,6 +138,7 @@ impl RemoteData {
             .collect();
         Ok(Self {
             work_tree: work_tree.to_owned(),
+            bare,
             remotes: list_remotes(runner)?,
             branches: list_branches(runner)?,
             current,
@@ -1011,7 +1018,7 @@ impl RemoteOps {
     ) -> Outcome {
         let wake_ctx = ctx.clone();
         let wake: Wake = Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT));
-        let out = self.run_on(repo.info.runner(), repo.work_tree(), wake, command);
+        let out = self.run_on(repo.info.runner(), repo.root(), wake, command);
         ctx.request_repaint();
         out
     }
@@ -1596,7 +1603,11 @@ impl RemoteOps {
                 } else if done.rejected {
                     // One pull and push without asking: where git pushes need not be where it
                     // pulls from (`pushurl`), and then this would go round for ever.
+                    // A bare repository cannot pull: of the remembered answers only "stop"
+                    // holds there.
+                    let bare = session.data.bare;
                     let saved = self.prefs.on_rejected;
+                    let saved = saved.filter(|&a| !bare || a == RejectedAction::Stop);
                     match saved.filter(|_| !plan.retried && !session.amended) {
                         Some(action) => self.pull_and_push(plan, action, done.merge_commit, out),
                         None => {
@@ -1746,7 +1757,7 @@ impl RemoteOps {
         if hold {
             ctx.request_repaint();
         } else if let Some(question) = &mut session.question {
-            answer = ask(ctx, question, self.prefs.default_pull);
+            answer = ask(ctx, question, self.prefs.default_pull, session.data.bare);
         } else {
             self.runner.show_prompt(ctx);
         }
@@ -1897,7 +1908,12 @@ impl RemoteOps {
 }
 
 /// Draw `question`; `Some` once a button was clicked or it was closed.
-fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Option<Option<usize>> {
+fn ask(
+    ctx: &Context,
+    question: &mut Question,
+    default_pull: PullAction,
+    bare: bool,
+) -> Option<Option<usize>> {
     const YES_NO: [(&str, bool); 2] = [("Yes", true), ("No", true)];
     const YES_NO_CANCEL: [(&str, bool); 3] = [("Yes", true), ("No", true), ("Cancel", true)];
     match question {
@@ -2034,19 +2050,25 @@ fn ask(ctx: &Context, question: &mut Question, default_pull: PullAction) -> Opti
                     "Push was rejected from \"{}\"",
                     redact_passwords(&plan.destination)
                 ),
-                "Pull latest changes from remote repository\n\nThe push was rejected because the tip \
-             of your current branch is behind its remote counterpart. Merge the remote changes \
-             before pushing again.",
+                if bare {
+                    "The push was rejected because the tip of your current branch is behind its \
+                     remote counterpart. A bare repository cannot pull; fetch the branch and \
+                     update it before pushing again."
+                } else {
+                    "Pull latest changes from remote repository\n\nThe push was rejected because \
+                     the tip of your current branch is behind its remote counterpart. Merge the \
+                     remote changes before pushing again."
+                },
                 Icon::Warning,
                 Some(("Don't show again", dont_ask)),
                 &[
-                    (default_pull.as_str(), true),
-                    ("Pull with rebase", true),
-                    ("Pull with merge", true),
+                    (default_pull.as_str(), !bare),
+                    ("Pull with rebase", !bare),
+                    ("Pull with merge", !bare),
                     ("Force push with lease", true),
                     ("Cancel", true),
                 ],
-                0,
+                if bare { 4 } else { 0 },
             )
         }
         Question::DeleteListed(plan) => {
