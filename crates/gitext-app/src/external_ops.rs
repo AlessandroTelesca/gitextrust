@@ -229,6 +229,18 @@ impl GitExtApp {
         self.external.start(ctx, &launch)
     }
 
+    /// Start a program and leave it running; a failure is told as for the others.
+    pub(crate) fn start_program(&mut self, ctx: &Context, launch: &Launch) {
+        if let Err(text) = self.external.start(ctx, launch) {
+            self.dialog = Some(Dialog::Message {
+                title: "Cannot open".to_owned(),
+                text,
+                icon: Icon::Warning,
+            });
+        }
+        ctx.request_repaint();
+    }
+
     /// Tell what a program that failed to start said, once no other box is up.
     pub(crate) fn poll_external(&mut self, ctx: &Context) {
         if self.dialog.is_none()

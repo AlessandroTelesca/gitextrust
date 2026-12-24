@@ -46,8 +46,7 @@ This is an independent project. It is not affiliated with or endorsed by the Git
 This is still not the whole of Git Extensions. The menus and toolbar follow it. Still missing, among
 others:
 
-- the other plugins (large files, statistics, release notes, Gource, GitHub, build servers) and
-  translations
+- the other plugins (GitHub, build servers) and translations
 - pull requests, fork and clone, and the build status of commits
 
 ## What works today
@@ -336,6 +335,24 @@ settings dialog. The settings are the same for every repository and are kept in
 - **Proxy Switcher:** sets or unsets git's `http.proxy` to the proxy of its settings, for the
   repository or for all. The password is masked wherever it is shown, but it is stored in plain
   text, in the plugin's settings file (readable by you only) and in git's configuration.
+- **Find large files:** the files of at least a size (1 Mb) that a commit in the history of HEAD
+  holds, with their size, compressed size, number of commits and last commit date, listed while
+  the history is read. Git Extensions can delete the ticked ones from the history; this program
+  does not. It **copies the commands** for you to read and run. They rewrite every branch and tag
+  (all commit ids change and every clone must be made anew), stop if there are local changes,
+  stashes, linked worktrees or an operation in progress, and save all refs to a bundle beside the
+  repository first.
+- **Statistics:** commits per contributor (all branches, without merges), lines of code per
+  language and per type, and lines of test code, with pie charts. Lines are counted in the files
+  of the commit HEAD points at, by Git Extensions' rules; which files is a setting, and
+  submodules are counted if you ask.
+- **Impact Graph:** the lines each author added and deleted, week by week. In a large repository
+  git needs a while for this; the graph fills from the newest week.
+- **Release Notes Generator:** `git log` between two revisions, copied as it is, as a text table
+  (tabs or spaces) or as an HTML table (the HTML code, as plain text).
+- **Gource:** starts [Gource](https://github.com/acaudwell/Gource) if it is installed or its path
+  is set. Nothing is downloaded, neither the program nor avatars; a folder of your own pictures
+  can stand in for them.
 
 ## Screenshots
 

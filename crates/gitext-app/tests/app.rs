@@ -51,6 +51,8 @@ mod left_panel;
 mod menus;
 #[path = "app/merge.rs"]
 mod merge;
+#[path = "app/plugin_analysis.rs"]
+mod plugin_analysis;
 #[path = "app/plugins.rs"]
 mod plugins;
 #[path = "app/process.rs"]

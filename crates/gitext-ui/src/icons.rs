@@ -153,6 +153,11 @@ icons! {
     PluginBackgroundFetch => "plugin_background_fetch", "Plugin: periodic background fetch";
     PluginCreateLocalBranches => "plugin_create_local_branches", "Plugin: create local tracking branches";
     PluginDeleteBranches => "plugin_delete_branches", "Plugin: delete obsolete branches";
+    PluginFindLargeFiles => "plugin_find_large_files", "Plugin: find large files";
+    PluginGource => "plugin_gource", "Plugin: Gource";
+    PluginImpact => "plugin_impact", "Plugin: impact graph";
+    PluginReleaseNotes => "plugin_release_notes", "Plugin: release notes generator";
+    PluginStatistics => "plugin_statistics", "Plugin: statistics";
     PluginProxySwitcher => "plugin_proxy_switcher", "Plugin: proxy switcher";
     WorkingDirChanges => "working_dir_changes", "Toggle between artificial and HEAD commits";
     GotoCurrentRevision => "goto_current_revision", "Go to current revision";

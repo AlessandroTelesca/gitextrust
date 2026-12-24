@@ -1,6 +1,6 @@
 //! The Blame, File history, Commit, Stash, Git command log and View patch file windows (GE's
 //! `FormBlame`, `FormFileHistory`, `FormCommit`, `FormStash`, `FormGitCommandLog` and
-//! `FormViewPatch`).
+//! `FormViewPatch`), and those of the plugins Statistics and Impact Graph.
 //!
 //! Each is an egui viewport with its own state and background reads: a native window in the app,
 //! an `egui::Window` inside the main one where the backend has no viewports (the headless tests).
@@ -30,6 +30,8 @@ use crate::commit_window::{Busy, CommitWindow};
 use crate::config::ConfigDir;
 use crate::history_tools::view_patch::PatchView;
 use crate::history_window::HistoryWindow;
+use crate::plugins::impact::ImpactWindow;
+use crate::plugins::statistics::{StatisticsPrefs, StatisticsWindow};
 use crate::stash_ops::StashStart;
 use crate::stash_view;
 use crate::stash_window::{Links, StashWindow};
@@ -50,6 +52,11 @@ const STASH_MIN_SIZE: [f32; 2] = [627.0, 443.0];
 /// `FormViewPatch.axaml`: `Width="689" Height="501"`.
 const PATCH_SIZE: [f32; 2] = [689.0, 501.0];
 const PATCH_TITLE: &str = "View patch file";
+/// `FormGitStatistics.axaml`: `Width="751" Height="465" MinWidth="350" MinHeight="250"`.
+const STATISTICS_SIZE: [f32; 2] = [751.0, 465.0];
+const STATISTICS_MIN_SIZE: [f32; 2] = [350.0, 250.0];
+/// `FormImpact.axaml`: `Width="863" Height="484"`.
+const IMPACT_SIZE: [f32; 2] = [863.0, 484.0];
 
 /// Which window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +92,8 @@ enum Page {
     Stash(Box<StashWindow>),
     Log(Box<LogWindow>),
     Patch(Box<PatchView>),
+    Statistics(Box<StatisticsWindow>),
+    Impact(Box<ImpactWindow>),
 }
 
 struct BlameWindow {
@@ -212,8 +221,9 @@ impl FileWindow {
         if match self.page {
             Page::Commit(_) | Page::Stash(_) => files,
             Page::Blame(_) | Page::History(_) => history,
-            // It reads the log itself, and a patch file is not the repository's.
-            Page::Log(_) | Page::Patch(_) => false,
+            // It reads the log itself, and a patch file is not the repository's. The counts of
+            // the plugins are of the moment their window was opened.
+            Page::Log(_) | Page::Patch(_) | Page::Statistics(_) | Page::Impact(_) => false,
         } {
             self.reload();
         }
@@ -226,13 +236,19 @@ impl FileWindow {
                 },
                 Page::Stash(s) => s.store(loaded),
                 // They read for themselves.
-                Page::Commit(_) | Page::Log(_) | Page::Patch(_) => {}
+                Page::Commit(_)
+                | Page::Log(_)
+                | Page::Patch(_)
+                | Page::Statistics(_)
+                | Page::Impact(_) => {}
             }
         }
         match &mut self.page {
             Page::History(h) => h.poll(),
             Page::Commit(c) => c.poll(),
             Page::Stash(s) => s.poll(),
+            Page::Statistics(s) => s.poll(),
+            Page::Impact(i) => i.poll(),
             // The patch view polls when it is drawn.
             Page::Blame(_) | Page::Log(_) | Page::Patch(_) => {}
         }
@@ -301,13 +317,19 @@ impl FileWindow {
                 Page::Stash(s) => stash_view::show(ui, s, &mut self.loader, keys),
                 Page::Log(l) => l.show(ui, keys),
                 Page::Patch(p) => p.show(ui),
+                Page::Statistics(s) => s.show(ui),
+                Page::Impact(i) => i.show(ui),
             });
         // Each window names what it shows, which moves across renames.
         let title = match &self.page {
             Page::Blame(b) => blame_title(&b.key.path),
             Page::History(h) => h.title(),
             Page::Commit(c) => c.title(),
-            Page::Stash(_) | Page::Log(_) | Page::Patch(_) => self.title.clone(),
+            Page::Stash(_)
+            | Page::Log(_)
+            | Page::Patch(_)
+            | Page::Statistics(_)
+            | Page::Impact(_) => self.title.clone(),
         };
         if title != self.title {
             if native {
@@ -332,12 +354,22 @@ impl FileWindow {
             }
         }
         if self.closed {
+            self.stop_counting();
             self.gone.store(true, Ordering::Relaxed);
             if native {
                 release(&ctx);
             }
             // The root forgets the window when it gets a frame.
             ctx.request_repaint_of(ViewportId::ROOT);
+        }
+    }
+
+    /// What the plugins' windows read in the background is not needed any more.
+    fn stop_counting(&self) {
+        match &self.page {
+            Page::Statistics(s) => s.cancel(),
+            Page::Impact(i) => i.cancel(),
+            _ => {}
         }
     }
 
@@ -355,7 +387,7 @@ impl FileWindow {
             Page::History(h) => h.reload(),
             Page::Commit(c) => c.refresh(),
             Page::Stash(s) => s.refresh(),
-            Page::Log(_) | Page::Patch(_) => {}
+            Page::Log(_) | Page::Patch(_) | Page::Statistics(_) | Page::Impact(_) => {}
         }
     }
 }
@@ -560,6 +592,86 @@ impl Windows {
         );
     }
 
+    /// Bring the open window that `is_it` to the front; `false` if there is none.
+    fn focus(&self, ctx: &Context, is_it: impl Fn(&Page) -> bool) -> bool {
+        let open = self.open.iter().find(|(_, w)| {
+            let w = lock(w);
+            !w.closed && is_it(&w.page)
+        });
+        if let Some((id, _)) = open {
+            ctx.send_viewport_cmd_to(*id, ViewportCommand::Focus);
+            ctx.request_repaint_of(*id);
+        }
+        open.is_some()
+    }
+
+    /// Open the Statistics window of the repository `info`, or bring the open one to the front.
+    pub(crate) fn open_statistics(
+        &mut self,
+        ctx: &Context,
+        info: &RepoInfo,
+        runner: GitRunner,
+        prefs: StatisticsPrefs,
+    ) {
+        let tree = info.root();
+        if self.focus(
+            ctx,
+            |page| matches!(page, Page::Statistics(s) if s.work_tree() == tree),
+        ) {
+            return;
+        }
+        let viewport = self.new_viewport(ctx);
+        let wake = Arc::clone(&viewport.wake);
+        let loader = Loader::new(runner.clone(), Arc::clone(&wake));
+        let bare = info.work_tree.is_none();
+        let window = StatisticsWindow::new(runner, tree, bare, prefs, wake);
+        self.push(
+            ctx,
+            viewport,
+            "Statistics".to_owned(),
+            STATISTICS_SIZE,
+            STATISTICS_MIN_SIZE,
+            loader,
+            Page::Statistics(Box::new(window)),
+            tree,
+        );
+    }
+
+    /// Open the Impact window of the repository `info`, or bring the open one to the front.
+    pub(crate) fn open_impact(&mut self, ctx: &Context, info: &RepoInfo, runner: GitRunner) {
+        let tree = info.root();
+        if self.focus(
+            ctx,
+            |page| matches!(page, Page::Impact(i) if i.work_tree() == tree),
+        ) {
+            return;
+        }
+        let viewport = self.new_viewport(ctx);
+        let wake = Arc::clone(&viewport.wake);
+        let loader = Loader::new(runner.clone(), Arc::clone(&wake));
+        let bare = info.work_tree.is_none();
+        let window = ImpactWindow::new(runner, tree, bare, wake);
+        self.push(
+            ctx,
+            viewport,
+            "Impact".to_owned(),
+            IMPACT_SIZE,
+            MIN_SIZE,
+            loader,
+            Page::Impact(Box::new(window)),
+            tree,
+        );
+    }
+
+    /// Whether the window of a plugin reads in the background.
+    pub(crate) fn is_counting(&self) -> bool {
+        self.open.iter().any(|(_, w)| match &lock(w).page {
+            Page::Statistics(s) => s.is_counting(),
+            Page::Impact(i) => i.is_reading(),
+            _ => false,
+        })
+    }
+
     /// Forget the closed windows, but keep what was typed in a Stash window.
     fn drop_closed(&mut self) {
         let drafts = &mut self.drafts;
@@ -600,7 +712,12 @@ impl Windows {
             match &mut lock(window).page {
                 Page::Stash(stash) => stash.reload_prefs(),
                 Page::Commit(commit) => commit.reload_prefs(),
-                Page::Blame(_) | Page::History(_) | Page::Log(_) | Page::Patch(_) => continue,
+                Page::Blame(_)
+                | Page::History(_)
+                | Page::Log(_)
+                | Page::Patch(_)
+                | Page::Statistics(_)
+                | Page::Impact(_) => continue,
             }
             ctx.request_repaint_of(*id);
         }
@@ -614,7 +731,9 @@ impl Windows {
     /// The application ends: stop the pushes of the commit windows.
     pub(crate) fn shutdown(&mut self) {
         for (_, window) in &self.open {
-            if let Page::Commit(c) = &mut lock(window).page {
+            let mut window = lock(window);
+            window.stop_counting();
+            if let Page::Commit(c) = &mut window.page {
                 c.shutdown();
             }
         }

@@ -87,11 +87,14 @@ Six further icons of the Repository menu are unchanged copies of upstream Git Ex
 `delete_index_lock.png` and `edit_git_config.png` (upstream `EditGitIgnore.png`, `Maintenance.png`,
 `CompressGitDatabase.png`, `RecoverLostObjects.png`, `DeleteIndexLock.png`, `EditGitConfig.png`).
 
-Four icons of the built-in plugins are unchanged copies of those of the upstream Git Extensions
+Nine icons of the built-in plugins are unchanged copies of those of the upstream Git Extensions
 plugins (`src/plugins/*/Resources/`) and have not been compared with the Fugue download either:
-`plugin_background_fetch.png`, `plugin_create_local_branches.png`, `plugin_delete_branches.png` and
-`plugin_proxy_switcher.png` (upstream `IconBackgroundFetch.png`, `IconCreateLocalBranches.png`,
-`IconDeleteUnusedBranches.png`, `IconProxySwitcher.png`).
+`plugin_background_fetch.png`, `plugin_create_local_branches.png`, `plugin_delete_branches.png`,
+`plugin_proxy_switcher.png`, `plugin_find_large_files.png`, `plugin_gource.png`,
+`plugin_impact.png`, `plugin_release_notes.png` and `plugin_statistics.png` (upstream
+`IconBackgroundFetch.png`, `IconCreateLocalBranches.png`, `IconDeleteUnusedBranches.png`,
+`IconProxySwitcher.png`, `IconFindLargeFiles.png`, `IconGource.png`, `IconGitImpact.png`,
+`IconReleaseNotesGenerator.png`, `IconGitStatistics.png`).
 
 | File | Variant |
 | --- | --- |

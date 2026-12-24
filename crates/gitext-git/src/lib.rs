@@ -40,6 +40,7 @@
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
 //! | The built-in plugins: unused branches, tracking branches, unattended fetch | [`unused_branches`], [`create_tracking_branch`], [`run_unattended`] | `src/plugins/*` |
+//! | The plugins' counts: large files in the history, commits per author, the committed files, changed lines per commit | [`find_large_files`], [`commits_by_author`], [`committed_files`], [`read_blobs`], [`read_impact`] | `src/plugins/FindLargeFiles`, `Statistics` |
 //! | Stashes: list, save, apply, pop, drop, content | [`list_stashes`], [`save_stash`], [`apply_stash`], [`pop_stash`], [`drop_stash`], [`clear_stashes`], [`stash_files`] | `FormStash`, `Commands.StashSave` |
 //! | Tags: create, delete, push, read | [`create_tag`], [`delete_tags`], [`push_tag`], [`push_all_tags`], [`delete_remote_tag`], [`tag_details`] | `FormCreateTag`, `FormDeleteTag` |
 //! | Manage remotes and branch upstreams | [`configured_remotes`], [`add_remote`], [`set_remote_urls`], [`set_remote_enabled`], [`rename_remote`], [`remove_remote`], [`branch_upstreams`] | `FormRemotes`, `ConfigFileRemoteSettingsManager` |
@@ -127,8 +128,10 @@ mod git_config;
 mod head_log;
 mod history;
 mod housekeeping;
+mod impact;
 mod init;
 mod interrupted;
+mod large_files;
 mod log;
 mod log_filter;
 mod log_rewrite;
@@ -155,6 +158,7 @@ mod sequencer;
 mod settled;
 mod sparse;
 mod stash;
+mod statistics;
 mod status;
 mod submodules;
 mod tag;
@@ -213,7 +217,9 @@ pub use housekeeping::{
     UnusedBranch, UnusedQuery, branches_without_local, create_tracking_branch,
     delete_unused_branch, ref_state, run_unattended, unused_branch_changed, unused_branches,
 };
+pub use impact::{ImpactCommit, impact_commit_count, read_impact};
 pub use init::{InitResult, InitTarget, RepositoryKind, init_repository, inspect_init_target};
+pub use large_files::{LargeFile, LargeFilesProgress, find_large_files};
 pub use log::{
     LOG_FORMAT, LogEvent, LogOptions, LogReader, LogTask, Parser, Revision, SortOrder,
     read_revision,
@@ -292,6 +298,7 @@ pub use stash::{
     AppliedStash, SaveStash, SavedStash, Stash, StashFile, apply_stash, clear_stashes, drop_stash,
     list_stashes, pop_stash, save_stash, stash_files,
 };
+pub use statistics::{commits_by_author, committed_files, read_blobs};
 pub use status::{
     BranchStatus, Conflict, ConflictKind, Stage, StatusEntry, StatusOptions, SubmoduleState,
     WorkTreeStatus, parse_status, status,

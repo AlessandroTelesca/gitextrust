@@ -145,6 +145,9 @@ pub const LANE_COLOR_COUNT: usize = 7;
 /// Number of blame age colours ([`Palette::blame_age`]).
 pub const BLAME_AGE_COUNT: usize = 7;
 
+/// Number of pie slice colours ([`Palette::chart`]); they repeat after that.
+pub const CHART_COLOR_COUNT: usize = 13;
+
 /// Named colours of a theme. The line references of the field comments are those of the light
 /// values; [`DARK`] has its own.
 ///
@@ -425,6 +428,14 @@ pub struct Palette {
     pub dash_search_inner_rim: Color32,
     pub dash_search_underline: Color32,
     pub dash_search_underline_focus: Color32,
+
+    // --- plugin charts
+    /// Pie slices of the Statistics window (`FormGitStatistics.DecentColors`); the dark theme's
+    /// brown, dark blue and purple are lightened to stay visible.
+    pub chart: [Color32; CHART_COLOR_COUNT],
+    /// The changed-lines numbers inside an author's blocks of the impact graph (GE draws them
+    /// white; on the dark theme's lighter blocks they are dark). See [`Palette::author`].
+    pub author_text: Color32,
 }
 
 /// Lane colour for a colour slot as produced by the graph crate. Slots wrap around the palette,
@@ -459,6 +470,40 @@ impl Palette {
             RefKind::Tag => self.ref_tag,
             RefKind::Stash | RefKind::Other => self.ref_other,
         }
+    }
+
+    /// The colour of an author's blocks in the impact graph, from a hash of the name: any hue
+    /// (GE takes the hash itself as the colour), at the one brightness on which
+    /// [`Self::author_text`] can be read and that stands out from the window.
+    pub fn author(&self, hash: u64) -> Color32 {
+        let hue = (hash % 360) as f32 / 60.0;
+        let target = if self.dark { 0.40 } else { 0.16 };
+        let at = |lightness: f32| {
+            let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * 0.55;
+            let second = chroma * (1.0 - (hue % 2.0 - 1.0).abs());
+            let (r, g, b) = match hue as u32 {
+                0 => (chroma, second, 0.0),
+                1 => (second, chroma, 0.0),
+                2 => (0.0, chroma, second),
+                3 => (0.0, second, chroma),
+                4 => (second, 0.0, chroma),
+                _ => (chroma, 0.0, second),
+            };
+            let base = lightness - chroma / 2.0;
+            let channel = |v: f32| ((v + base).clamp(0.0, 1.0) * 255.0).round() as u8;
+            Color32::from_rgb(channel(r), channel(g), channel(b))
+        };
+        // Yellow is far brighter than blue at the same lightness: search for the lightness.
+        let (mut low, mut high) = (0.0, 1.0);
+        for _ in 0..16 {
+            let middle = f32::midpoint(low, high);
+            if luminance(at(middle)) < target {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        at(low)
     }
 
     /// Lane colour for a graph colour slot, wrapping around.
@@ -634,6 +679,22 @@ pub const LIGHT: Palette = Palette {
     dash_search_inner_rim: rgb(0xFFFFFF),
     dash_search_underline: rgb(0x838383),
     dash_search_underline_focus: rgb(0x0067C0),
+    chart: [
+        rgb(0xFF0000),
+        rgb(0xFFFF00),
+        rgb(0x1E90FF),
+        rgb(0x90EE90),
+        rgb(0xFF7F50),
+        rgb(0xDAA520),
+        rgb(0x9ACD32),
+        rgb(0x9370DB),
+        rgb(0xD3D3D3),
+        rgb(0xA52A2A),
+        rgb(0xFFC0CB),
+        rgb(0x00008B),
+        rgb(0x800080),
+    ],
+    author_text: rgb(0xFFFFFF),
 };
 
 /// The dark palette.
@@ -819,6 +880,22 @@ pub const DARK: Palette = Palette {
     dash_search_inner_rim: rgb(0x2E2E2E),
     dash_search_underline: rgb(0x969696),
     dash_search_underline_focus: rgb(0x60CDFF),
+    chart: [
+        rgb(0xF05050),
+        rgb(0xE5E510),
+        rgb(0x3A9BFF),
+        rgb(0x8FDC8F),
+        rgb(0xFF8A60),
+        rgb(0xDAA520),
+        rgb(0x9ACD32),
+        rgb(0xA585E8),
+        rgb(0xB8B8B8),
+        rgb(0xD9806F),
+        rgb(0xF0AFBB),
+        rgb(0x7E90F0),
+        rgb(0xC878D4),
+    ],
+    author_text: rgb(0x101010),
 };
 
 thread_local! {
@@ -852,6 +929,19 @@ pub fn icon_tint(enabled: bool) -> Color32 {
     } else {
         Color32::from_white_alpha(90)
     }
+}
+
+/// WCAG relative luminance.
+fn luminance(c: Color32) -> f32 {
+    let linear = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
 }
 
 /// Linear interpolation in sRGB, `amount` 0 gives `from`, 1 gives `to`. Matches
@@ -1299,17 +1389,6 @@ mod tests {
 
     /// The WCAG 2 contrast ratio of two opaque colours.
     fn contrast(a: Color32, b: Color32) -> f32 {
-        fn luminance(c: Color32) -> f32 {
-            let linear = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.040_45 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
-        }
         let (a, b) = (luminance(a), luminance(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
@@ -1446,6 +1525,23 @@ mod tests {
                 format!("{name}: {:.2} < {min} ({fg:?} on {bg:?})", contrast(fg, bg))
             })
             .collect()
+    }
+
+    /// The impact graph's blocks: every author colour can be told from the window and takes
+    /// the numbers inside; the dark theme's pie slices can be told from the window (the light
+    /// ones are GE's, and the slices have an outline).
+    #[test]
+    fn chart_colours_have_enough_contrast() {
+        for p in [&LIGHT, &DARK] {
+            for hash in 0..360 {
+                let colour = p.author(hash);
+                assert!(contrast(p.author_text, colour) >= 4.5, "{hash} {colour:?}");
+                assert!(contrast(colour, p.window_bg) >= 3.0, "{hash} {colour:?}");
+            }
+        }
+        for colour in DARK.chart {
+            assert!(contrast(colour, DARK.window_bg) >= 3.0, "{colour:?}");
+        }
     }
 
     #[test]

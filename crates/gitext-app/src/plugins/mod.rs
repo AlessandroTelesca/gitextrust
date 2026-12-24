@@ -10,7 +10,15 @@
 pub(crate) mod background_fetch;
 mod create_local_branches;
 mod delete_unused_branches;
+mod find_large_files;
+mod gource;
+pub(crate) mod impact;
+mod job;
+mod line_count;
+mod pie;
 mod proxy_switcher;
+mod release_notes;
+pub(crate) mod statistics;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,12 +28,16 @@ use gitext_git::GitRunner;
 use gitext_ui::Icon;
 
 use crate::config::{ConfigDir, Prefs};
+use crate::desktop::Launch;
 use crate::settings_ops::{cannot, store};
 use crate::{Dialog, GitExtApp};
 
 use background_fetch::{BackgroundFetch, FetchPrefs};
 use delete_unused_branches::DeletePrefs;
+use find_large_files::LargeFilesPrefs;
+use gource::GourcePrefs;
 use proxy_switcher::ProxyPrefs;
+use statistics::StatisticsPrefs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PluginId {
@@ -33,6 +45,11 @@ pub(crate) enum PluginId {
     DeleteUnusedBranches,
     BackgroundFetch,
     ProxySwitcher,
+    FindLargeFiles,
+    Gource,
+    Impact,
+    ReleaseNotes,
+    Statistics,
 }
 
 /// One built-in plugin.
@@ -49,7 +66,7 @@ pub(crate) struct Plugin {
 }
 
 /// Every plugin, by name as GE's menu and settings tree list them.
-pub(crate) static PLUGINS: [Plugin; 4] = [
+pub(crate) static PLUGINS: [Plugin; 9] = [
     Plugin {
         id: PluginId::CreateLocalBranches,
         name: "Create local tracking branches",
@@ -65,6 +82,30 @@ pub(crate) static PLUGINS: [Plugin; 4] = [
         needs_repository: true,
         run: delete_unused_branches::run,
         settings: delete_unused_branches::settings,
+    },
+    Plugin {
+        id: PluginId::FindLargeFiles,
+        name: "Find large files",
+        icon: Icon::PluginFindLargeFiles,
+        needs_repository: true,
+        run: find_large_files::run,
+        settings: find_large_files::settings,
+    },
+    Plugin {
+        id: PluginId::Gource,
+        name: "Gource",
+        icon: Icon::PluginGource,
+        needs_repository: true,
+        run: gource::run,
+        settings: gource::settings,
+    },
+    Plugin {
+        id: PluginId::Impact,
+        name: "Impact Graph",
+        icon: Icon::PluginImpact,
+        needs_repository: true,
+        run: impact::run,
+        settings: no_settings,
     },
     Plugin {
         id: PluginId::BackgroundFetch,
@@ -83,7 +124,29 @@ pub(crate) static PLUGINS: [Plugin; 4] = [
         run: proxy_switcher::run,
         settings: proxy_switcher::settings,
     },
+    Plugin {
+        id: PluginId::ReleaseNotes,
+        name: "Release Notes Generator",
+        icon: Icon::PluginReleaseNotes,
+        needs_repository: true,
+        run: release_notes::run,
+        settings: no_settings,
+    },
+    Plugin {
+        id: PluginId::Statistics,
+        name: "Statistics",
+        icon: Icon::PluginStatistics,
+        needs_repository: true,
+        run: statistics::run,
+        settings: statistics::settings,
+    },
 ];
+
+/// The settings page of a plugin that has none.
+fn no_settings(ui: &mut Ui, _: &mut PluginSettings) -> bool {
+    ui.label("This plugin has no settings.");
+    false
+}
 
 impl PluginId {
     pub(crate) fn plugin(self) -> &'static Plugin {
@@ -107,14 +170,20 @@ pub(crate) enum PluginCommand {
 }
 
 impl PluginCommand {
-    /// None of them: the plugins work on refs and configuration (see `bare`).
+    /// Gource reads the history of a work tree; the other plugins work on refs, objects and
+    /// configuration (see `bare`).
     pub(crate) fn needs_work_tree(self) -> bool {
         match self {
+            Self::Run(PluginId::Gource) => true,
             Self::Run(
                 PluginId::CreateLocalBranches
                 | PluginId::DeleteUnusedBranches
                 | PluginId::BackgroundFetch
-                | PluginId::ProxySwitcher,
+                | PluginId::ProxySwitcher
+                | PluginId::FindLargeFiles
+                | PluginId::Impact
+                | PluginId::ReleaseNotes
+                | PluginId::Statistics,
             )
             | Self::Settings(_) => false,
         }
@@ -127,6 +196,9 @@ pub(crate) struct PluginSettings {
     pub(crate) background_fetch: FetchPrefs,
     pub(crate) delete_branches: DeletePrefs,
     pub(crate) proxy: ProxyPrefs,
+    pub(crate) large_files: LargeFilesPrefs,
+    pub(crate) gource: GourcePrefs,
+    pub(crate) statistics: StatisticsPrefs,
 }
 
 impl PluginSettings {
@@ -149,6 +221,9 @@ impl PluginSettings {
         read(dir, errors, &mut self.background_fetch);
         read(dir, errors, &mut self.delete_branches);
         read(dir, errors, &mut self.proxy);
+        read(dir, errors, &mut self.large_files);
+        read(dir, errors, &mut self.gource);
+        read(dir, errors, &mut self.statistics);
     }
 
     /// Save what the settings dialog changed from `before` to `edit` and take it over; both
@@ -200,6 +275,27 @@ impl PluginSettings {
             &mut edit.proxy,
             errors,
         );
+        one(
+            dir,
+            &mut self.large_files,
+            &mut before.large_files,
+            &mut edit.large_files,
+            errors,
+        );
+        one(
+            dir,
+            &mut self.gource,
+            &mut before.gource,
+            &mut edit.gource,
+            errors,
+        );
+        one(
+            dir,
+            &mut self.statistics,
+            &mut before.statistics,
+            &mut edit.statistics,
+            errors,
+        );
     }
 }
 
@@ -212,6 +308,8 @@ pub(crate) struct Outcome {
     pub(crate) changed: bool,
     /// What to do once it is closed.
     pub(crate) then: Option<PluginCommand>,
+    /// A program to start and leave running.
+    pub(crate) launch: Option<Launch>,
 }
 
 /// The window of a plugin.
@@ -297,6 +395,11 @@ impl GitExtApp {
     /// Whether git runs for the window of a plugin.
     pub fn is_plugin_busy(&self) -> bool {
         self.plugins.window.as_ref().is_some_and(|w| w.1.is_busy())
+    }
+
+    /// Whether a Statistics or Impact window still reads the repository.
+    pub fn is_plugin_counting(&self) -> bool {
+        self.windows.is_counting()
     }
 
     /// What the window of a plugin says about the last thing it did.
@@ -394,6 +497,9 @@ impl GitExtApp {
             self.plugins.window = None;
             ctx.request_repaint();
         }
+        if let Some(launch) = outcome.launch {
+            self.start_program(ctx, &launch);
+        }
         if let Some(command) = outcome.then {
             self.plugin_command(ctx, command);
         }
@@ -416,4 +522,79 @@ fn number(ui: &mut Ui, value: &mut u32, label: egui::Id) -> bool {
         };
     }
     field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
+/// The arguments of a command line as typed in a field: split at blanks, `"` and `'` hold one
+/// together, a backslash takes the next quote, blank or backslash as it is. No shell reads it.
+fn arguments(line: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    let mut current: Option<String> = None;
+    let mut quote = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote != Some('\'') => {
+                let escaped = chars
+                    .next_if(|&next| matches!(next, '"' | '\'' | '\\') || next.is_whitespace());
+                current.get_or_insert_default().push(escaped.unwrap_or(c));
+            }
+            '"' | '\'' if quote.is_none() => {
+                quote = Some(c);
+                current.get_or_insert_default();
+            }
+            c if quote == Some(c) => quote = None,
+            c if c.is_whitespace() && quote.is_none() => all.extend(current.take()),
+            c => current.get_or_insert_default().push(c),
+        }
+    }
+    all.extend(current);
+    all
+}
+
+/// `number` with a comma every three digits, as .NET's `N0` format writes it.
+fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::with_capacity(digits.len() * 4 / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_line_is_split_at_blanks_outside_quotes() {
+        let line = r#"  --pretty="format:%h@%s %b"  --x 'a "b" c' d\ e "" C:\dir \"q "#;
+        let expected = [
+            "--pretty=format:%h@%s %b",
+            "--x",
+            r#"a "b" c"#,
+            "d e",
+            "",
+            r"C:\dir",
+            "\"q",
+        ];
+        assert_eq!(arguments(line), expected);
+        assert!(arguments("   ").is_empty());
+    }
+
+    #[test]
+    fn numbers_are_grouped_by_thousands() {
+        for (number, text) in [
+            (0, "0"),
+            (7, "7"),
+            (999, "999"),
+            (1000, "1,000"),
+            (12345, "12,345"),
+            (1_234_567, "1,234,567"),
+        ] {
+            assert_eq!(grouped(number), text);
+        }
+    }
 }
