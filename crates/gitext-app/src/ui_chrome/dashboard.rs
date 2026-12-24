@@ -14,7 +14,7 @@ use gitext_ui::{Icon, icons, widgets};
 use super::menu_widgets::{context_menu, menu_item, menu_separator, popup_style, submenu};
 use super::ui_font;
 use crate::desktop::open_url;
-use crate::dialogs::{ISSUES_URL, REPOSITORY_URL};
+use crate::dialogs::{DONATE_URL, ISSUES_URL, REPOSITORY_URL, TRANSLATE_URL};
 use crate::external_ops::ExternalCommand;
 use crate::repo_ops::RepoCommand;
 use crate::{APP_TITLE, Action, GitExtApp};
@@ -377,8 +377,12 @@ pub(super) fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
             if dashboard_link(ui, Some(Icon::Branch), "Develop", true).clicked() {
                 open_url(ui.ctx(), REPOSITORY_URL);
             }
-            dashboard_link(ui, None, "Donate", false);
-            dashboard_link(ui, None, "Translate", false);
+            if dashboard_link(ui, None, "Donate", true).clicked() {
+                open_url(ui.ctx(), DONATE_URL);
+            }
+            if dashboard_link(ui, None, "Translate", true).clicked() {
+                open_url(ui.ctx(), TRANSLATE_URL);
+            }
             if dashboard_link(ui, Some(Icon::Warning), "Issues", true).clicked() {
                 open_url(ui.ctx(), ISSUES_URL);
             }

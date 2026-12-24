@@ -853,6 +853,19 @@ pub(crate) fn find_commit(
     })
 }
 
+/// The commit the summary below a revision box is about: [`find_commit`], or without a history
+/// (the commit window) the one the dialog was opened on, while the box still shows it.
+pub(crate) fn summary_commit(
+    repo: Option<&RepoView>,
+    text: &str,
+    preset: Option<&(String, ObjectId)>,
+) -> Option<ObjectId> {
+    match repo {
+        Some(repo) => find_commit(repo, text, preset),
+        None => preset.filter(|(shown, _)| shown == text).map(|p| p.1),
+    }
+}
+
 /// GE's `CommitSummaryUserControl`: who, when and what the commit is.
 pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<ObjectId>) {
     let found = repo.zip(id).and_then(|(repo, id)| {
@@ -923,7 +936,7 @@ impl CreateDialog {
             .on_disabled_hover_text(if self.bare { bare::REASON } else { "" });
         });
         if !self.unborn {
-            let id = repo.and_then(|r| find_commit(r, &self.revision, self.preset.as_ref()));
+            let id = summary_commit(repo, &self.revision, self.preset.as_ref());
             commit_summary(ui, repo, id);
         }
         group(ui, "Orphan", |ui| {

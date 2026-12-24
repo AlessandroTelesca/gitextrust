@@ -1,5 +1,6 @@
-//! The question before the main window closes while git changes something: quitting stops it
-//! halfway. A signal (SIGTERM at a shutdown) is not asked about: the process just ends.
+//! The question before the main window closes while git changes something (quitting stops it
+//! halfway) or an editor holds unsaved text. A signal (SIGTERM at a shutdown) is not asked about:
+//! the process just ends.
 
 use std::path::PathBuf;
 
@@ -29,12 +30,12 @@ impl Quit {
         self.question.is_some()
     }
 
-    /// Keep the window from closing while git writes, and ask. Call this before anything else
-    /// draws, so that the question takes the keys.
-    pub(crate) fn show(&mut self, ctx: &Context) {
+    /// Keep the window from closing while git writes or `unsaved` names what would be lost,
+    /// and ask. Call this before anything else draws, so that the question takes the keys.
+    pub(crate) fn show(&mut self, ctx: &Context, unsaved: Option<&str>) {
         if !self.confirmed
             && ctx.input(|i| i.viewport().close_requested())
-            && let Some(question) = self.ask()
+            && let Some(question) = self.ask(unsaved)
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             // Also over a command of another window, which the main one may not be seen behind.
@@ -86,8 +87,8 @@ impl Quit {
         }
     }
 
-    /// What to ask, if git writes something now.
-    fn ask(&self) -> Option<String> {
+    /// What to ask, if something would be lost now.
+    fn ask(&self, unsaved: Option<&str>) -> Option<String> {
         let mut names: Vec<String> = Vec::new();
         for git in running_writes() {
             let name = format!("git {}", git.command);
@@ -96,7 +97,7 @@ impl Quit {
                 names.push(name);
             }
         }
-        match names.as_slice() {
+        let running = match names.as_slice() {
             [] => None,
             [name] => Some(format!(
                 "{name} is still running. Quitting stops it halfway."
@@ -105,6 +106,10 @@ impl Quit {
                 "{} and {last} are still running. Quitting stops them halfway.",
                 first.join(", ")
             )),
-        }
+        };
+        let unsaved =
+            unsaved.map(|what| format!("{what} has unsaved changes. Quitting loses them."));
+        let parts: Vec<String> = running.into_iter().chain(unsaved).collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 }

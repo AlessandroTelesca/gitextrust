@@ -268,10 +268,11 @@ pub use reflog::{ReflogEntry, read_reflog, reflog_refs};
 pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
 pub use remote::RecurseSubmodules;
 pub use remote::{
-    BranchPush, FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions,
-    PushResult, PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteHead,
-    RemoteResult, TagMode, Unfinished, ahead_behind, delete_remote_branch, fetch, list_remotes,
-    prune_remote, pull, push, push_branches, push_destination_heads, redact_passwords, unfinished,
+    BranchPush, FetchOptions, FetchRemote, ForceMode, LeaseBase, PullMode, PullOptions,
+    PushOptions, PushResult, PushStatus, PushedRef, RejectReason, Remote, RemoteContext,
+    RemoteHead, RemoteResult, TagMode, Unfinished, ahead_behind, delete_remote_branch, fetch,
+    list_remotes, prune_remote, pull, push, push_branches, push_destination_heads,
+    redact_passwords, unfinished,
 };
 pub use remote_config::{
     BranchUpstream, RemoteConfig, add_remote, branch_upstreams, configured_remotes,
@@ -322,8 +323,8 @@ pub use tag::{
 };
 pub use textfile::{
     DEFAULT_IGNORE_PATTERNS, GitTextFile, SaveOutcome, TextEncoding, TextFile, TextFormat,
-    add_ignore_patterns, git_text_file_path, missing_patterns, preview_ignored, read_text_file,
-    save_text_file,
+    add_ignore_patterns, git_text_file_path, is_work_tree_file, missing_patterns, preview_ignored,
+    read_text_file, save_text_file,
 };
 pub use tree::{
     BINARY_PROBE_LEN, EntryKind, TreeEntry, is_binary, list_index, list_tree, parse_tree,

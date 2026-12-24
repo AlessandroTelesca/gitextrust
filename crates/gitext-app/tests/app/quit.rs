@@ -132,3 +132,53 @@ fn the_quit_question_lies_over_the_process_window_and_takes_its_escape() {
     assert!(!told_the_window(&h, &egui::ViewportCommand::CancelClose));
     clean_up("quit-fetch", dir);
 }
+
+#[test]
+fn closing_the_window_asks_about_unsaved_text() {
+    let dir = make_commit_repo("quit-unsaved");
+    let mut h = open_app(&dir);
+    h.state_mut().set_quit_scope(dir.clone());
+    let cancel_close = egui::ViewportCommand::CancelClose;
+
+    for (item, field, what) in [
+        ("Edit .gitignore", "Content of .gitignore", ".gitignore"),
+        ("Sparse Working Copy", "Sparse rules", "Sparse Working Copy"),
+    ] {
+        repository_menu_pick(&mut h, item);
+        manage_settle(&mut h);
+        if item == "Sparse Working Copy" {
+            click(&mut h, Role::Button, "Enable");
+        }
+        wait_for_label(&mut h, Role::MultilineTextInput, field);
+        h.run();
+        // Nothing typed: nothing to lose.
+        if item != "Sparse Working Copy" {
+            close_the_window(&mut h);
+            assert!(!told_the_window(&h, &cancel_close));
+        }
+        h.get_by_role_and_label(Role::MultilineTextInput, field)
+            .click();
+        h.step();
+        h.get_by_role_and_label(Role::MultilineTextInput, field)
+            .type_text("x");
+        h.run();
+
+        let question = format!("{what} has unsaved changes. Quitting loses them.");
+        close_the_window(&mut h);
+        assert!(told_the_window(&h, &cancel_close));
+        h.step();
+        wait_for_label(&mut h, Role::Label, &question);
+        // Not quitting is the default, and the editor stays.
+        h.key_press(Key::Enter);
+        h.step();
+        h.step();
+        assert!(!has(&h, Role::Label, &question));
+        assert!(has(&h, Role::MultilineTextInput, field));
+        click(&mut h, Role::Button, "Cancel");
+        click(&mut h, Role::Button, "No");
+        wait_for(&mut h, "the window to close", |h| {
+            !has(h, Role::MultilineTextInput, field)
+        });
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

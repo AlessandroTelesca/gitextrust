@@ -12,7 +12,7 @@ use gitext_ui::{Icon, widgets};
 
 use crate::branch_dialogs::{
     DropDown, combo_arrow, commit_summary, default_button, default_button_response, error_slot,
-    find_commit, focus_selected, labeled,
+    focus_selected, labeled, summary_commit,
 };
 use crate::dialogs;
 use crate::fmt;
@@ -175,7 +175,7 @@ impl CreateDialog {
             ui.checkbox(&mut self.force, "Force")
                 .on_hover_text("Move the tag if it exists");
         });
-        let commit = repo.and_then(|r| find_commit(r, &self.revision, self.preset.as_ref()));
+        let commit = summary_commit(repo, &self.revision, self.preset.as_ref());
         commit_summary(ui, repo, commit);
         labeled(ui, "", LABEL, |ui, _| match &self.remote {
             Some(remote) => {

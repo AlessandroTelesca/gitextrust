@@ -237,8 +237,8 @@ fn excluded_files_are_kept_in_every_mode() {
                 "un/".into(),
                 "*.o".into(),
                 String::new(),
-                "sp ace".into(),
-                "objects/".into(),
+                "./sp ace".into(),
+                "./objects/".into(),
             ],
             ..options(mode, true)
         };

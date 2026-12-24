@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use egui::{Context, Key, Modifiers, ScrollArea, TextEdit, Ui, vec2};
 use gitext_git::{
     DEFAULT_IGNORE_PATTERNS, GitRunner, GitTextFile, SaveOutcome, TextFile, TextFormat,
-    git_text_file_path, missing_patterns, read_text_file, repository_config_path, save_text_file,
+    git_text_file_path, is_work_tree_file, missing_patterns, read_text_file,
+    repository_config_path, save_text_file,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
@@ -166,19 +167,24 @@ impl FileEditor {
         self.text != self.original
     }
 
+    /// The name of the file if its text has not been saved.
+    pub(crate) fn unsaved(&self) -> Option<&'static str> {
+        self.dirty().then(|| self.what.name())
+    }
+
     /// Where the file's link leads, if that is outside what the repository holds.
     fn outside(&self) -> Option<PathBuf> {
         let target = self.base.symlink_target.as_ref()?;
-        let inside = if self.what.in_git_dir() {
-            self.base.path.parent().unwrap_or(&self.base.path)
+        let within = if self.what.in_git_dir() {
+            let real = |p: &Path| p.canonicalize().ok();
+            let inside = self.base.path.parent().and_then(real);
+            matches!(
+                (real(target), inside),
+                (Some(target), Some(inside)) if target.starts_with(&inside)
+            )
         } else {
-            self.runner.cwd()
+            is_work_tree_file(&self.runner, target)
         };
-        let real = |p: &Path| p.canonicalize().ok();
-        let within = matches!(
-            (real(target), real(inside)),
-            (Some(target), Some(inside)) if target.starts_with(&inside)
-        );
         (!within).then(|| target.clone())
     }
 
@@ -460,7 +466,7 @@ impl FileEditor {
             Ask::Outside(target, _) => (
                 "Save through a link?",
                 format!(
-                    "{name} is a link that leads out of the repository, to\n\n{}\n\nOverwrite \
+                    "{name} is a link that leads out of the repository's files, to\n\n{}\n\nOverwrite \
                      that file?",
                     target.display()
                 ),

@@ -195,13 +195,19 @@ struct Lists {
 
 impl Lists {
     /// What `reset --hard` does to an entry.
-    fn all(&mut self, entry: StatusEntry) {
+    fn all(&mut self, entry: StatusEntry, root: &Path) {
         let path = entry.path;
         if entry.conflict.is_some() {
             self.written.insert(path.clone());
             self.changed.insert(path);
-        } else if entry.submodule.is_some() && entry.staged.is_none() {
-            // The submodule's work tree is not touched.
+        } else if entry.submodule.is_some()
+            && entry.staged.is_none()
+            && !root
+                .join(&path)
+                .symlink_metadata()
+                .is_ok_and(|m| !m.is_dir())
+        {
+            // The submodule's work tree is not touched; a file in its place is replaced.
         } else if new_file(entry.staged) || new_file(entry.unstaged) {
             if let Some(source) = entry
                 .orig_path
@@ -248,12 +254,15 @@ pub fn preview_reset_changes(runner: &GitRunner, scope: ResetScope) -> Result<Re
     let mut lists = Lists::default();
     for entry in status(runner, &options)?.entries {
         match scope {
-            ResetScope::All => lists.all(entry),
+            ResetScope::All => lists.all(entry, runner.cwd()),
             ResetScope::Unstaged => lists.unstaged(entry),
         }
     }
     if scope == ResetScope::All {
-        lists.changed.extend(overlooked(runner, head)?);
+        for path in overlooked(runner, head)? {
+            lists.written.insert(path.clone());
+            lists.changed.insert(path);
+        }
         if let Some(head) = head {
             // In HEAD but not in the index: written again, over whatever is there now.
             let out = runner.run_ok([

@@ -208,6 +208,10 @@ pub struct PushOptions {
     pub set_upstream: bool,
     /// Force mode.
     pub force: ForceMode,
+    /// What [`ForceMode::WithLease`] expects the remote branch of the one refspec to be at,
+    /// `Some(None)` if it must not exist. `None` leaves it to git, which goes by the
+    /// remote-tracking branch as it is then: a fetch meanwhile makes that worthless.
+    pub lease: Option<Option<ObjectId>>,
     /// All tags too.
     pub tags: bool,
     /// All branches. git refuses it together with `refspecs`, `tags` or `delete`.
@@ -494,7 +498,13 @@ fn push_args(options: &PushOptions, remote: &str) -> Result<Vec<String>> {
     let mut args = vec!["push".to_owned()];
     match options.force {
         ForceMode::None => {}
-        ForceMode::WithLease => args.push("--force-with-lease".into()),
+        ForceMode::WithLease => args.push(match (&options.lease, options.refspecs.as_slice()) {
+            (Some(expected), [(_, to)]) if !full_branch_name(to).is_empty() => {
+                let expected = expected.map(|id| id.to_hex()).unwrap_or_default();
+                format!("--force-with-lease={}:{expected}", full_branch_name(to))
+            }
+            _ => "--force-with-lease".into(),
+        }),
         ForceMode::Force => args.push("-f".into()),
     }
     if options.set_upstream {
@@ -816,6 +826,82 @@ fn push_branches_args(destination: &str, branches: &[BranchPush]) -> Vec<String>
     args
 }
 
+/// Where the remote-tracking branches stood before a commit was replaced (amended), for the
+/// lease of the push that follows.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LeaseBase {
+    /// The commit that was replaced.
+    head: Option<ObjectId>,
+    /// Full ref name and commit.
+    tracking: Vec<(String, ObjectId)>,
+}
+
+impl LeaseBase {
+    /// Call before the commit.
+    pub fn read(runner: &GitRunner) -> Result<Self> {
+        let args = [
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/remotes",
+        ];
+        let out = runner.run_ok(args)?;
+        let tracking = out
+            .stdout_lossy()
+            .lines()
+            .filter_map(|line| {
+                let (id, name) = line.split_once(' ')?;
+                Some((name.to_owned(), id.parse().ok()?))
+            })
+            .collect();
+        let head = runner.run(["rev-parse", "--verify", "--quiet", "HEAD"])?;
+        Ok(Self {
+            head: head.stdout_lossy().trim().parse().ok(),
+            tracking,
+        })
+    }
+
+    /// What the remote branch behind the ref `tracking` may be overwritten at: where that ref
+    /// stood, if the branch checked out ever had that commit. Else it was fetched and never
+    /// seen, and the replaced commit is expected, which makes the push fail. `exists` says
+    /// whether the ref is there by now. For [`PushOptions::lease`].
+    pub fn lease(
+        &self,
+        runner: &GitRunner,
+        tracking: &str,
+        exists: bool,
+    ) -> Option<Option<ObjectId>> {
+        let Some(&(_, id)) = self.tracking.iter().find(|(name, _)| name == tracking) else {
+            return exists.then_some(None);
+        };
+        let had = had_commit(runner, id).unwrap_or(false);
+        Some(if had { Some(id) } else { self.head })
+    }
+}
+
+/// Whether `commit` is in the history of anything HEAD's branch has pointed to.
+fn had_commit(runner: &GitRunner, commit: ObjectId) -> Result<bool> {
+    let branch = runner
+        .run(["symbolic-ref", "--quiet", "HEAD"])?
+        .stdout_lossy();
+    let branch = match branch.trim() {
+        "" => "HEAD",
+        name => name,
+    };
+    let log = runner.run_ok([
+        "log",
+        "-g",
+        "--no-show-signature",
+        "--format=^%H",
+        branch,
+        "--",
+    ])?;
+    let mut revisions = format!("{commit}\n").into_bytes();
+    revisions.extend_from_slice(&log.stdout);
+    let args = ["rev-list", "--max-count=1", "--stdin"];
+    let left = runner.run_ok_with_input(args, &revisions)?;
+    Ok(left.stdout.is_empty())
+}
+
 /// `git remote prune`: drops the remote-tracking branches whose branch is gone on `remote`.
 pub fn prune_remote(
     runner: &GitRunner,
@@ -884,20 +970,51 @@ fn is_http(scheme: &str) -> bool {
     ends("http") || ends("https")
 }
 
-/// `text` with the password of every `scheme://user:password@` in it replaced by `***`, and
-/// the user name of an `http(s)` URL that is an access token too: for everything that is shown
-/// or logged.
+/// Whether `host` (what stands where `host[:port]` belongs) ends in something that is no port:
+/// then a `/` or a space in a password has cut the URL there.
+fn is_cut_password(host: &str) -> bool {
+    let punctuation = |c: char| "'\")]}>:,.;!?".contains(c);
+    !host.starts_with('[')
+        && host
+            .trim_end_matches(punctuation)
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| !port.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// How much of `rest` (what follows `scheme://`) is the user info, up to its `@`.
+fn user_info(rest: &str) -> Option<&str> {
+    // As far as the next URL or the end of the line.
+    let line = rest.split(['\n', '\r']).next().unwrap_or_default();
+    let line = &line[..line.find("://").unwrap_or(line.len())];
+    let authority = line
+        .split(|c: char| c == '/' || c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    let (written, host) = match authority.rsplit_once('@') {
+        Some((info, host)) => (Some(info), host),
+        None => (None, authority),
+    };
+    // The last `@`: a password may contain one, and also a `/` or a space.
+    if is_cut_password(host) {
+        return line.rfind('@').map(|at| &line[..at]);
+    }
+    let written = written?;
+    if !written.contains(':') {
+        return Some(written);
+    }
+    let word = line.split(char::is_whitespace).next().unwrap_or_default();
+    word.rfind('@').map(|at| &word[..at])
+}
+
+/// `text` with the password of every `scheme://user:password@` in it replaced by `***`, the
+/// user name of an `http(s)` URL that is an access token, and the values of query parameters
+/// such as `access_token`: for everything that is shown or logged.
 pub fn redact_passwords(text: &str) -> Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0;
     for (at, separator) in text.match_indices("://") {
         let start = at + separator.len();
-        let authority = text[start..]
-            .split(|c: char| c == '/' || c.is_whitespace())
-            .next()
-            .unwrap_or_default();
-        // The last `@`: a password may contain one.
-        let Some((user_info, _)) = authority.rsplit_once('@') else {
+        let Some(user_info) = user_info(&text[start..]) else {
             continue;
         };
         let (user, password) = match user_info.split_once(':') {
@@ -920,7 +1037,63 @@ pub fn redact_passwords(text: &str) -> Cow<'_, str> {
         }
     }
     if copied == 0 {
-        return Cow::Borrowed(text);
+        return redact_queries(Cow::Borrowed(text));
+    }
+    out.push_str(&text[copied..]);
+    redact_queries(Cow::Owned(out))
+}
+
+/// Whether the value of the query parameter `name` is a secret.
+fn is_secret_parameter(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "key" | "sig" | "auth" | "jwt" | "pass" | "passwd" | "pwd" | "apikey"
+    ) || [
+        "token",
+        "secret",
+        "password",
+        "signature",
+        "credential",
+        "api_key",
+        "api-key",
+        "private_key",
+    ]
+    .iter()
+    .any(|end| name.ends_with(end))
+}
+
+/// The values of secret query parameters of the URLs in `text` as `***`.
+fn redact_queries(text: Cow<'_, str>) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (at, separator) in text.match_indices("://") {
+        let start = at + separator.len();
+        let url = text[start..]
+            .split(|c: char| c.is_whitespace() || "'\"<>".contains(c))
+            .next()
+            .unwrap_or_default();
+        let Some(query) = url.find('?') else {
+            continue;
+        };
+        let mut from = start + query + 1;
+        for parameter in url[query + 1..].split(['&', '#']) {
+            let end = from + parameter.len();
+            if let Some((name, value)) = parameter.split_once('=')
+                && !value.is_empty()
+                && value != "***"
+                && is_secret_parameter(name)
+                && from >= copied
+            {
+                out.push_str(&text[copied..from + name.len() + 1]);
+                out.push_str("***");
+                copied = end;
+            }
+            from = end + 1;
+        }
+    }
+    if copied == 0 {
+        return text;
     }
     out.push_str(&text[copied..]);
     Cow::Owned(out)
@@ -1489,6 +1662,57 @@ mod tests {
             "git@host:path/repo.git",
             "From https://host/repo\n me:x@y",
             "://",
+        ] {
+            assert!(
+                matches!(redact_passwords(harmless), Cow::Borrowed(_)),
+                "{harmless}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_password_cut_by_a_slash_or_space_and_secret_parameters_are_not_shown() {
+        for (text, shown) in [
+            ("https://user:pa/SECRET@host/x", "https://user:***@host/x"),
+            ("https://user:pa SECRET@host/x", "https://user:***@host/x"),
+            (
+                "fatal: unable to access 'https://user:pa/SECRET@host/x/': URL rejected",
+                "fatal: unable to access 'https://user:***@host/x/': URL rejected",
+            ),
+            ("https://a@b.org:pa/SECRET@host", "https://a@b.org:***@host"),
+            ("https://user:p@SECRET/x@host/r", "https://user:***@host/r"),
+            (
+                "https://host/x?access_token=SECRET",
+                "https://host/x?access_token=***",
+            ),
+            (
+                "'https://host/x?page=2&private_token=SECRET&Sig=SECRET' and more",
+                "'https://host/x?page=2&private_token=***&Sig=***' and more",
+            ),
+            (
+                "https://me:SECRET@h/x?key=SECRET#password=SECRET",
+                "https://me:***@h/x?key=***#password=***",
+            ),
+        ] {
+            assert_eq!(redact_passwords(text), shown);
+        }
+        let error = GitError::Failed {
+            args: "ls-remote".into(),
+            code: Some(128),
+            stderr: "unable to access 'https://user:pa SECRET@host/'".into(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "git ls-remote failed with exit code 128: unable to access 'https://user:***@host/'"
+        );
+        for harmless in [
+            "https://host:8080/path@x",
+            "cannot reach 'https://host:8080': write to admin@example.org",
+            "Failed to connect to https://host: ask me@x.org",
+            "http://[fe80::a]/x of me@y",
+            "https://host/a/b mail me@x.org",
+            "https://host/x?page=2&monkey=1&sort=key",
+            "what?token=1 and me@x.org",
         ] {
             assert!(
                 matches!(redact_passwords(harmless), Cow::Borrowed(_)),

@@ -322,6 +322,35 @@ fn files_git_was_told_to_overlook_are_previewed() {
 }
 
 #[test]
+fn a_hard_reset_names_what_took_the_place_of_a_tracked_file() {
+    for hide in [false, true] {
+        let mut fx = Fx::new();
+        std::fs::create_dir_all(fx.path("d")).unwrap();
+        fx.change("d/y", "1\n", "y");
+        fx.change("x", "1\n", "x");
+        if hide {
+            fx.git(&["update-index", "--assume-unchanged", "x", "d/y"]);
+        }
+        std::fs::remove_file(fx.path("x")).unwrap();
+        std::fs::create_dir(fx.path("x")).unwrap();
+        fx.write("x/notes", "only\n");
+        std::fs::remove_dir_all(fx.path("d")).unwrap();
+        fx.write("d", "only\n");
+        let preview = reset_preview(&fx.runner, "HEAD").unwrap();
+        assert_eq!(
+            preview.uncommitted,
+            [PathBuf::from("d/y"), PathBuf::from("x")],
+            "{hide}"
+        );
+        assert_eq!(
+            preview.overwritten_untracked,
+            [PathBuf::from("d"), PathBuf::from("x")],
+            "{hide}"
+        );
+    }
+}
+
+#[test]
 fn a_stash_does_not_keep_commits_reachable() {
     let mut fx = Fx::new();
     fx.change("f", "1\n", "one");

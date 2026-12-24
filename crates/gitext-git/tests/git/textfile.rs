@@ -144,3 +144,34 @@ fn a_link_out_of_the_work_tree_is_not_followed_blindly() {
     ));
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
 }
+
+#[test]
+fn a_link_into_a_git_directory_is_not_followed() {
+    let fx = Fx::new();
+    std::fs::create_dir_all(fx.path("sub/.git")).unwrap();
+    std::fs::create_dir_all(fx.path(".git/hooks")).unwrap();
+    for target in [".git/hooks/pre-commit", "sub/.git/config"] {
+        fx.write(target, "mine\n");
+        symlink(target, fx.path(".gitignore")).unwrap();
+        refused(add_ignore_patterns(
+            &fx.runner,
+            GitTextFile::GitIgnore,
+            &["x"],
+        ));
+        assert_eq!(std::fs::read_to_string(fx.path(target)).unwrap(), "mine\n");
+        std::fs::remove_file(fx.path(".gitignore")).unwrap();
+    }
+    // A git directory by another name.
+    fx.git(&["init", "-q", "--separate-git-dir", "store"]);
+    fx.write("store/description", "mine\n");
+    symlink("store/description", fx.path(".gitignore")).unwrap();
+    refused(add_ignore_patterns(
+        &fx.runner,
+        GitTextFile::GitIgnore,
+        &["x"],
+    ));
+    assert_eq!(
+        std::fs::read_to_string(fx.path("store/description")).unwrap(),
+        "mine\n"
+    );
+}

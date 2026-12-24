@@ -41,6 +41,10 @@ const COMBO_ITEM_HEIGHT: f32 = 15.0;
 pub const REPOSITORY_URL: &str = "https://github.com/AlessandroTelesca/gitextrust";
 /// Where problems are reported.
 pub const ISSUES_URL: &str = "https://github.com/AlessandroTelesca/gitextrust/issues";
+/// Git Extensions' own pages, of the Help menu and the start page.
+pub(crate) const TRANSLATE_URL: &str =
+    "https://github.com/gitextensions/gitextensions/wiki/Translations";
+pub(crate) const DONATE_URL: &str = "https://opencollective.com/gitextensions";
 
 /// A folder shown in the browser list.
 #[derive(Clone, Debug, PartialEq, Eq)]

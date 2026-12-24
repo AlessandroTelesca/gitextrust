@@ -29,7 +29,7 @@ const LEFT_WIDTH: f32 = 397.0;
 /// `splitLeft RowDefinitions="268,6,*"`.
 const UNSTAGED_HEIGHT: f32 = 268.0;
 /// `splitRight RowDefinitions="*,6,192"`.
-const COMMIT_HEIGHT: f32 = 192.0;
+const COMMIT_HEIGHT: f32 = 222.0;
 /// The splitters.
 const GAP: f32 = 6.0;
 /// `toolbarStaged` and `toolbarCommit`.

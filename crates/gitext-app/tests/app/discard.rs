@@ -12,8 +12,11 @@ use crate::support::*;
 
 type App = Harness<'static, GitExtApp>;
 
+/// Polled while the application writes: a `status` that takes the index's lock makes a
+/// `git reset` fail.
 fn status_of(dir: &Path) -> String {
-    run(dir, &["status", "--porcelain", "--ignored"])
+    let args = ["--no-optional-locks", "status", "--porcelain", "--ignored"];
+    run(dir, &args)
 }
 
 /// Click `button` of a question and wait until it is gone.

@@ -246,9 +246,40 @@ pub fn missing_patterns<'a>(text: &str, patterns: &[&'a str]) -> Vec<&'a str> {
     missing
 }
 
+/// Whether `target`, where a link in the work tree leads, is a file of the work tree. What lies
+/// in a git directory is not (its hooks are run), nor is a `.git` file.
+pub fn is_work_tree_file(runner: &GitRunner, target: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().ok();
+    let (Some(target), Some(root)) = (real(target), real(runner.cwd())) else {
+        return false;
+    };
+    let Ok(relative) = target.strip_prefix(&root) else {
+        return false;
+    };
+    // This repository's, a submodule's or a linked work tree's.
+    if relative.components().any(|c| c.as_os_str() == ".git") {
+        return false;
+    }
+    // A git directory by another name (`--separate-git-dir`).
+    let args = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-dir",
+        "--git-common-dir",
+    ];
+    runner.run_ok(args).is_ok_and(|out| {
+        !out.stdout
+            .split(|&b| b == b'\n')
+            .filter(|line| !line.is_empty())
+            .filter_map(|line| real(&path::from_bytes(line)))
+            .any(|dir| target.starts_with(dir))
+    })
+}
+
 /// Appends `patterns` (empty ones are left out), a line each, as "Add to .gitignore" does.
-/// Refused for a symlink that leads out of the work tree (and, for the exclude file, out of
-/// the git directory): edit that one with [`save_text_file`] after showing the target.
+/// Refused for a symlink that leads out of the work tree or into a git directory (and, for the
+/// exclude file, out of its directory): edit that one with [`save_text_file`] after showing the
+/// target.
 pub fn add_ignore_patterns(
     runner: &GitRunner,
     file: GitTextFile,
@@ -260,15 +291,14 @@ pub fn add_ignore_patterns(
     let path = git_text_file_path(runner, file)?;
     let base = read_text_file(&path)?;
     if let Some(target) = &base.symlink_target {
-        let inside = if file == GitTextFile::InfoExclude {
-            path.parent().unwrap_or(&path)
+        let within = if file == GitTextFile::InfoExclude {
+            let real = |p: &Path| p.canonicalize().ok();
+            matches!(
+                (real(target), path.parent().and_then(real)),
+                (Some(target), Some(inside)) if target.starts_with(&inside)
+            )
         } else {
-            runner.cwd()
-        };
-        let real = |p: &Path| p.canonicalize().ok();
-        let within = match (real(target), real(inside)) {
-            (Some(target), Some(inside)) => target.starts_with(inside),
-            _ => false,
+            is_work_tree_file(runner, target)
         };
         if !within {
             return Err(invalid(format!(

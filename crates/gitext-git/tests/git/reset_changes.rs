@@ -372,3 +372,49 @@ fn submodules_are_not_entered() {
         assert_eq!(fx.read("sub/f"), "work in the submodule\n");
     }
 }
+
+#[test]
+fn something_in_the_place_of_a_hidden_file_is_listed() {
+    for delete in [false, true] {
+        let mut fx = Fx::new();
+        std::fs::create_dir_all(fx.path("d")).unwrap();
+        for name in ["x", "d/y"] {
+            fx.write(name, "base\n");
+        }
+        fx.write(".gitignore", "*.log\n");
+        fx.git(&["add", "-A"]);
+        fx.commit("base");
+        fx.git(&["update-index", "--assume-unchanged", "x", "d/y"]);
+        remove(&fx, "x");
+        std::fs::create_dir_all(fx.path("x/deeper")).unwrap();
+        fx.write("x/notes", "only\n");
+        fx.write("x/deeper/trace.log", "only\n");
+        std::fs::remove_dir_all(fx.path("d")).unwrap();
+        fx.write("d", "only\n");
+        let preview = run(&fx, ResetScope::All, delete);
+        assert_eq!(paths(&preview.changed), ["d/y", "x"]);
+        assert_eq!(
+            paths(&preview.overwritten),
+            ["d", "x/deeper/trace.log", "x/notes"]
+        );
+    }
+}
+
+#[test]
+fn a_file_in_the_place_of_a_submodule_is_listed() {
+    for flag in ["--no-assume-unchanged", "--assume-unchanged"] {
+        let mut fx = Fx::new();
+        let head = fx.change("f", "1\n", "one");
+        fx.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},sub"),
+        ]);
+        fx.git(&["commit", "-q", "-m", "gitlink"]);
+        fx.git(&["update-index", flag, "sub"]);
+        fx.write("sub", "only\n");
+        let preview = run(&fx, ResetScope::All, false);
+        assert_eq!(paths(&preview.changed), ["sub"], "{flag}");
+    }
+}

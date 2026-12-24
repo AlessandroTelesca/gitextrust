@@ -531,3 +531,21 @@ fn the_filters_work_in_a_bare_repository() {
     chord(&mut h, Key::S, true);
     assert_eq!(listed(&h), log_all(&dir, &["--first-parent"]));
 }
+
+#[test]
+fn the_advanced_filter_fits_a_low_window() {
+    let (mut h, dir) = open("filter-low");
+    // At this width the toolbar's button is behind `»`: the window shrinks under the dialog.
+    button(&mut h, "Advanced filter");
+    h.set_size(egui::vec2(708.0, 440.0));
+    h.run();
+    h.run();
+    for label in ["Close", "OK"] {
+        let rect = h.get_by_role_and_label(Role::Button, label).rect();
+        assert!(
+            rect.top() >= 0.0 && rect.bottom() <= 440.0,
+            "{label}: {rect:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

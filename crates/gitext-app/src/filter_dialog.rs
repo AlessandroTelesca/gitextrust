@@ -3,7 +3,7 @@
 //!
 //! GE picks the two days in a calendar; here they are written as `YYYY-MM-DD`.
 
-use egui::{Align, Context, Id, Key, Layout, Ui, vec2};
+use egui::{Align, Context, Id, Key, Layout, ScrollArea, Ui, vec2};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
@@ -80,7 +80,7 @@ impl FilterDialog {
     }
 
     pub(crate) fn show(&mut self, ctx: &Context) -> Outcome {
-        let (accepted, close) = dialogs::dialog(ctx, ID, "Filter", 430.0, |ui| self.fields(ui));
+        let (accepted, close) = dialogs::dialog(ctx, ID, "Filter", 430.0, |ui| self.contents(ui));
         match accepted {
             Some(filters) => Outcome::Accepted(Box::new(filters)),
             None if close => Outcome::Cancelled,
@@ -88,47 +88,15 @@ impl FilterDialog {
         }
     }
 
-    fn fields(&mut self, ui: &mut Ui) -> Option<RevisionFilters> {
+    /// The fields, scrolling in a low window, and "OK" below them.
+    fn contents(&mut self, ui: &mut Ui) -> Option<RevisionFilters> {
+        // What the caption, the button and a margin leave of the window.
+        let height = (ui.ctx().content_rect().height() - 130.0).max(100.0);
+        let area = ScrollArea::vertical()
+            .max_height(height)
+            .auto_shrink([false, true]);
         let mut enter = false;
-        let f = &mut self.filters;
-        date_row(ui, "Since", &mut f.since, &mut self.since, &mut enter);
-        date_row(ui, "Until", &mut f.until, &mut self.until, &mut enter);
-        text_row(ui, "Author", &mut f.author, true, &mut enter);
-        text_row(ui, "Committer", &mut f.committer, true, &mut enter);
-        text_row(ui, "Message", &mut f.message, true, &mut enter);
-        text_row(ui, "Diff contains", &mut f.diff_content, true, &mut enter).on_hover_text("SLOW");
-        let searched = f.author.on || f.committer.on || f.message.on || f.diff_content.on;
-        ui.add_enabled(
-            searched,
-            egui::Checkbox::new(&mut f.ignore_case, "Ignore case"),
-        );
-        let limited = f.limit_on;
-        row(
-            ui,
-            |ui| {
-                ui.checkbox(&mut f.limit_on, "Limit");
-                f.limit_on
-            },
-            |ui, on, width| {
-                // Checking fills in GE's default; unchecking forgets the number.
-                if on != limited {
-                    self.limit = if on { LIMIT.to_string() } else { String::new() };
-                }
-                field(ui, "Limit", &mut self.limit, on, width, &mut enter)
-            },
-        );
-        text_row(ui, "Path filter", &mut f.path, true, &mut enter);
-        let branches = !f.current_branch_only && !f.reflog;
-        text_row(ui, "Branches", &mut f.branches, branches, &mut enter);
-        let current = egui::Checkbox::new(&mut f.current_branch_only, "Show current branch only");
-        ui.add_enabled(!f.reflog, current);
-        ui.checkbox(&mut f.reflog, "Show reflog");
-        ui.checkbox(&mut f.first_parent, "Show only first parent");
-        ui.checkbox(&mut f.hide_merge_commits, "Hide merge commits");
-        ui.checkbox(&mut f.simplify_by_decoration, "Simplify by decoration");
-        ui.checkbox(&mut f.full_history, "Full history");
-        let simplify = egui::Checkbox::new(&mut f.simplify_merges, "Simplify merges");
-        ui.add_enabled(f.full_history, simplify);
+        widgets::scroll_area(ui, area, |ui| self.fields(ui, &mut enter));
 
         let result = self.result();
         if result.is_none() {
@@ -149,6 +117,49 @@ impl FilterDialog {
             response.clicked()
         });
         result.filter(|_| ok.inner || enter)
+    }
+
+    /// `enter`: Enter was pressed in one of the fields.
+    fn fields(&mut self, ui: &mut Ui, enter: &mut bool) {
+        let f = &mut self.filters;
+        date_row(ui, "Since", &mut f.since, &mut self.since, enter);
+        date_row(ui, "Until", &mut f.until, &mut self.until, enter);
+        text_row(ui, "Author", &mut f.author, true, enter);
+        text_row(ui, "Committer", &mut f.committer, true, enter);
+        text_row(ui, "Message", &mut f.message, true, enter);
+        text_row(ui, "Diff contains", &mut f.diff_content, true, enter).on_hover_text("SLOW");
+        let searched = f.author.on || f.committer.on || f.message.on || f.diff_content.on;
+        ui.add_enabled(
+            searched,
+            egui::Checkbox::new(&mut f.ignore_case, "Ignore case"),
+        );
+        let limited = f.limit_on;
+        row(
+            ui,
+            |ui| {
+                ui.checkbox(&mut f.limit_on, "Limit");
+                f.limit_on
+            },
+            |ui, on, width| {
+                // Checking fills in GE's default; unchecking forgets the number.
+                if on != limited {
+                    self.limit = if on { LIMIT.to_string() } else { String::new() };
+                }
+                field(ui, "Limit", &mut self.limit, on, width, enter)
+            },
+        );
+        text_row(ui, "Path filter", &mut f.path, true, enter);
+        let branches = !f.current_branch_only && !f.reflog;
+        text_row(ui, "Branches", &mut f.branches, branches, enter);
+        let current = egui::Checkbox::new(&mut f.current_branch_only, "Show current branch only");
+        ui.add_enabled(!f.reflog, current);
+        ui.checkbox(&mut f.reflog, "Show reflog");
+        ui.checkbox(&mut f.first_parent, "Show only first parent");
+        ui.checkbox(&mut f.hide_merge_commits, "Hide merge commits");
+        ui.checkbox(&mut f.simplify_by_decoration, "Simplify by decoration");
+        ui.checkbox(&mut f.full_history, "Full history");
+        let simplify = egui::Checkbox::new(&mut f.simplify_merges, "Simplify merges");
+        ui.add_enabled(f.full_history, simplify);
     }
 }
 

@@ -56,7 +56,8 @@ impl fmt::Display for GitError {
                     None => write!(f, "git {args} was killed by a signal")?,
                 }
                 if !stderr.is_empty() {
-                    write!(f, ": {stderr}")?;
+                    // git repeats a URL it cannot read as it was given, password and all.
+                    write!(f, ": {}", crate::remote::redact_passwords(stderr))?;
                 }
                 Ok(())
             }

@@ -296,6 +296,20 @@ fn changes_git_was_told_to_overlook_count_too() {
 }
 
 #[test]
+fn a_directory_in_the_place_of_an_overlooked_file_counts_too() {
+    let (_r, runner, trees) = repo();
+    let dir = trees.path().join("replaced");
+    add(&runner, &dir, &new_branch("replaced"));
+    super::git_in(&dir, &["update-index", "--assume-unchanged", "f"]);
+    std::fs::remove_file(dir.join("f")).unwrap();
+    std::fs::create_dir(dir.join("f")).unwrap();
+    std::fs::write(dir.join("f/notes"), "only\n").unwrap();
+    let result = remove_worktree(&runner, &dir, RemoveForce::No).unwrap();
+    assert!(matches!(&result, WorktreeRemoval::Dirty(_)), "{result:?}");
+    assert!(dir.join("f/notes").exists());
+}
+
+#[test]
 fn the_record_of_a_gone_work_tree_names_what_is_in_progress() {
     let (r, runner, dirs) = repo();
     let dir = dirs.path().join("side");

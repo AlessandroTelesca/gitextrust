@@ -19,8 +19,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use gitext_git::{
-    ChangeStatus, CommitOptions, FileDiff, FilePatch, GitError, GitRunner, LineKind, PatchOptions,
-    ResetMode, StatusEntry, StatusOptions, Superproject, commit, commit_template,
+    ChangeStatus, CommitOptions, FileDiff, FilePatch, GitError, GitRunner, LeaseBase, LineKind,
+    PatchOptions, ResetMode, StatusEntry, StatusOptions, Superproject, commit, commit_template,
     last_commit_message, operation_state, prepared_message, reset_lines_worktree,
     reset_paths_worktree, stage_lines, stage_paths, staged_diff, status, superproject,
     unstage_lines, unstage_paths, unstaged_diff,
@@ -348,6 +348,8 @@ pub(crate) struct CommitWindow {
     sessions: actions::Sessions,
     /// The commit under way is to be pushed.
     then_push: bool,
+    /// Where the remote-tracking branches stood before the commit being made replaced one.
+    lease_base: Option<Arc<LeaseBase>>,
     /// The push that was started, until its windows are closed.
     push: Option<actions::Pushing>,
     /// The message a menu put into the box, which another one may replace.
@@ -691,6 +693,7 @@ impl CommitWindow {
             sessions: actions::Sessions::new(config_dir.clone(), askpass),
             config_dir,
             then_push: false,
+            lease_base: None,
             push: None,
             picked: None,
             previous: None,
@@ -1432,6 +1435,10 @@ impl CommitWindow {
 
     /// Commit, everything having been checked.
     pub(crate) fn commit(&mut self) {
+        // Before the commit is replaced, and before a fetch can move on.
+        self.lease_base = (self.amend || self.soft_reset)
+            .then(|| LeaseBase::read(&self.runner).ok().map(Arc::new))
+            .flatten();
         let options = CommitOptions {
             message: self.message.clone(),
             amend: self.amend,

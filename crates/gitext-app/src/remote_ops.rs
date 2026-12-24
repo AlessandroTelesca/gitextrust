@@ -15,8 +15,8 @@ use std::thread::JoinHandle;
 
 use egui::{Context, ViewportId};
 use gitext_git::{
-    BranchInfo, BranchPush, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner, ObjectId,
-    ProgressEvent, PullMode, PullOptions, PushOptions, PushResult, PushStatus, PushedRef,
+    BranchInfo, BranchPush, FetchOptions, FetchRemote, ForceMode, GitError, GitRunner, LeaseBase,
+    ObjectId, ProgressEvent, PullMode, PullOptions, PushOptions, PushResult, PushStatus, PushedRef,
     RecurseSubmodules, RejectReason, Remote, RemoteContext, StatusOptions, TagMode, Unfinished,
     fetch, list_branches, list_remotes, prune_remote, pull, push, push_branches,
     push_destination_heads, redact_passwords, status, unfinished,
@@ -65,6 +65,8 @@ pub(crate) enum RemoteCommand {
     CommitPush {
         force_with_lease: bool,
         amended: bool,
+        /// Noted before the commit was replaced.
+        lease_base: Option<Arc<LeaseBase>>,
     },
     /// The pull or push dialog as it was left for "Manage remotes".
     Reopen { push: bool },
@@ -310,6 +312,8 @@ pub(crate) struct PushPlan {
     pub(crate) is_url: bool,
     pub(crate) what: PushWhat,
     pub(crate) force: ForceMode,
+    /// [`PushOptions::lease`], of a branch push.
+    pub(crate) lease: Option<Option<ObjectId>>,
     /// "Replace tracking reference".
     pub(crate) set_upstream: bool,
     /// The questions that have been answered.
@@ -406,6 +410,7 @@ fn push_options(plan: &PushPlan) -> PushOptions {
             local,
             remote_branch,
         } => {
+            options.lease = plan.lease;
             options.set_upstream = plan.set_upstream;
             options.recurse_submodules = plan.recurse_submodules;
             if local == ALL_REFS {
@@ -423,6 +428,36 @@ fn push_options(plan: &PushPlan) -> PushOptions {
         PushWhat::Multiple(_) => {}
     }
     options
+}
+
+/// What a push of one branch with lease expects the remote to hold: what the dialog showed when
+/// it opened, or what was there before the commit was amended.
+fn set_lease(plan: &mut PushPlan, session: &Session) {
+    let PushWhat::Branch {
+        local,
+        remote_branch,
+    } = &plan.what
+    else {
+        return;
+    };
+    if plan.is_url || local == ALL_REFS {
+        return;
+    }
+    let short = remote_branch.strip_prefix("refs/heads/");
+    let tracking = format!(
+        "refs/remotes/{}/{}",
+        plan.destination,
+        short.unwrap_or(remote_branch)
+    );
+    let shown = session.data.branches.iter();
+    let shown = shown
+        .filter(|b| b.full_ref == tracking)
+        .map(|b| b.target)
+        .next();
+    plan.lease = match &session.lease_base {
+        Some(base) => base.lease(&session.runner, &tracking, shown.is_some()),
+        None => shown.map(Some),
+    };
 }
 
 /// The command as the process window names it.
@@ -489,11 +524,15 @@ fn command_line(job: &Job, ff_only: bool) -> String {
         Job::Push(plan) => {
             let options = push_options(plan);
             let mut line = "git push".to_owned();
-            line += match options.force {
-                ForceMode::None => "",
-                ForceMode::WithLease => " --force-with-lease",
-                ForceMode::Force => " -f",
-            };
+            match (options.force, options.lease, options.refspecs.as_slice()) {
+                (ForceMode::None, ..) => {}
+                (ForceMode::Force, ..) => line += " -f",
+                (ForceMode::WithLease, Some(expected), [(_, to)]) => {
+                    let expected = expected.map(|id| id.short(10)).unwrap_or_default();
+                    line += &format!(" --force-with-lease={to}:{expected}");
+                }
+                (ForceMode::WithLease, ..) => line += " --force-with-lease",
+            }
             if options.set_upstream {
                 line += " -u";
             }
@@ -881,6 +920,8 @@ struct Session {
     conflicts: Option<Box<ConflictsDialog>>,
     /// The commit that is pushed replaced one.
     amended: bool,
+    /// Where the remote-tracking branches stood before that.
+    lease_base: Option<Arc<LeaseBase>>,
 }
 
 /// What the app has to do after [`RemoteOps::poll`] or [`RemoteOps::show`].
@@ -1072,6 +1113,10 @@ impl RemoteOps {
             reading: None,
             conflicts: None,
             amended: matches!(command, RemoteCommand::CommitPush { amended: true, .. }),
+            lease_base: match &command {
+                RemoteCommand::CommitPush { lease_base, .. } => lease_base.clone(),
+                _ => None,
+            },
         };
         let (runner, work_tree, tx, wake) = (
             session.runner.clone(),
@@ -1296,7 +1341,10 @@ impl RemoteOps {
                 });
                 self.advance_pull(plan, out);
             }
-            DialogOutcome::Push(plan) => {
+            DialogOutcome::Push(mut plan) => {
+                if let Some(session) = &self.session {
+                    set_lease(&mut plan, session);
+                }
                 // Remembered, as GE does, when a push is asked for.
                 let chosen = plan.recurse_submodules;
                 let shown = self.prefs.recurse_submodules;
@@ -1698,6 +1746,8 @@ impl RemoteOps {
         }
         let mut plan = plan;
         plan.retried = true;
+        // What is pulled now has been seen.
+        plan.lease = None;
         let PushWhat::Branch { remote_branch, .. } = &plan.what else {
             return;
         };

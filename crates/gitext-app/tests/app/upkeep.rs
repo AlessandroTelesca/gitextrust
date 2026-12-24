@@ -334,6 +334,21 @@ fn a_link_out_of_the_repository_is_shown_and_followed_only_when_said() {
     closed(&mut h, IGNORE);
     assert_eq!(read(outside.clone()), "changed\n");
 
+    // Into the git directory: asked about too.
+    std::fs::remove_file(dir.join(".gitignore")).unwrap();
+    std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+    std::fs::write(dir.join(".git/hooks/pre-commit"), "hook\n").unwrap();
+    std::os::unix::fs::symlink(".git/hooks/pre-commit", dir.join(".gitignore")).unwrap();
+    repository(&mut h, "Edit .gitignore");
+    set_content(&mut h, IGNORE, "evil\n");
+    answer(&mut h, "Save");
+    says(&mut h, "leads out of the repository");
+    answer(&mut h, "No");
+    answer(&mut h, "Cancel");
+    answer(&mut h, "No");
+    closed(&mut h, IGNORE);
+    assert_eq!(read(dir.join(".git/hooks/pre-commit")), "hook\n");
+
     // Within the repository: shown, not asked about.
     std::fs::remove_file(dir.join(".gitignore")).unwrap();
     std::fs::write(dir.join("ignores"), "a\n").unwrap();

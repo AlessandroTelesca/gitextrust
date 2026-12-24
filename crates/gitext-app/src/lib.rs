@@ -1057,7 +1057,7 @@ impl GitExtApp {
         let ctx = ui.ctx().clone();
         self.install_style(&ctx);
         // First: its question takes the keys before anything else looks at them.
-        self.quit.show(&ctx);
+        self.quit.show(&ctx, self.manage.upkeep.unsaved());
         self.appearance.update(&ctx);
         if let Some((path, report)) = self.pending_open.take() {
             self.open_repo(&ctx, &path, report);

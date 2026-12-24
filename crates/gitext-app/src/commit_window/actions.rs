@@ -241,6 +241,7 @@ impl CommitWindow {
         let command = RemoteCommand::CommitPush {
             force_with_lease: amended && self.prefs.force_push_when_amend,
             amended,
+            lease_base: self.lease_base.take().filter(|_| amended),
         };
         self.push = Some(Pushing {
             committed,

@@ -75,7 +75,7 @@ impl SparseWindow {
         })
     }
 
-    fn dirty(&self) -> bool {
+    pub(crate) fn dirty(&self) -> bool {
         self.enabled != self.current.enabled || self.text != self.original
     }
 

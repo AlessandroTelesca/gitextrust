@@ -47,7 +47,7 @@ This is still not the whole of Git Extensions. The menus and toolbar follow it. 
 others:
 
 - the other plugins (build servers) and translations
-- pull requests, "Add upstream remote" for a repository that is already there, and the build status
+- pull requests (also the push dialog's "Create pull request after push"), "Add upstream remote" for a repository that is already there, and the build status
   of commits
 
 ## What works today

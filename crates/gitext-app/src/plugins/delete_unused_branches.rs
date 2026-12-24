@@ -104,6 +104,12 @@ impl Prefs for DeletePrefs {
 const CAPTION: f32 = 260.0;
 const FIELD: f32 = 220.0;
 
+/// The width of the fields: less than [`FIELD`] where a narrow settings page asks for it.
+fn field_width(ui: &Ui) -> f32 {
+    let room = ui.available_width() - ui.spacing().item_spacing.x;
+    FIELD.min(room).max(80.0)
+}
+
 /// A check box in the caption column and the field that belongs to it, named `name`.
 fn ticked_field(
     ui: &mut Ui,
@@ -121,7 +127,7 @@ fn ticked_field(
                 ui.checkbox(tick, caption);
             },
         );
-        let size = vec2(FIELD, metrics::TEXT_BOX_HEIGHT);
+        let size = vec2(field_width(ui), metrics::TEXT_BOX_HEIGHT);
         let field = ui.add_sized(size, widgets::text_box(value));
         ui.ctx()
             .accesskit_node_builder(field.id, |node| node.set_label(name));
@@ -143,7 +149,7 @@ fn form(ui: &mut Ui, prefs: &mut DeletePrefs, remotes: &[String]) -> bool {
     });
     let caption = "Delete branches fully merged into branch";
     labeled(ui, caption, CAPTION, |ui, label| {
-        let size = vec2(FIELD, metrics::TEXT_BOX_HEIGHT);
+        let size = vec2(field_width(ui), metrics::TEXT_BOX_HEIGHT);
         let field = ui
             .add_sized(size, widgets::text_box(&mut prefs.merged_into))
             .labelled_by(label);
@@ -168,8 +174,11 @@ fn form(ui: &mut Ui, prefs: &mut DeletePrefs, remotes: &[String]) -> bool {
         "Regular expression",
     );
     enter |= entered(ui, &field);
+    let under_the_fields = ui.available_width() >= CAPTION + FIELD;
     ui.horizontal(|ui| {
-        ui.add_space(CAPTION);
+        if under_the_fields {
+            ui.add_space(CAPTION);
+        }
         ui.checkbox(&mut prefs.ignore_case, "Case insensitive");
         ui.checkbox(&mut prefs.does_not_match, "Does not match");
     });

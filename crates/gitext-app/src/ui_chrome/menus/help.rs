@@ -6,7 +6,7 @@ use gitext_ui::Icon;
 
 use crate::Action;
 use crate::desktop::open_url;
-use crate::dialogs::ISSUES_URL;
+use crate::dialogs::{DONATE_URL, ISSUES_URL, TRANSLATE_URL};
 use crate::ui_chrome::menu_widgets::{menu_item, menu_separator};
 use crate::update::RELEASES_PAGE;
 
@@ -14,8 +14,6 @@ use crate::update::RELEASES_PAGE;
 const MANUAL_URL: &str = "https://git-extensions-documentation.readthedocs.org/en/main/";
 /// There is no changelog file and no release yet: the history of the program says what changed.
 const CHANGELOG_URL: &str = "https://github.com/AlessandroTelesca/gitextrust/commits";
-const TRANSLATE_URL: &str = "https://github.com/gitextensions/gitextensions/wiki/Translations";
-const DONATE_URL: &str = "https://opencollective.com/gitextensions";
 
 /// An entry that opens `url` in the browser.
 fn link(ui: &mut Ui, icon: Icon, text: &str, tooltip: &str, url: &str) {

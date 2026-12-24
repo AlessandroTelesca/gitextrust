@@ -155,6 +155,45 @@ fn with_the_setting_an_amended_commit_is_force_pushed() {
     clean_up("ca-force", dir);
 }
 
+/// Someone else's commit arrives with a fetch in the background: while the commit window is open,
+/// or between the amend and the push.
+#[test]
+fn a_fetch_in_the_background_does_not_cost_the_remote_its_commits() {
+    for late in [false, true] {
+        let name = format!("ca-lease-{late}");
+        let (mut h, dir, origin) = open_with_change(&name);
+        h.key_press(Key::Escape);
+        h.run();
+        let conf = dir.join(".git/test-conf");
+        std::fs::write(conf.join("commit.txt"), "force_push_when_amend=yes\n").unwrap();
+        open_commit_dialog(&mut h);
+        stage_all(&mut h, &["lines.txt"]);
+        check(&mut h, "Amend commit");
+
+        let theirs = run(
+            &origin,
+            &["commit-tree", "main^{tree}", "-p", "main", "-m", "Theirs"],
+        );
+        let theirs = theirs.trim();
+        run(&origin, &["update-ref", "refs/heads/main", theirs]);
+        if late {
+            let hook = dir.join(".git/hooks/post-commit");
+            std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            std::fs::write(&hook, "#!/bin/sh\ngit fetch -q origin\n").unwrap();
+            let run_it = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&hook, run_it).unwrap();
+        } else {
+            run(&dir, &["fetch", "-q", "origin"]);
+        }
+        press_button(&mut h, "Commit & force push");
+        click(&mut h, Role::Button, "Yes");
+        wait_for_label(&mut h, Role::Label, "Push was rejected from \"origin\"");
+        assert_eq!(rev(&dir, "refs/remotes/origin/main"), theirs);
+        assert_eq!(rev(&origin, "refs/heads/main"), theirs, "{late}");
+        clean_up(&name, dir);
+    }
+}
+
 #[test]
 fn with_nothing_to_commit_the_button_only_pushes() {
     let (mut h, dir) = open_branch_fixture("ca-push-only");
@@ -326,6 +365,11 @@ fn a_branch_is_created_without_losing_the_message() {
     type_message(&mut h, "keep me");
     strip(&mut h, "Create branch");
     replace_text(&mut h, "Branch name", "from-commit");
+    // The summary is of the commit in the box, though this window has no history.
+    let head = run(&dir, &["rev-parse", "HEAD"]);
+    let head = format!("Commit hash:  {}", head.trim());
+    wait_for_label(&mut h, Role::Label, &head);
+    assert!(!has(&h, Role::Label, "No revision"));
     // Cancelled first: no branch.
     escape(&mut h);
     h.run();
@@ -355,8 +399,10 @@ fn open_dirty(name: &str) -> (App, PathBuf) {
     (h, dir)
 }
 
+/// Polled while the application writes: a `status` that takes the index's lock makes a
+/// `git reset` fail.
 fn status_of(dir: &Path) -> String {
-    run(dir, &["status", "--porcelain"])
+    run(dir, &["--no-optional-locks", "status", "--porcelain"])
 }
 
 #[test]
@@ -462,4 +508,25 @@ fn f5_reads_the_commit_window_on_top_again() {
     press(&mut h, Modifiers::NONE, Key::F5);
     wait_files(&mut h, &["lines.txt", "new.txt"], &[]);
     clean_up("ca-f5", dir);
+}
+
+#[test]
+fn amend_leaves_every_button_of_the_column_in_the_window() {
+    let (mut h, dir, _) = open_with_change("ca-amend-fits");
+    h.set_size(egui::vec2(1000.0, 720.0));
+    check(&mut h, "Amend commit");
+    h.run();
+    let window = h.get_by_role(Role::Window).rect();
+    assert!(
+        window.height() < 690.0,
+        "not the default height: {window:?}"
+    );
+    let button = in_window(&h, Role::Button, "Reset unstaged changes").unwrap();
+    // Above the status bar.
+    assert!(
+        button.rect().bottom() <= window.bottom() - 22.0,
+        "{:?} {window:?}",
+        button.rect()
+    );
+    clean_up("ca-amend-fits", dir);
 }

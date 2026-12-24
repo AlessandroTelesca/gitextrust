@@ -2,7 +2,7 @@
 //! earlier messages, "Options", "Commit templates" and "Create branch".
 
 use egui::{Frame, Margin, Popup, PopupCloseBehavior, Ui};
-use gitext_ui::theme::metrics;
+use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
 use crate::commit_templates::{COMMIT_TYPES, CONVENTIONAL_COMMITS_URL, FOOTERS, SKIP_CI};
@@ -145,7 +145,8 @@ fn messages(ui: &mut Ui, w: &mut CommitWindow) {
     }
     let mut mine = w.prefs.only_my_messages;
     Frame::NONE
-        .inner_margin(Margin::symmetric(5, 3))
+        // In line with the texts of the entries above.
+        .inner_margin(Margin::symmetric(11, 3))
         .show(ui, |ui| {
             if ui.checkbox(&mut mine, "Show only my messages").changed() {
                 w.set_pref(|p| p.only_my_messages = mine);
@@ -215,10 +216,25 @@ fn options(ui: &mut Ui, w: &mut CommitWindow) {
 }
 
 fn text_box(ui: &mut Ui, text: &mut String, name: &str) {
-    let size = egui::vec2(OPTIONS_WIDTH, metrics::TEXT_BOX_HEIGHT);
-    let label = ui.label(name).id;
-    ui.add_sized(size, widgets::text_box(text))
-        .labelled_by(label);
+    // In line with the texts of the check boxes.
+    let indent = ui.spacing().icon_width + ui.spacing().icon_spacing;
+    let size = egui::vec2(OPTIONS_WIDTH - indent, metrics::TEXT_BOX_HEIGHT);
+    let label = ui
+        .horizontal(|ui| {
+            ui.add_space(indent);
+            ui.label(name).id
+        })
+        .inner;
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        let field = ui
+            .add_sized(size, widgets::text_box(text))
+            .labelled_by(label);
+        // A menu draws no border around its widgets.
+        let border = egui::Stroke::new(1.0, palette().control_border);
+        ui.painter()
+            .rect_stroke(field.rect, 0.0, border, egui::StrokeKind::Inside);
+    });
 }
 
 fn templates(ui: &mut Ui, w: &mut CommitWindow) {

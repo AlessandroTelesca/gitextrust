@@ -201,26 +201,49 @@ fn overwritten(runner: &GitRunner, target: ObjectId) -> Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// The changed files whose changes git was told not to look at; with a `target`, as far as
-/// `reset --hard` to it can touch them.
+/// What has to go before git can write `file`: a parent that is not a directory, or a directory
+/// holding something where the file belongs; for a `submodule`, anything but a directory.
+fn obstruction(runner: &GitRunner, file: &Path, submodule: bool) -> Result<Option<PathBuf>> {
+    let mut parts: Vec<&Path> = file.ancestors().collect();
+    parts.reverse();
+    for part in parts.into_iter().filter(|p| !p.as_os_str().is_empty()) {
+        let Ok(metadata) = runner.cwd().join(part).symlink_metadata() else {
+            break;
+        };
+        let lost = match (part == file, submodule) {
+            (false, _) => !metadata.is_dir(),
+            (true, true) => !metadata.is_dir(),
+            (true, false) => metadata.is_dir() && holds_untracked(runner, part)?,
+        };
+        if lost {
+            return Ok(Some(part.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// The changed files whose changes git was told not to look at, also those with something else
+/// in their place; with a `target`, as far as `reset --hard` to it can touch them.
 pub(crate) fn overlooked(runner: &GitRunner, target: Option<ObjectId>) -> Result<Vec<PathBuf>> {
-    let listed = runner.run_ok(["ls-files", "-v", "-z"])?.stdout;
-    // `<tag> <path>`: lower case is assume-unchanged, `S` skip-worktree.
-    let mut hidden: Vec<(&[u8], bool)> = listed
+    let listed = runner.run_ok(["ls-files", "-v", "--stage", "-z"])?.stdout;
+    // `<tag> <mode> <object> <stage>\t<path>`: a lower case tag is assume-unchanged, `S`
+    // skip-worktree.
+    let mut flagged: Vec<(&[u8], bool, bool)> = listed
         .split(|&b| b == 0)
         .filter_map(|record| {
-            let (&tag, rest) = record.split_first()?;
-            let name = rest.strip_prefix(b" ")?;
+            let tab = record.iter().position(|&b| b == b'\t')?;
+            let (&tag, info) = record[..tab].split_first()?;
             let skipped = tag.eq_ignore_ascii_case(&b's');
-            if !skipped && !tag.is_ascii_lowercase() {
-                return None;
-            }
-            let there = runner.cwd().join(path::from_bytes(name)).symlink_metadata();
-            there.is_ok_and(|m| !m.is_dir()).then_some((name, skipped))
+            let submodule = info.starts_with(b" 160000 ");
+            (skipped || tag.is_ascii_lowercase()).then_some((
+                &record[tab + 1..],
+                skipped,
+                submodule,
+            ))
         })
         .collect();
     if let Some(target) = target
-        && hidden.iter().any(|&(_, skipped)| skipped)
+        && flagged.iter().any(|&(_, skipped, _)| skipped)
     {
         // A skipped file is left alone while the target has what the index has.
         let out = runner.run_ok([
@@ -233,10 +256,25 @@ pub(crate) fn overlooked(runner: &GitRunner, target: Option<ObjectId>) -> Result
             "--",
         ])?;
         let differs: HashSet<&[u8]> = out.stdout.split(|&b| b == 0).collect();
-        hidden.retain(|&(name, skipped)| !skipped || differs.contains(name));
+        flagged.retain(|&(name, skipped, _)| !skipped || differs.contains(name));
+    }
+    let mut replaced = Vec::new();
+    let mut hidden: Vec<(&[u8], bool)> = Vec::new();
+    for (name, skipped, submodule) in flagged {
+        let file = path::from_bytes(name);
+        if obstruction(runner, &file, submodule)?.is_some() {
+            replaced.push(file);
+        } else if runner
+            .cwd()
+            .join(&file)
+            .symlink_metadata()
+            .is_ok_and(|m| !m.is_dir())
+        {
+            hidden.push((name, skipped));
+        }
     }
     if hidden.is_empty() {
-        return Ok(Vec::new());
+        return Ok(replaced);
     }
 
     // Look with the bits cleared, in a copy of the index.
@@ -254,7 +292,8 @@ pub(crate) fn overlooked(runner: &GitRunner, target: Option<ObjectId>) -> Result
     std::fs::copy(index, &copy)?;
     let changed = changed_without_bits(runner, &copy, &hidden);
     let _ = std::fs::remove_file(&copy);
-    changed
+    replaced.extend(changed?);
+    Ok(replaced)
 }
 
 fn changed_without_bits(
@@ -305,11 +344,20 @@ pub fn reset_preview(runner: &GitRunner, target: &str) -> Result<ResetPreview> {
             uncommitted.push(path);
         }
     }
+    // `overwritten` looks at what the index has not; here something took a tracked file's place.
+    let mut overwritten_untracked = overwritten(runner, target)?;
+    for path in &uncommitted {
+        if let Some(part) = obstruction(runner, path, false)?
+            && !overwritten_untracked.contains(&part)
+        {
+            overwritten_untracked.push(part);
+        }
+    }
     Ok(ResetPreview {
         head,
         target,
         uncommitted,
-        overwritten_untracked: overwritten(runner, target)?,
+        overwritten_untracked,
         unreachable: match head {
             Some(head) => unreachable(runner, head, target)?,
             None => Vec::new(),

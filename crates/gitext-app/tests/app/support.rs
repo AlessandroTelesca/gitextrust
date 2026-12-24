@@ -522,7 +522,8 @@ pub(crate) fn click_commit_button(h: &mut Harness<'_, GitExtApp>) {
     wait_until(h, "the status", |app| {
         app.repo().is_some_and(|r| r.status().is_some())
     });
-    commit_button(h).click();
+    // Not by its place: the toolbar still moves while the repository is read.
+    commit_button(h).click_accesskit();
 }
 
 /// Open the dialog with the toolbar button and wait for its lists.

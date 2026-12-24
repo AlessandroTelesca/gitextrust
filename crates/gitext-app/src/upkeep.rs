@@ -179,6 +179,15 @@ impl Upkeep {
         self.session.as_ref().is_some_and(|s| !s.handed_over)
     }
 
+    /// What an open editor holds that has not been saved.
+    pub(crate) fn unsaved(&self) -> Option<&'static str> {
+        match &self.session.as_ref()?.view {
+            View::Editor(editor) => editor.unsaved(),
+            View::Sparse(window) => window.dirty().then_some("Sparse Working Copy"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_busy(&self) -> bool {
         self.runner.is_running()
     }

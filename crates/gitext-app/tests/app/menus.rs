@@ -429,7 +429,10 @@ fn no_menu_or_toolbar_entry_says_it_is_not_implemented() {
     }
     let unfinished: Vec<&String> = seen
         .iter()
-        .filter(|t| t.to_lowercase().contains("not implemented"))
+        .filter(|t| {
+            let t = t.to_lowercase();
+            t.contains("not implemented") || t.contains("not available yet")
+        })
         .collect();
     assert!(unfinished.is_empty(), "{unfinished:?}");
     let _ = std::fs::remove_dir_all(dir);

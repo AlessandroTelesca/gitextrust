@@ -40,8 +40,10 @@ pub const DATE_WIDTH: f32 = 130.0;
 pub const ID_WIDTH: f32 = 60.0;
 /// Smallest width of a resizable column (`minimumWidth: 25`).
 pub const MIN_COLUMN_WIDTH: f32 = 25.0;
-/// Smallest width of the message column.
-const MIN_MESSAGE_WIDTH: f32 = 60.0;
+/// Smallest width of the message column: a ref label and the start of the subject.
+const MIN_MESSAGE_WIDTH: f32 = 180.0;
+/// What the author and date columns shrink to first: a name and a relative date still read.
+const READABLE_WIDTHS: [f32; 2] = [70.0, 95.0];
 /// Seconds the quick search waits for the next key (`RevisionGridQuickSearchTimeout`).
 const SEARCH_TIMEOUT: f64 = 4.0;
 
@@ -452,7 +454,8 @@ pub struct Columns {
 impl Columns {
     /// Lay out the columns between `left` and `right`; the message column takes the rest. In a
     /// narrow grid the author column gives way first, then the date, so that the message keeps
-    /// [`MIN_MESSAGE_WIDTH`]; nothing is ever laid over the graph.
+    /// [`MIN_MESSAGE_WIDTH`], both to [`READABLE_WIDTHS`] before either goes further; nothing
+    /// is ever laid over the graph.
     pub fn layout(left: f32, right: f32, graph_w: f32, st: &GridState) -> Columns {
         let msg_left = left + graph_w;
         let width = |shown: bool, width: f32| if shown { width } else { 0.0 };
@@ -463,10 +466,12 @@ impl Columns {
         ];
         let room = right - msg_left - MIN_MESSAGE_WIDTH;
         let mut over = widths.iter().sum::<f32>() - room;
-        for width in &mut widths[..2] {
-            let cut = over.min(*width - MIN_COLUMN_WIDTH).max(0.0);
-            *width -= cut;
-            over -= cut;
+        for floors in [READABLE_WIDTHS, [MIN_COLUMN_WIDTH; 2]] {
+            for (width, floor) in widths.iter_mut().zip(floors) {
+                let cut = over.min(*width - floor).max(0.0);
+                *width -= cut;
+                over -= cut;
+            }
         }
         let [author_w, date_w, id_w] = widths;
         let msg_right = (right - id_w - date_w - author_w)
@@ -1190,10 +1195,15 @@ mod tests {
         assert_eq!(c.graph, (10.0, 32.0));
         assert_eq!(c.message, (32.0, 590.0));
         // A narrow grid keeps a minimum message width: the author gives way, then the date.
-        let narrow = Columns::layout(0.0, 360.0, 40.0, &st);
-        assert_eq!(narrow.message, (40.0, 100.0));
-        assert_eq!(narrow.author, (100.0, 170.0));
-        assert_eq!(narrow.date, (170.0, 300.0));
+        // The grid of a 708 px window: both still read.
+        let narrow = Columns::layout(0.0, 430.0, 40.0, &st);
+        assert_eq!(narrow.message, (40.0, 220.0));
+        assert_eq!(narrow.author, (220.0, 275.0));
+        assert_eq!(narrow.date, (275.0, 370.0));
+        let narrower = Columns::layout(0.0, 360.0, 40.0, &st);
+        assert_eq!(narrower.message, (40.0, 220.0));
+        assert_eq!(narrower.author, (220.0, 245.0));
+        assert_eq!(narrower.date, (245.0, 300.0));
         // Nothing lies over the graph, however narrow it gets.
         for width in [300.0, 200.0, 100.0, 30.0] {
             let c = Columns::layout(0.0, width, 40.0, &st);

@@ -63,11 +63,11 @@ const HIDE_INACTIVE_SELECTION: bool = true;
 
 /// Row key of the "Submodules" header, after the tags, and its toggle in the tool strip.
 const SUBMODULES_KEY: &str = "m";
-const SUBMODULES_TOGGLE: usize = 4;
+const SUBMODULES_TOGGLE: usize = 3;
 
 /// Row key of the "Stashes" header, the last section, and its toggle in the tool strip.
 const STASHES_KEY: &str = "s";
-const STASHES_TOGGLE: usize = 5;
+const STASHES_TOGGLE: usize = 4;
 
 /// The sections that hold refs.
 #[derive(Clone, Copy, PartialEq)]
@@ -128,20 +128,19 @@ impl Section {
         match self {
             Section::Branches => 0,
             Section::Remotes => 1,
-            Section::Tags => 3,
+            Section::Tags => 2,
         }
     }
 }
 
-/// The toggles of the tool strip, in GE's order after "Collapse all". The flag says whether the
-/// tree has the section: it has none for the work trees yet.
-const TOGGLES: [(&str, Icon, bool); 6] = [
-    ("Branches", Icon::BranchLocal, true),
-    ("Remotes", Icon::Remote, true),
-    ("Worktrees", Icon::Worktree, false),
-    ("Tags", Icon::Tag, true),
-    ("Submodules", Icon::Submodules, true),
-    ("Stashes", Icon::Stash, true),
+/// The toggles of the tool strip, in GE's order after "Collapse all"; GE's "Worktrees" is left
+/// out, the tree has no such section.
+const TOGGLES: [(&str, Icon); 5] = [
+    ("Branches", Icon::BranchLocal),
+    ("Remotes", Icon::Remote),
+    ("Tags", Icon::Tag),
+    ("Submodules", Icon::Submodules),
+    ("Stashes", Icon::Stash),
 ];
 
 /// UI state of the tree, kept in egui's temporary memory between frames.
@@ -150,7 +149,7 @@ struct TreeState {
     /// Work tree of the repository the state belongs to; reset when it changes.
     repo: PathBuf,
     /// Toggle buttons that are switched off (indexed like [`TOGGLES`]).
-    hidden: [bool; 6],
+    hidden: [bool; 5],
     /// Row keys of collapsed folders and sections (all but the stashes are expanded at first).
     collapsed: HashSet<String>,
     /// Row key of the selected node. Kept when the grid selects a commit that is no ref tip.
@@ -794,20 +793,13 @@ fn tool_strip(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id) {
     if clicked {
         st.collapsed.extend(all_folder_keys(view));
     }
-    for (i, (label, icon, active)) in TOGGLES.iter().enumerate() {
-        let tooltip = if *active {
-            (*label).to_owned()
-        } else {
-            format!("{label} (not available yet)")
-        };
-        let resp = strip_button(ui, strip, i + 1, &tooltip, !st.hidden[i], |ui, r| {
+    for (i, (label, icon)) in TOGGLES.iter().enumerate() {
+        let resp = strip_button(ui, strip, i + 1, label, !st.hidden[i], |ui, r| {
             icons::image(ui.ctx(), *icon).paint_at(ui, r);
         });
         if resp.clicked() {
             clicked = true;
-            if *active {
-                st.hidden[i] = !st.hidden[i];
-            }
+            st.hidden[i] = !st.hidden[i];
         }
     }
     if clicked && tree_had_focus {

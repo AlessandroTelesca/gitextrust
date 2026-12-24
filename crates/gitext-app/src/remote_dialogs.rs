@@ -906,11 +906,6 @@ impl PushDialog {
                 .labelled_by(label.id);
         });
         ui.checkbox(&mut self.replace_tracking, "Replace tracking reference");
-        ui.add_enabled(
-            false,
-            egui::Checkbox::new(&mut false, "Create pull request after push"),
-        )
-        .on_disabled_hover_text("Not implemented yet");
         entered
     }
 
@@ -1018,6 +1013,7 @@ impl PushDialog {
             is_url: self.to_url,
             what,
             force,
+            lease: None,
             set_upstream: self.tab == PushTab::Branch && self.replace_tracking,
             new_branch_accepted: false,
             tracking_answered: false,

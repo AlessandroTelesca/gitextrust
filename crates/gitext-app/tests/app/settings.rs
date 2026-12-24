@@ -723,3 +723,46 @@ fn the_settings_pages_need_no_scroll_bar_in_a_small_window() {
     }
     let _ = std::fs::remove_dir_all(fx.repo);
 }
+
+#[test]
+fn no_settings_page_is_wider_than_the_dialog_in_a_narrow_window() {
+    let fx = settings_fixture("settings-width");
+    let mut h = fx.app();
+    h.set_size(Vec2::new(708.0, 573.0));
+    h.run();
+    open_settings(&mut h);
+    let area = |h: &Harness<'_, GitExtApp>| {
+        let id = egui::Id::unique("settings_dialog");
+        h.ctx.memory(|m| m.area_rect(id)).expect("the dialog")
+    };
+    let general = area(&h);
+    assert!(general.width() < 690.0, "{general:?}");
+    let mut seen = Vec::new();
+    let mut wider = Vec::new();
+    loop {
+        h.run();
+        let title = h
+            .query_all_by_role(Role::Label)
+            .filter_map(|n| n.accesskit_node().value())
+            .find(|t| t.starts_with("Settings - "))
+            .expect("the caption");
+        // The arrow keys stop at the last page.
+        if seen.contains(&title) {
+            break;
+        }
+        let now = area(&h);
+        if now.width() > general.width() + 0.5 {
+            wider.push((title.clone(), now.width()));
+        }
+        seen.push(title);
+        key(&mut h, Key::ArrowDown);
+    }
+    assert!(seen.len() >= 15, "{seen:?}");
+    assert!(wider.is_empty(), "{wider:?}");
+    // With the warning that a ticked box adds.
+    settings_button(&mut h, "Delete obsolete branches");
+    tick(&mut h, Role::CheckBox, "Include unmerged branches");
+    let now = area(&h);
+    assert!(now.width() <= general.width() + 0.5, "{now:?}");
+    let _ = std::fs::remove_dir_all(fx.repo);
+}

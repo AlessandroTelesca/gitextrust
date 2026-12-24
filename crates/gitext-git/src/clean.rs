@@ -176,13 +176,7 @@ fn dry_run_args(options: &CleanOptions) -> Vec<OsString> {
         CleanMode::All => args.push("-x".into()),
     }
     if options.mode != CleanMode::OnlyIgnored {
-        args.extend(
-            options
-                .exclude
-                .iter()
-                .filter(|e| !e.is_empty())
-                .map(|e| format!("--exclude={e}").into()),
-        );
+        args.extend(exclude_args(options));
     }
     args.push("--".into());
     args.extend(
@@ -195,15 +189,21 @@ fn dry_run_args(options: &CleanOptions) -> Vec<OsString> {
     args
 }
 
+fn exclude_args(options: &CleanOptions) -> impl Iterator<Item = OsString> {
+    options.exclude.iter().filter_map(|pattern| {
+        let mut pattern = pattern.as_str();
+        // git knows no `./`: such a pattern would protect nothing.
+        while let Some(rest) = pattern.strip_prefix("./") {
+            pattern = rest;
+        }
+        (!pattern.is_empty()).then(|| format!("--exclude={pattern}").into())
+    })
+}
+
 /// What the exclude patterns match, for [`CleanMode::OnlyIgnored`]: files, and whole
 /// directories.
 fn protected(runner: &GitRunner, options: &CleanOptions) -> Result<Vec<PathBuf>> {
-    let patterns: Vec<OsString> = options
-        .exclude
-        .iter()
-        .filter(|e| !e.is_empty())
-        .map(|e| format!("--exclude={e}").into())
-        .collect();
+    let patterns: Vec<OsString> = exclude_args(options).collect();
     if options.mode != CleanMode::OnlyIgnored || patterns.is_empty() {
         return Ok(Vec::new());
     }
