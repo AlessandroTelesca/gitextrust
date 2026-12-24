@@ -113,7 +113,7 @@ fn a_linear_history_skips_the_commits_that_are_not_listed() {
 }
 
 #[test]
-fn a_merge_of_changes_on_both_sides_joins_two_lines() {
+pub(super) fn a_merge_of_changes_on_both_sides_joins_two_lines() {
     let mut r = Repo::new();
     change(&mut r, "f", &text(&[]), "base");
     r.git(&["checkout", "-q", "-b", "side"]);

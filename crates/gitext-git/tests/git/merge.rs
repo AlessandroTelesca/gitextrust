@@ -123,7 +123,7 @@ fn no_commit_stops_and_continues_with_a_message() {
 }
 
 #[test]
-fn a_conflict_is_resolved_and_continued() {
+pub(super) fn a_conflict_is_resolved_and_continued() {
     let fx = diverged();
     let result = run(&fx, &options("topic"));
     expect(&result, Outcome::Conflicts);
@@ -146,7 +146,7 @@ fn a_conflict_is_resolved_and_continued() {
 }
 
 #[test]
-fn abort_brings_the_autostash_back() {
+pub(super) fn abort_brings_the_autostash_back() {
     let fx = diverged();
     fx.write("staged", "staged\n");
     fx.git(&["add", "staged"]);

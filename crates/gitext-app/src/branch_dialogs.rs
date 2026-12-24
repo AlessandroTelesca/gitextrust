@@ -825,9 +825,12 @@ pub(crate) fn find_commit(
             return None;
         }
         let prefix = text.to_ascii_lowercase();
-        match text.parse::<ObjectId>() {
-            Ok(id) => Some(id),
-            Err(_) => repo
+        // A full id of this repository's hash is taken as it is; 40 digits are only the start
+        // of an id in a SHA-256 repository.
+        let full = text.parse::<ObjectId>().ok();
+        match full.filter(|id| id.format() == repo.info.object_format) {
+            Some(id) => Some(id),
+            None => repo
                 .revisions
                 .iter()
                 .map(|r| r.id)

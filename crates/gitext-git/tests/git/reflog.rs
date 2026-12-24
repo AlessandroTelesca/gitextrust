@@ -43,7 +43,7 @@ fn history() -> Fx {
 }
 
 #[test]
-fn entries_are_those_of_git_reflog() {
+pub(super) fn entries_are_those_of_git_reflog() {
     let fx = history();
     for name in ["HEAD", "refs/heads/main", "refs/heads/renamed"] {
         let found = entries(&fx, name);

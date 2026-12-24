@@ -37,7 +37,7 @@ fn failure(result: gitext_git::Result<CommitResult>) -> String {
 }
 
 #[test]
-fn commit_on_an_unborn_branch_and_on_top_of_it() {
+pub(super) fn commit_on_an_unborn_branch_and_on_top_of_it() {
     let w = Work::new();
     assert_eq!(last_commit_message(&w.runner).unwrap(), None);
     w.write("a", "a\n");

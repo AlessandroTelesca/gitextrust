@@ -82,7 +82,7 @@ fn every_kind_is_listed_as_status_reports_it() {
 }
 
 #[test]
-fn every_kind_is_resolved() {
+pub(super) fn every_kind_is_resolved() {
     let fx = every_kind();
     use Resolution::{Delete, Take};
     // The side without the file is not guessed to mean "delete".

@@ -266,9 +266,9 @@ pub fn parse_blame(output: &[u8]) -> Result<Blame> {
             b"boundary" => commit.boundary = true,
             // "previous <id> <path>", before "filename".
             b"previous" => {
-                let (hex, name) = value.split_at_checked(40).ok_or_else(bad)?;
-                let id = ObjectId::from_hex(hex).ok_or_else(bad)?;
-                let name = name.strip_prefix(b" ").ok_or_else(bad)?;
+                let at = value.iter().position(|&b| b == b' ').ok_or_else(bad)?;
+                let id = ObjectId::from_hex(&value[..at]).ok_or_else(bad)?;
+                let name = &value[at + 1..];
                 previous = Some((id, path::from_bytes(&path::unquoted(name))));
             }
             b"filename" => {

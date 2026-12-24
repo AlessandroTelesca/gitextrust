@@ -59,6 +59,8 @@ mod remotes;
 mod reset;
 #[path = "app/settings.rs"]
 mod settings;
+#[path = "app/sha256.rs"]
+mod sha256;
 #[path = "app/start_page.rs"]
 mod start_page;
 #[path = "app/stash.rs"]

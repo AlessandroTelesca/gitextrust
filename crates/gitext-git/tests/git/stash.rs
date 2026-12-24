@@ -75,7 +75,7 @@ fn odd_names() -> Vec<PathBuf> {
 }
 
 #[test]
-fn saving_listing_applying_popping_and_dropping() {
+pub(super) fn saving_listing_applying_popping_and_dropping() {
     let (r, runner) = repo();
     assert!(stashes(&runner).is_empty());
     let nothing = save_stash(&runner, &SaveStash::default()).unwrap();
@@ -152,7 +152,7 @@ fn a_stash_that_moved_is_not_touched() {
 }
 
 #[test]
-fn untracked_files_and_the_content_of_a_stash() {
+pub(super) fn untracked_files_and_the_content_of_a_stash() {
     let (r, runner) = repo();
     write(&r, "a", "1\nnew\n3\n");
     let names = odd_names();

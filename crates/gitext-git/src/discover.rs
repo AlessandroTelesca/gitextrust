@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::error::{GitError, Result};
+use crate::object_id::ObjectFormat;
 use crate::runner::GitRunner;
 
 /// Where a repository lives.
@@ -21,6 +22,8 @@ pub struct RepoInfo {
     /// The common git directory shared by all worktrees (`--git-common-dir`); equal to
     /// [`git_dir`](Self::git_dir) for a normal repository. Refs, objects and `config` live here.
     pub common_dir: PathBuf,
+    /// The hash the objects are named with.
+    pub object_format: ObjectFormat,
 }
 
 impl RepoInfo {
@@ -53,32 +56,52 @@ pub fn discover(path: impl AsRef<Path>) -> Result<RepoInfo> {
         )));
     }
     let runner = GitRunner::new(path);
-    const OPTIONS: [&str; 3] = ["--show-toplevel", "--absolute-git-dir", "--git-common-dir"];
+    const OPTIONS: [&str; 4] = [
+        "--show-toplevel",
+        "--absolute-git-dir",
+        "--git-common-dir",
+        "--show-object-format",
+    ];
     let mut args = vec!["rev-parse", "--path-format=absolute"];
     args.extend(OPTIONS);
     let out = runner.run(args)?;
     if out.success() {
-        let path = |line: &[u8]| {
-            (!line.is_empty())
-                .then(|| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
-                .ok_or_else(|| GitError::Parse("unexpected rev-parse output".into()))
-        };
+        let bad = || GitError::Parse("unexpected rev-parse output".into());
         // One line each. More of them: a path has a line break, so each is asked for alone,
         // or another directory would be taken for the repository.
         let lines = out.stdout.iter().filter(|&&b| b == b'\n').count();
-        let [work_tree, git_dir, common_dir] = if lines == OPTIONS.len() {
-            let mut lines = out.stdout.split(|&b| b == b'\n');
-            [(); 3].map(|()| path(lines.next().unwrap_or_default()))
+        let answers: Vec<Vec<u8>> = if lines == OPTIONS.len() {
+            out.stdout
+                .split(|&b| b == b'\n')
+                .take(lines)
+                .map(<[u8]>::to_vec)
+                .collect()
         } else {
-            OPTIONS.map(|option| {
-                let out = runner.run_ok(["rev-parse", "--path-format=absolute", option])?;
-                path(out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout))
-            })
+            OPTIONS
+                .iter()
+                .map(|option| {
+                    let out = runner.run_ok(["rev-parse", "--path-format=absolute", option])?;
+                    let line = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+                    Ok(line.to_vec())
+                })
+                .collect::<Result<_>>()?
         };
+        let folder = |at: usize| {
+            answers
+                .get(at)
+                .filter(|line| !line.is_empty())
+                .map(|line| PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+                .ok_or_else(bad)
+        };
+        let object_format = answers
+            .get(3)
+            .and_then(|name| ObjectFormat::from_name(name))
+            .ok_or_else(bad)?;
         return Ok(RepoInfo {
-            work_tree: work_tree?,
-            git_dir: git_dir?,
-            common_dir: common_dir?,
+            work_tree: folder(0)?,
+            git_dir: folder(1)?,
+            common_dir: folder(2)?,
+            object_format,
         });
     }
 

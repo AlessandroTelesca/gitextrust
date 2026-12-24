@@ -190,7 +190,7 @@ fn conflict_continue() {
 }
 
 #[test]
-fn conflict_skip_and_abort() {
+pub(super) fn conflict_skip_and_abort() {
     let fx = diverged();
     expect(
         &pick(&fx, &picks(&["topic~1", "topic"])),
@@ -337,7 +337,7 @@ fn a_linked_work_tree_has_its_own_pick() {
 }
 
 #[test]
-fn revert_one_and_several() {
+pub(super) fn revert_one_and_several() {
     let fx = series();
     fx.git(&["checkout", "-q", "topic"]);
     let result = undo(&fx, &reverts(&["topic"]));

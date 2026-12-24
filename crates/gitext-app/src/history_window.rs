@@ -1061,7 +1061,7 @@ fn revision_row(ui: &mut Ui, entry: &FileRevision, view: RowView) -> egui::Respo
         cols.id.0 + COLUMN_LEFT_MARGIN,
         cy,
         cols.id.1,
-        &hex[..chars],
+        &hex[..chars.min(hex.len())],
         mono,
         color,
     );

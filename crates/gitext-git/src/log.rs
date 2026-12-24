@@ -7,7 +7,7 @@
 //! # Command
 //!
 //! ```text
-//! git log -z --pretty=format:%H%T%P%n%at%n%ct%n%aN%n%aE%n%cN%n%cE%n%B
+//! git log -z --pretty=format:%H %T %P%n%at%n%ct%n%aN%n%aE%n%cN%n%cE%n%B
 //!         [--author-date-order | --topo-order]
 //!         --exclude=refs/notes/* --exclude=refs/stash <session-ref excludes> --all --
 //! ```
@@ -37,7 +37,7 @@ use crate::refs::{GitRef, RefFilter, RefsSnapshot};
 use crate::runner::{CancelToken, GitRunner, GitStream};
 
 /// The `--pretty=format:` string; field order is what [`Parser::parse`] expects.
-pub const LOG_FORMAT: &str = "%H%T%P%n%at%n%ct%n%aN%n%aE%n%cN%n%cE%n%B";
+pub const LOG_FORMAT: &str = "%H %T %P%n%at%n%ct%n%aN%n%aE%n%cN%n%cE%n%B";
 
 /// Commit bodies are kept for commits younger than this unless `all_bodies` is set
 /// (`_offsetDaysForOldestBody = 6 * 30`).
@@ -268,10 +268,14 @@ impl Parser {
     }
 
     fn parse_inner(&mut self, rec: &[u8]) -> Option<Revision> {
-        // %H%T%P%n: 40 + 40 hex digits back to back, then parents separated by ' ', then '\n'.
-        let id = ObjectId::from_hex(rec.get(..40)?)?;
-        let tree = ObjectId::from_hex(rec.get(40..80)?)?;
-        let mut off = 80;
+        // "%H %T %P\n". Where the first id ends says which hash the repository uses.
+        let len = if rec.get(40) == Some(&b' ') { 40 } else { 64 };
+        let id = ObjectId::from_hex(rec.get(..len)?)?;
+        let tree = ObjectId::from_hex(rec.get(len + 1..2 * len + 1)?)?;
+        if rec.get(len) != Some(&b' ') || rec.get(2 * len + 1) != Some(&b' ') {
+            return None;
+        }
+        let mut off = 2 * len + 2;
         let mut parents = Vec::new();
         loop {
             match *rec.get(off)? {
@@ -286,8 +290,8 @@ impl Parser {
                         }
                         off += 1;
                     }
-                    parents.push(ObjectId::from_hex(rec.get(off..off + 40)?)?);
-                    off += 40;
+                    parents.push(ObjectId::from_hex(rec.get(off..off + len)?)?);
+                    off += len;
                 }
             }
         }
@@ -765,7 +769,7 @@ mod tests {
 
     fn record(parents: &str, msg: &str) -> Vec<u8> {
         format!(
-            "{}{}{parents}\n100\n200\nAda\nada@x\nBob\nbob@x\n{msg}",
+            "{} {} {parents}\n100\n200\nAda\nada@x\nBob\nbob@x\n{msg}",
             "1".repeat(40),
             "2".repeat(40)
         )

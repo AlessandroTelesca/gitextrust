@@ -15,7 +15,7 @@
 //! | Branches, tags, HEAD | [`RefsSnapshot`], [`GitRef`], [`Head`] | `GitModule.GetRefs/ParseRefs`, `Commands.GetRefs` |
 //! | Stream the history | [`LogReader`] (iterator), [`LogTask`] (thread + channel) | `RevisionReader.GetLog` |
 //! | One commit by id | [`read_revision`] | `RevisionReader.GetRevisionAsync` |
-//! | Object ids | [`ObjectId`] (SHA-1 only; SHA-256 repositories are not supported yet) | `ObjectId` |
+//! | Object ids, SHA-1 and SHA-256 | [`ObjectId`], [`ObjectFormat`] | `ObjectId` |
 //! | Files a commit changed | [`changed_files`], [`DiffSpec`], [`ChangedFile`] | `RevisionDiffProvider`, `GetDiffFiles` |
 //! | The patch of a file | [`file_diff`], [`parse_patch`], [`FilePatch`] | `Patches/PatchProcessor.cs`, `DiffLineNumAnalyzer` |
 //! | Blame | [`blame`](fn@blame), [`parse_blame`], [`Blame`] | `GitModule.Blame/ParseGitBlame` |
@@ -198,9 +198,7 @@ pub use conflicts::{
     ConflictedFile, Resolution, Side, SideLabels, list_conflicts, mark_resolved, resolve,
     side_labels, write_conflict_stage,
 };
-pub use diff::{
-    ChangeStatus, ChangedFile, DiffBase, DiffSpec, EMPTY_TREE, changed_files, parse_changed_files,
-};
+pub use diff::{ChangeStatus, ChangedFile, DiffBase, DiffSpec, changed_files, parse_changed_files};
 pub use discover::{RepoInfo, discover};
 pub use error::{GitError, Result};
 pub use git_config::{ConfigLevel, GitConfig, read_git_config, set_git_config};
@@ -226,7 +224,7 @@ pub use mergetool::{
     MergeTool, MergeToolConfig, MergeToolResult, list_merge_tools, merge_tool_config,
     run_merge_tool,
 };
-pub use object_id::{ObjectId, ParseObjectIdError};
+pub use object_id::{ObjectFormat, ObjectId, ParseObjectIdError};
 pub use partial::{
     PartialMode, apply_cached, build_partial_patch, reset_lines_worktree, stage_hunk, stage_lines,
     unstage_hunk, unstage_lines,

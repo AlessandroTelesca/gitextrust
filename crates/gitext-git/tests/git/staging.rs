@@ -183,7 +183,7 @@ fn whole_file_stage_and_unstage() {
 }
 
 #[test]
-fn a_hunk_stages_and_unstages_alone() {
+pub(super) fn a_hunk_stages_and_unstages_alone() {
     let (w, old, new) = two_hunks();
     let diff = w.unstaged("f");
     assert_eq!(diff.files[0].hunks.len(), 2);
@@ -205,7 +205,7 @@ fn a_hunk_stages_and_unstages_alone() {
 }
 
 #[test]
-fn single_lines_and_a_mixed_selection_across_two_hunks() {
+pub(super) fn single_lines_and_a_mixed_selection_across_two_hunks() {
     let (w, old, new) = two_hunks();
     // One added line.
     w.stage("f", &["+extra"]);
@@ -655,7 +655,7 @@ fn binary_and_type_change_are_whole_files_only() {
 }
 
 #[test]
-fn status_of_a_real_work_tree() {
+pub(super) fn status_of_a_real_work_tree() {
     let mut w = Work::new();
     let unborn = w.status();
     assert_eq!(unborn.branch.oid, None);
@@ -745,7 +745,7 @@ fn status_of_a_real_work_tree() {
 }
 
 #[test]
-fn unborn_branch_stage_and_unstage() {
+pub(super) fn unborn_branch_stage_and_unstage() {
     let w = Work::new();
     w.write("a", "1\n2\n");
     w.write("sub/b", "b\n");
@@ -883,7 +883,7 @@ fn discarding_an_intent_to_add_rename() {
 }
 
 #[test]
-fn conflicts_show_and_stage_as_resolved() {
+pub(super) fn conflicts_show_and_stage_as_resolved() {
     let mut w = Work::new();
     w.add_commit("f", "base\n");
     w.repo.git(&["checkout", "-q", "-b", "side"]);
@@ -919,7 +919,7 @@ fn conflicts_show_and_stage_as_resolved() {
 }
 
 #[test]
-fn submodule_state_and_staging() {
+pub(super) fn submodule_state_and_staging() {
     let mut lib = Work::new();
     lib.add_commit("code", "v1\n");
     let mut w = Work::new();

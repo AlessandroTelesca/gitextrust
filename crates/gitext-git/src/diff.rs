@@ -27,13 +27,6 @@ use crate::object_id::ObjectId;
 use crate::path;
 use crate::runner::GitRunner;
 
-/// The tree with no entries (SHA-1), which git knows without it being stored. A root commit is
-/// compared with it.
-pub const EMPTY_TREE: ObjectId = ObjectId::from_bytes([
-    0x4b, 0x82, 0x5d, 0xc6, 0x42, 0xcb, 0x6e, 0xb9, 0xa0, 0x60, 0xe5, 0x4b, 0xf8, 0xd6, 0x92, 0x88,
-    0xfb, 0xee, 0x49, 0x04,
-]);
-
 /// File mode of a submodule (gitlink).
 pub(crate) const MODE_SUBMODULE: u32 = 0o160000;
 pub(crate) const MODE_SYMLINK: u32 = 0o120000;
@@ -42,7 +35,7 @@ pub(crate) const MODE_SYMLINK: u32 = 0o120000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiffBase {
     /// The n-th parent, counted from 0; `Parent(0)` (the default) is the first parent. For a
-    /// root commit `Parent(0)` means [`EMPTY_TREE`].
+    /// root commit `Parent(0)` means the empty tree ([`ObjectFormat::empty_tree`]).
     Parent(usize),
     /// Any other commit (or tree), e.g. the older of two selected commits.
     Commit(ObjectId),
@@ -101,7 +94,7 @@ impl DiffSpec {
         match parents.nth(n) {
             Some(hex) => ObjectId::from_hex(hex)
                 .ok_or_else(|| GitError::Parse("unexpected rev-list output".into())),
-            None if n == 0 => Ok(EMPTY_TREE),
+            None if n == 0 => Ok(self.commit.format().empty_tree()),
             None => Err(GitError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("commit {} has no parent number {}", self.commit, n + 1),
@@ -396,7 +389,7 @@ mod tests {
     #[test]
     fn empty_tree_id() {
         assert_eq!(
-            EMPTY_TREE.to_hex(),
+            crate::object_id::ObjectFormat::Sha1.empty_tree().to_hex(),
             "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
         );
     }

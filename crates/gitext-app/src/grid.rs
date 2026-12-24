@@ -184,7 +184,7 @@ pub fn group_refs<R: Borrow<GitRef>>(refs: &[R]) -> Vec<RefGroup<'_>> {
 /// How many hex characters of the commit id fit into `width` pixels of mono text.
 pub fn id_chars_for_width(width: f32, char_width: f32) -> usize {
     let avail = (width - COLUMN_LEFT_MARGIN).max(0.0);
-    ((avail / char_width.max(1.0)).floor() as usize).clamp(1, ObjectId::HEX_LEN)
+    ((avail / char_width.max(1.0)).floor() as usize).clamp(1, ObjectId::MAX_HEX_LEN)
 }
 
 /// Where the columns of a row of width `[left, right]` are.
@@ -696,7 +696,7 @@ fn show_inner(
                     cols.id.0 + COLUMN_LEFT_MARGIN,
                     cy,
                     cols.id.1,
-                    &hex[..id_chars],
+                    &hex[..id_chars.min(hex.len())],
                     mono.clone(),
                     text_color,
                 );
@@ -935,6 +935,6 @@ mod tests {
     fn id_column_shows_as_many_chars_as_fit() {
         assert_eq!(id_chars_for_width(60.0, 7.0), 7);
         assert_eq!(id_chars_for_width(10.0, 7.0), 1);
-        assert_eq!(id_chars_for_width(10_000.0, 7.0), 40);
+        assert_eq!(id_chars_for_width(10_000.0, 7.0), 64);
     }
 }

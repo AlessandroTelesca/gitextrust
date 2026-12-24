@@ -237,20 +237,17 @@ impl RefsSnapshot {
                     String::from_utf8_lossy(line)
                 ))
             };
-            if line.len() < 42 || line[40] != b' ' {
-                // 64-digit ids (SHA-256) end up here.
-                return Err(bad());
-            }
-            let object = ObjectId::from_hex(&line[..40]).ok_or_else(bad)?;
-            let (peeled, name) = if line.len() >= 82 && line[81] == b' ' && line[41] != b' ' {
-                (
-                    Some(ObjectId::from_hex(&line[41..81]).ok_or_else(bad)?),
-                    &line[82..],
-                )
-            } else if line[41] == b' ' {
-                (None, &line[42..])
-            } else {
-                return Err(bad());
+            // "<object> <peeled or nothing> <name>"; the ids are 40 or 64 digits long.
+            let len = line.iter().position(|&b| b == b' ').ok_or_else(bad)?;
+            let object = ObjectId::from_hex(&line[..len]).ok_or_else(bad)?;
+            let rest = &line[len + 1..];
+            let (peeled, name) = match rest.strip_prefix(b" ") {
+                Some(name) => (None, name),
+                None if rest.get(len) == Some(&b' ') => (
+                    Some(ObjectId::from_hex(&rest[..len]).ok_or_else(bad)?),
+                    &rest[len + 1..],
+                ),
+                None => return Err(bad()),
             };
             let full_name = String::from_utf8_lossy(name).into_owned();
             if filter.excludes(&full_name) {
@@ -397,10 +394,17 @@ mod tests {
     }
 
     #[test]
-    fn sha256_line_is_a_parse_error() {
-        let line = format!("{}  refs/heads/x\n", "a".repeat(64));
+    fn sha256_lines() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let lines = format!("{a}  refs/heads/x\n{b} {a} refs/tags/v1\n");
+        let s =
+            RefsSnapshot::parse(lines.as_bytes(), Head::default(), &RefFilter::default()).unwrap();
+        assert_eq!(s.refs[0].target, a.parse().unwrap());
+        assert_eq!(s.refs[1].target, a.parse().unwrap());
+        assert_eq!(s.refs[1].tag_object, Some(b.parse().unwrap()));
+        let cut = format!("{a} {} refs/tags/v1\n", "b".repeat(40));
         assert!(
-            RefsSnapshot::parse(line.as_bytes(), Head::default(), &RefFilter::default()).is_err()
+            RefsSnapshot::parse(cut.as_bytes(), Head::default(), &RefFilter::default()).is_err()
         );
     }
 }

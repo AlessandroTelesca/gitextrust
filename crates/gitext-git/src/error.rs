@@ -39,7 +39,7 @@ pub enum GitError {
     },
     /// The operation was cancelled through a [`CancelToken`](crate::CancelToken).
     Cancelled,
-    /// `git` produced output that this crate cannot parse (e.g. a SHA-256 repository).
+    /// `git` produced output that this crate cannot parse.
     Parse(String),
 }
 

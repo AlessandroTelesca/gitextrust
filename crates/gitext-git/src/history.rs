@@ -184,7 +184,11 @@ fn is_status(token: &[u8]) -> bool {
 
 /// A log record starts with the commit and tree ids.
 fn is_commit_record(token: &[u8]) -> bool {
-    token.len() > 80 && token[..80].iter().all(u8::is_ascii_hexdigit)
+    let id = |from: usize, len: usize| {
+        token.get(from + len) == Some(&b' ')
+            && token[from..from + len].iter().all(u8::is_ascii_hexdigit)
+    };
+    [40, 64].iter().any(|&len| id(0, len) && id(len + 1, len))
 }
 
 /// Turns the NUL-separated tokens of the log output into [`FileRevision`]s.
@@ -558,7 +562,7 @@ mod tests {
 
     fn record(n: u8, parents: &str, subject: &str) -> String {
         format!(
-            "{}{}{parents}\n100\n200\nAda\nada@x\nBob\nbob@x\n{subject}\n",
+            "{} {} {parents}\n100\n200\nAda\nada@x\nBob\nbob@x\n{subject}\n",
             n.to_string().repeat(40),
             "f".repeat(40),
         )

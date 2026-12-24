@@ -44,7 +44,7 @@ fn is_invalid<T: std::fmt::Debug>(result: Result<T, GitError>) -> bool {
 }
 
 #[test]
-fn adding_and_listing() {
+pub(super) fn adding_and_listing() {
     let (r, runner, trees) = repo();
     let fresh = trees.path().join("new\nline");
     let existing = trees.path().join("-dash");
@@ -91,7 +91,7 @@ fn adding_and_listing() {
 }
 
 #[test]
-fn a_bare_repository_has_an_entry_without_files() {
+pub(super) fn a_bare_repository_has_an_entry_without_files() {
     let (r, _, trees) = repo();
     let bare = trees.path().join("bare.git");
     r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);

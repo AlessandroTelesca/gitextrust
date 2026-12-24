@@ -334,7 +334,7 @@ fn pull_merge_makes_a_merge_commit_when_diverged() {
 }
 
 #[test]
-fn pull_rebase_replays_local_commits() {
+pub(super) fn pull_rebase_replays_local_commits() {
     let s = diverged();
     let mut options = pulling(PullMode::Rebase);
     options.branch = Some("main".into());
@@ -446,7 +446,7 @@ fn push_of_a_new_branch_sets_the_upstream() {
 }
 
 #[test]
-fn rejected_push_and_force_with_lease() {
+pub(super) fn rejected_push_and_force_with_lease() {
     let mut s = Setup::new();
     s.other_pushes("theirs");
     add_commit(&mut s.local, "mine", "mine");
@@ -981,7 +981,7 @@ fn seed(s: &Setup, name: &str, id: &str) {
 }
 
 #[test]
-fn several_branches_at_once_change_only_those() {
+pub(super) fn several_branches_at_once_change_only_those() {
     let mut s = Setup::new();
     let base = rev(&s.local, "main");
     let old_update = branch_with_commit(&mut s.local, "update", &base);
@@ -1105,7 +1105,7 @@ fn a_refused_branch_does_not_hold_back_the_others() {
 }
 
 #[test]
-fn a_stale_lease_is_refused() {
+pub(super) fn a_stale_lease_is_refused() {
     let mut s = Setup::new();
     let base = rev(&s.local, "main");
     let listed = branch_with_commit(&mut s.local, "moved", &base);

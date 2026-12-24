@@ -666,7 +666,7 @@ pub fn supports_update_refs(runner: &GitRunner) -> Result<bool> {
 /// Settings that make the todo file readable and the same every time.
 const INTERACTIVE_CONFIG: [&str; 8] = [
     "-c",
-    "core.abbrev=40",
+    "core.abbrev=no",
     "-c",
     "rebase.abbreviateCommands=false",
     "-c",

@@ -746,6 +746,7 @@ mod tests {
             work_tree: dir.clone(),
             git_dir: dir.join(".git"),
             common_dir: dir.join(".git"),
+            object_format: gitext_git::ObjectFormat::Sha1,
         };
         let request = OpenRequest {
             kind: WindowKind::Blame,

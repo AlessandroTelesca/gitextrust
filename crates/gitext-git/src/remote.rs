@@ -392,7 +392,7 @@ pub fn ahead_behind(runner: &GitRunner, local: &str, upstream: &str) -> Result<(
 /// `GitRefName.GetFullBranchName`: `main` is `refs/heads/main`; full refs and commit ids stay.
 fn full_branch_name(branch: &str) -> String {
     let branch = branch.trim();
-    let is_id = branch.len() == 40 && branch.bytes().all(|b| b.is_ascii_hexdigit());
+    let is_id = ObjectId::from_hex(branch.as_bytes()).is_some();
     if branch.is_empty() || branch.starts_with("refs/") || is_id {
         branch.to_owned()
     } else {

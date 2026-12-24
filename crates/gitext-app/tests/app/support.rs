@@ -353,8 +353,14 @@ pub(crate) fn staged_names(dir: &Path) -> Vec<String> {
 /// One commit with `a.txt`, `gone.txt` and `noeol.txt`. The app's git reads the user's
 /// configuration, so what matters is set in the repository.
 pub(crate) fn make_commit_repo(name: &str) -> PathBuf {
+    make_commit_repo_of(name, "sha1")
+}
+
+/// [`make_commit_repo`] with the object format `format` (`sha1` or `sha256`).
+pub(crate) fn make_commit_repo_of(name: &str, format: &str) -> PathBuf {
     let dir = temp_dir(name);
-    run(&dir, &["init", "-q", "-b", "main"]);
+    let format = format!("--object-format={format}");
+    run(&dir, &["init", "-q", "-b", "main", &format]);
     for (key, value) in [
         ("user.name", "Grace Hopper"),
         ("user.email", "grace@example.com"),

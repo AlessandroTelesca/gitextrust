@@ -89,7 +89,7 @@ fn a_selection_is_read_as_ge_does() {
 }
 
 #[test]
-fn mail_patches_are_committed() {
+pub(super) fn mail_patches_are_committed() {
     let (fx, patches) = conflicting();
     fx.git(&["checkout", "-q", "-b", "clean", "topic~2"]);
     let options = AmOptions {

@@ -9,9 +9,9 @@ use std::time::Duration;
 use gitext_git::{
     Blame, BlameOptions, CancelToken, ChangeStatus, ChangedFile, CommandCache, DiffBase, DiffSpec,
     EntryKind, FileDiff, FileHistory, FilePatch, FileRevision, GitError, GitRunner, HistoryOptions,
-    IgnoreWhitespace, LineKind, LogEvent, LogOptions, LogReader, LogTask, ObjectId, PatchOptions,
-    RefKind, RefsSnapshot, Revision, SortOrder, TreeEntry, blame, changed_files, discover,
-    file_diff, file_history, is_binary, list_tree, read_blob, read_file, read_revision,
+    IgnoreWhitespace, LineKind, LogEvent, LogOptions, LogReader, LogTask, ObjectFormat, ObjectId,
+    PatchOptions, RefKind, RefsSnapshot, Revision, SortOrder, TreeEntry, blame, changed_files,
+    discover, file_diff, file_history, is_binary, list_tree, read_blob, read_file, read_revision,
 };
 
 #[path = "git/archive.rs"]
@@ -64,6 +64,8 @@ mod remote_config;
 mod reset;
 #[path = "git/reset_changes.rs"]
 mod reset_changes;
+#[path = "git/sha256.rs"]
+mod sha256;
 #[path = "git/sparse.rs"]
 mod sparse;
 #[path = "git/staging.rs"]
@@ -80,6 +82,11 @@ mod textfile;
 mod undo;
 #[path = "git/worktrees.rs"]
 mod worktrees;
+
+std::thread_local! {
+    /// Set by the `sha256` module: the repositories this test makes are SHA-256 ones.
+    static SHA256: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// A temporary repository. Commits get strictly increasing, fixed dates.
 struct Repo {
@@ -99,6 +106,9 @@ fn git_cmd(dir: &Path) -> Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE");
+    if SHA256.get() {
+        c.env("GIT_DEFAULT_HASH", "sha256");
+    }
     c
 }
 

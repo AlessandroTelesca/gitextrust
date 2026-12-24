@@ -114,7 +114,7 @@ fn onto_moves_only_the_range() {
 }
 
 #[test]
-fn the_todo_list_is_read_without_changing_anything() {
+pub(super) fn the_todo_list_is_read_without_changing_anything() {
     let fx = series();
     fx.write("f", "unstaged\n");
     fx.write("staged", "staged\n");
@@ -158,7 +158,7 @@ fn the_todo_list_is_read_without_changing_anything() {
 }
 
 #[test]
-fn an_edited_list_reorders_drops_and_rewords() {
+pub(super) fn an_edited_list_reorders_drops_and_rewords() {
     // Quoting: the message files are named in shell commands.
     let fx = series_in(Some("it's a $(repo) \"here\""));
     fx.git(&["config", "rebase.missingCommitsCheck", "error"]);
