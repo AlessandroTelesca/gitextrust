@@ -17,12 +17,16 @@ mod browse;
 mod clone;
 #[path = "app/commit.rs"]
 mod commit;
+#[path = "app/commit_actions.rs"]
+mod commit_actions;
 #[path = "app/conflicts.rs"]
 mod conflicts;
 #[path = "app/dialogs.rs"]
 mod dialogs;
 #[path = "app/diff_tree.rs"]
 mod diff_tree;
+#[path = "app/discard.rs"]
+mod discard;
 #[path = "app/fetch_pull.rs"]
 mod fetch_pull;
 #[path = "app/file_history.rs"]

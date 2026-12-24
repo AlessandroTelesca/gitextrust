@@ -519,7 +519,8 @@ impl SequencerOps {
             // The other controllers' commands.
             OpCommand::ResetCurrent { .. }
             | OpCommand::ResetAnother { .. }
-            | OpCommand::ResolveConflicts => return out,
+            | OpCommand::ResolveConflicts
+            | OpCommand::Discard(_) => return out,
         };
         match spawned {
             Ok(()) => self.session = Some(session),

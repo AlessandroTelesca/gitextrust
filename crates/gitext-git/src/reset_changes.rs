@@ -5,7 +5,8 @@
 //! `git checkout`; "also delete new files" is `git clean -d`.
 //!
 //! [`preview_reset_changes`] lists every path that would lose work. [`reset_changes`] is given
-//! that list and refuses if more would be lost by now.
+//! that list and refuses if more would be lost by now, or if one of those files was written
+//! since (its `stat` or its entry in the index is another one).
 //!
 //! # What differs from GE
 //!
@@ -16,11 +17,11 @@
 //!   Unmerged files are left alone instead of refusing everything.
 //! * Submodules are not entered (`--no-recurse-submodules`), whatever `submodule.recurse` says.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::clean::{CleanOptions, CleanPlan, clean, clean_preview};
+use crate::clean::{CleanOptions, CleanPlan, FileStamp, clean, clean_preview};
 use crate::diff::ChangeStatus;
 use crate::error::Result;
 use crate::object_id::ObjectId;
@@ -62,6 +63,16 @@ pub struct ResetChangesPreview {
     pub conflicted: Vec<PathBuf>,
     /// The untracked files and directories, deleted only with `delete_untracked`.
     pub untracked: CleanPlan,
+    /// What each of those paths held when it was listed.
+    seen: BTreeMap<PathBuf, Held>,
+}
+
+/// The content of a path: in the work tree, and in the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    file: Option<FileStamp>,
+    /// `<mode> <object> <stage>` of each of its index entries.
+    index: Vec<u8>,
 }
 
 impl ResetChangesPreview {
@@ -106,22 +117,28 @@ pub struct ResetChangesReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResetOutdated(pub Box<ResetChangesPreview>);
 
-/// The paths the index holds.
-fn index_paths(runner: &GitRunner) -> Result<HashSet<PathBuf>> {
-    let out = runner.run_ok(["ls-files", "-z", "--cached"])?;
-    Ok(out
-        .stdout
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(path::from_bytes)
-        .collect())
+/// The paths the index holds, each with its entries (`<mode> <object> <stage>`).
+fn index_entries(runner: &GitRunner) -> Result<HashMap<PathBuf, Vec<u8>>> {
+    let out = runner.run_ok(["ls-files", "-z", "--stage"])?;
+    let mut entries: HashMap<PathBuf, Vec<u8>> = HashMap::new();
+    for line in out.stdout.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        let Some(tab) = line.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let entry = entries
+            .entry(path::from_bytes(&line[tab + 1..]))
+            .or_default();
+        entry.extend_from_slice(&line[..tab]);
+        entry.push(b'\n');
+    }
+    Ok(entries)
 }
 
 /// The untracked files git removes when it writes the file `wanted`.
 fn in_the_way(
     runner: &GitRunner,
     wanted: &Path,
-    tracked: &HashSet<PathBuf>,
+    tracked: &HashMap<PathBuf, Vec<u8>>,
     found: &mut BTreeSet<PathBuf>,
 ) -> Result<()> {
     let root = runner.cwd();
@@ -147,7 +164,7 @@ fn in_the_way(
             }
         } else {
             // A file where a directory has to be, or an untracked file in the file's place.
-            if !tracked.contains(part) {
+            if !tracked.contains_key(part) {
                 found.insert(part.to_owned());
             }
             break;
@@ -253,7 +270,7 @@ pub fn preview_reset_changes(runner: &GitRunner, scope: ResetScope) -> Result<Re
             lists.written.extend(names.map(path::from_bytes));
         }
     }
-    let tracked = index_paths(runner)?;
+    let tracked = index_entries(runner)?;
     let mut overwritten = BTreeSet::new();
     for wanted in &lists.written {
         in_the_way(runner, wanted, &tracked, &mut overwritten)?;
@@ -264,7 +281,7 @@ pub fn preview_reset_changes(runner: &GitRunner, scope: ResetScope) -> Result<Re
     };
     let mut untracked = clean_preview(runner, &cleaned)?;
     untracked.retain(|item| !overwritten.contains(&item.path));
-    Ok(ResetChangesPreview {
+    let mut preview = ResetChangesPreview {
         scope,
         head,
         operation: operation_state(runner)?.map(|s| s.operation),
@@ -273,7 +290,21 @@ pub fn preview_reset_changes(runner: &GitRunner, scope: ResetScope) -> Result<Re
         overwritten: overwritten.into_iter().collect(),
         conflicted: lists.conflicted.into_iter().collect(),
         untracked,
-    })
+        seen: BTreeMap::new(),
+    };
+    let root = runner.cwd();
+    preview.seen = preview
+        .lost(true)
+        .into_iter()
+        .map(|path| {
+            let held = Held {
+                file: FileStamp::of(&root.join(path)),
+                index: tracked.get(path).cloned().unwrap_or_default(),
+            };
+            (path.to_owned(), held)
+        })
+        .collect();
+    Ok(preview)
 }
 
 /// Whether everything `now` destroys in any case was in `shown`.
@@ -287,6 +318,23 @@ fn covered(shown: &ResetChangesPreview, now: &ResetChangesPreview) -> bool {
         && within(&now.changed, &shown.changed)
         && within(&now.added, &shown.added)
         && within(&now.overwritten, &shown.overwritten)
+}
+
+/// Whether what `shown` said is lost still holds what it held then. A file written since would
+/// be discarded with content that was never shown.
+fn unchanged(
+    runner: &GitRunner,
+    shown: &ResetChangesPreview,
+    delete_untracked: bool,
+) -> Result<bool> {
+    let index = index_entries(runner)?;
+    Ok(shown.lost(delete_untracked).into_iter().all(|path| {
+        let now = Held {
+            file: FileStamp::of(&runner.cwd().join(path)),
+            index: index.get(path).cloned().unwrap_or_default(),
+        };
+        shown.seen.get(path) == Some(&now)
+    }))
 }
 
 fn nul_list(paths: &[PathBuf]) -> Vec<u8> {
@@ -315,14 +363,15 @@ fn with_paths(runner: &GitRunner, args: &[&str], paths: &[PathBuf]) -> Result<()
 /// [`ResetChangesPreview::lost`]. With `delete_untracked` (GE's "Also delete new files and
 /// directories") the untracked files of the preview are deleted too; files created since stay.
 ///
-/// Does nothing and returns [`ResetOutdated`] if more than shown would be lost.
+/// Does nothing and returns [`ResetOutdated`] if more than shown would be lost, or one of the
+/// files shown was written since.
 pub fn reset_changes(
     runner: &GitRunner,
     preview: &ResetChangesPreview,
     delete_untracked: bool,
 ) -> Result<std::result::Result<ResetChangesReport, ResetOutdated>> {
     let now = preview_reset_changes(runner, preview.scope)?;
-    if !covered(preview, &now) {
+    if !covered(preview, &now) || !unchanged(runner, preview, delete_untracked)? {
         return Ok(Err(ResetOutdated(Box::new(now))));
     }
     let writer = runner.clone().with_read_only(false).with_user_locale();

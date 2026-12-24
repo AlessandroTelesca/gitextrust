@@ -18,8 +18,8 @@ use gitext_ui::{Icon, widgets};
 
 use crate::branch_dialogs::{DropDown, error_line, group, labeled};
 use crate::config::{
-    CheckoutPrefs, ClonePrefs, GridPrefs, PullAction, RejectedAction, RemotePrefs, StashPrefs,
-    ThemeChoice,
+    CheckoutPrefs, ClonePrefs, CommitPrefs, GridPrefs, PullAction, RejectedAction, RemotePrefs,
+    StashPrefs, ThemeChoice,
 };
 use crate::dialogs::{self, FolderBrowser};
 use crate::op_prefs::OperationPrefs;
@@ -34,6 +34,7 @@ pub(crate) struct AppSettings {
     pub(crate) remote: RemotePrefs,
     pub(crate) clone: ClonePrefs,
     pub(crate) operations: OperationPrefs,
+    pub(crate) commit: CommitPrefs,
 }
 
 /// What the user asked for.
@@ -269,6 +270,10 @@ impl SettingsDialog {
         group(ui, "Behaviour", |ui| {
             let mut close = !edit.remote.keep_dialog_open;
             ui.checkbox(&mut close, "Close Process dialog when process succeeds");
+            ui.checkbox(
+                &mut edit.commit.force_push_when_amend,
+                "Push forced with lease when Commit & push is performed with Amend",
+            );
             edit.remote.keep_dialog_open = !close;
             ui.checkbox(
                 &mut edit.stash.include_untracked,
@@ -360,6 +365,7 @@ impl SettingsDialog {
         let edit = &mut self.edit;
         group(ui, "Confirm actions", |ui| {
             ui.label("Commits:");
+            inverted(ui, &mut edit.commit.undo_without_asking, "Undo last commit");
             inverted(
                 ui,
                 &mut edit.operations.rebase_no_confirm,

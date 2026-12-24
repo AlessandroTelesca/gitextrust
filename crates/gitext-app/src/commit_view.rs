@@ -4,19 +4,22 @@
 
 use std::path::PathBuf;
 
-use egui::text::CCursor;
+use egui::text::{CCursor, CCursorRange};
 use egui::{
     Align, CentralPanel, Context, EventFilter, FontId, Frame, Key, Layout, Margin, Modifiers,
     Panel, Rect, RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2, vec2,
 };
+use gitext_git::ResetScope;
 use gitext_ui::diff_view::{DiffView, show_message};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, fonts, icons, widgets};
 
 use crate::browse::{display, note};
+use crate::commit_menus;
 use crate::commit_window::{Busy, CommitWindow, Content, Focus, Prompt, Side};
 use crate::dialogs;
 use crate::diff_tab::{FileRow, ROW_HEIGHT, file_row};
+use crate::discard_ops::DiscardCommand;
 use crate::ui_chrome::{context_menu, menu_item, menu_separator};
 
 // `FormCommit.axaml`.
@@ -49,7 +52,7 @@ enum ListCommand {
 
 /// Draw the dialog. `keys` is set while its window has the keyboard.
 pub(crate) fn show(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
-    let keys = keys && w.prompt.is_none() && !w.is_resolving();
+    let keys = keys && w.prompt.is_none() && !w.is_covered();
     if keys {
         // Before the message box sees them: Ctrl+Enter would be a new line there.
         let (commit, stage_all) = ui.input_mut(|i| {
@@ -59,7 +62,7 @@ pub(crate) fn show(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
             )
         });
         if commit {
-            w.start_commit();
+            w.start_commit(false);
         }
         if stage_all {
             w.move_all(Side::Unstaged);
@@ -111,6 +114,7 @@ pub(crate) fn show(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
         });
 
     prompts(ui.ctx(), w);
+    w.show_sessions(ui.ctx());
     w.show_conflicts(ui.ctx());
 }
 
@@ -618,15 +622,25 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
         ui.add_enabled(enabled, button)
     };
     let ready = w.busy.is_none() && w.snapshot.is_some();
-    if button(ui, Icon::CommitClean, "Commit", ready)
+    let icon = if w.options.signs() {
+        Icon::Key
+    } else {
+        Icon::CommitClean
+    };
+    if button(ui, icon, "Commit", ready)
         .on_hover_text("Commit (Ctrl+Enter)")
         .clicked()
     {
-        w.start_commit();
+        w.start_commit(false);
     }
-    // Needs later phases.
-    button(ui, Icon::ArrowUp, "Commit & push", false)
-        .on_disabled_hover_text("Commit & push (not implemented yet)");
+    let (text, push_only) = w.push_button();
+    if button(ui, Icon::ArrowUp, text, ready).clicked() {
+        if push_only {
+            w.push_only();
+        } else {
+            w.start_commit(true);
+        }
+    }
     let mut amend = w.amend;
     let enabled = ready && w.can_amend();
     if ui
@@ -635,13 +649,18 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
     {
         w.set_amend(amend);
     }
-    button(ui, Icon::Refresh, "Reset all changes", false)
-        .on_disabled_hover_text("Reset all changes (not implemented yet)");
-    button(ui, Icon::Refresh, "Reset unstaged changes", false)
-        .on_disabled_hover_text("Reset unstaged changes (not implemented yet)");
+    let unstaged = !w.entries(Side::Unstaged).is_empty();
+    let any = unstaged || !w.entries(Side::Staged).is_empty();
+    if button(ui, Icon::Refresh, "Reset all changes", ready && any).clicked() {
+        w.discard(DiscardCommand::Reset(ResetScope::All));
+    }
+    let text = "Reset unstaged changes";
+    if button(ui, Icon::Refresh, text, ready && unstaged).clicked() {
+        w.discard(DiscardCommand::Reset(ResetScope::Unstaged));
+    }
 }
 
-/// `toolbarCommit`. What does not fit is left out, behind GE's `»`.
+/// `toolbarCommit`.
 fn message_strip(ui: &mut Ui, w: &mut CommitWindow) {
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), STRIP_HEIGHT), Sense::hover());
@@ -654,24 +673,8 @@ fn message_strip(ui: &mut Ui, w: &mut CommitWindow) {
             if widgets::toolbar_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
                 w.refresh();
             }
-        });
-        widgets::toolbar_separator(ui);
-        // Needs later phases.
-        ui.add_enabled_ui(false, |ui| {
-            let items = [
-                (Icon::CommitSummary, "Commit message", 120.0),
-                (Icon::Settings, "Options", 80.0),
-                (Icon::File, "Commit templates", 130.0),
-                (Icon::BranchCreate, "Create branch", 110.0),
-            ];
-            for (icon, text, width) in items {
-                if ui.available_width() < width {
-                    ui.label("»");
-                    break;
-                }
-                let tooltip = format!("{text} (not implemented yet)");
-                widgets::toolbar_button_text(ui, icon, text, &tooltip);
-            }
+            widgets::toolbar_separator(ui);
+            commit_menus::strip(ui, w);
         });
     });
 }
@@ -700,6 +703,12 @@ fn message_editor(ui: &mut Ui, w: &mut CommitWindow) {
                 let row = ui.fonts_mut(|f| f.row_height(&font));
                 let rows = (inner.height() / row).floor().max(1.0) as usize;
                 let id = ui.make_persistent_id("commit_message");
+                if let Some(at) = w.cursor_to.take() {
+                    let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    let range = CCursorRange::one(CCursor::new(at));
+                    state.cursor.set_char_range(Some(range));
+                    state.store(ui.ctx(), id);
+                }
                 let output = ui
                     .add_enabled_ui(enabled, |ui| {
                         TextEdit::multiline(&mut w.message)
@@ -718,6 +727,14 @@ fn message_editor(ui: &mut Ui, w: &mut CommitWindow) {
                 }
                 if let Some(range) = output.cursor_range {
                     w.cursor = line_and_column(&w.message, range.primary);
+                }
+                // GE's "Select staged on entering message editor".
+                if output.response.response.gained_focus()
+                    && w.prefs.select_staged_on_message
+                    && !w.entries(Side::Staged).is_empty()
+                {
+                    w.enter(Side::Staged);
+                    ui.ctx().request_repaint();
                 }
                 output.response.response.accessible_name("Commit message");
             },
@@ -782,6 +799,15 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
                 &buttons,
                 0,
             )
+        }
+        Prompt::Validation(text) => {
+            let title = "Commit validation";
+            dialogs::choose(ctx, title, text, Icon::Warning, None, &yes_no, 0)
+        }
+        Prompt::ReplaceMessage(_) => {
+            let text = "Replace the message you typed?";
+            let title = "Commit message";
+            dialogs::choose(ctx, title, text, Icon::Warning, None, &yes_no, 1)
         }
         Prompt::DetachedHead => {
             let text = "This commit will be unreferenced when switching to another branch and \
@@ -871,6 +897,8 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
         (Prompt::ConfirmAmend | Prompt::ConfirmEmptyMerge, Some(0)) => w.check_and_commit(),
         (Prompt::NothingStaged, Some(0)) => w.stage_all_and_commit(),
         (Prompt::NothingStaged, Some(1)) => w.check_and_commit(),
+        (Prompt::Validation(_), Some(0)) => w.commit_checked(),
+        (Prompt::ReplaceMessage(message), Some(0)) => w.put_message(message),
         (Prompt::DetachedHead, Some(0)) => w.commit(),
         (Prompt::ResetLines { diff, lines }, Some(0)) => w.reset_lines(diff, lines),
         (

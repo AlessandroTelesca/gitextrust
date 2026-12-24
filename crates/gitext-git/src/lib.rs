@@ -26,7 +26,7 @@
 //! | Stage single lines and hunks | [`stage_lines`], [`stage_hunk`], [`partial`] | `Patches/PatchManager.cs` |
 //! | Discard single lines | [`reset_lines_worktree`] | `PatchManager.GetResetWorkTreeLinesAsPatch` |
 //! | Branches: list, create, checkout, delete, rename | [`list_branches`], [`create_branch`], [`checkout`], [`delete_branches`], [`rename_branch`] | `FormCheckoutBranch`, `FormCreateBranch`, `FormDeleteBranch`, `FormRenameBranch` |
-//! | Commit and amend | [`commit`](fn@commit), [`last_commit_message`], [`commit_template`] | `Commands.Commit`, `CommitMessageManager`, `CommitTemplateManager` |
+//! | Commit and amend | [`commit`](fn@commit), [`last_commit_message`], [`commit_template`], [`submodule_changes_message`] | `Commands.Commit`, `CommitMessageManager`, `CommitTemplateManager` |
 //! | Browse a commit's files | [`list_tree`], [`read_file`], [`is_binary`] | `Git/GitTreeParser.cs` |
 //! | Browse the index | [`list_index`] | `Git/GitModule.cs` `GetTree` |
 //! | Merge | [`merge`](fn@merge), [`MergeOptions`] | `Commands.MergeBranch`, `FormMergeBranch` |
@@ -191,8 +191,8 @@ pub use command_log::{
     command_log_revision,
 };
 pub use commit::{
-    CommitOptions, CommitResult, commit, commit_template, format_commit_message,
-    last_commit_message, previous_commit_messages,
+    CommitOptions, CommitResult, GpgSign, commit, commit_template, format_commit_message,
+    last_commit_message, previous_commit_messages, submodule_changes_message,
 };
 pub use conflicts::{
     ConflictedFile, Resolution, Side, SideLabels, list_conflicts, mark_resolved, resolve,

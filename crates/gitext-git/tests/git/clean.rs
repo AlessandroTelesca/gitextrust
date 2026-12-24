@@ -195,6 +195,17 @@ fn what_appears_after_the_preview_stays() {
 }
 
 #[test]
+fn a_listed_file_written_after_the_preview_stays() {
+    let fx = littered();
+    let plan = clean_preview(&fx.runner, &options(CleanMode::NonIgnored, true)).unwrap();
+    fx.write("top", "typed while the question was open\n");
+    let report = clean(&fx.runner, &plan).unwrap();
+    assert_eq!(fx.read("top"), "typed while the question was open\n");
+    assert!(report.kept.contains(&PathBuf::from("top")), "{report:?}");
+    assert!(!fx.exists("un/a"));
+}
+
+#[test]
 fn a_new_repository_and_a_link_in_place_of_a_directory_are_not_entered() {
     let fx = littered();
     let plan = clean_preview(&fx.runner, &options(CleanMode::All, true)).unwrap();

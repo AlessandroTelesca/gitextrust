@@ -1,12 +1,14 @@
 //! Commit, amend, hooks, the message and the template.
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
 use gitext_git::{
-    CommitOptions, CommitResult, GitError, commit, commit_template, last_commit_message,
-    stage_lines, stage_paths, status, unstaged_diff,
+    CommitOptions, CommitResult, GitError, GpgSign, commit, commit_template, last_commit_message,
+    stage_lines, stage_paths, status, submodule_changes_message, unstaged_diff,
 };
 
+use super::ops::Fx;
 use super::staging::Work;
 
 fn message(text: &str) -> CommitOptions {
@@ -221,6 +223,75 @@ fn commit_template_is_read_from_the_config() {
     w.repo.git(&["config", "commit.template", "nowhere"]);
     let error = commit_template(&w.runner).unwrap_err().to_string();
     assert!(error.contains("nowhere"), "{error}");
+}
+
+#[test]
+fn the_gpg_choice_reaches_git() {
+    let w = Work::new();
+    w.write("a", "a\n");
+    stage_paths(&w.runner, &["a"]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (gpg, seen) = (dir.path().join("gpg"), dir.path().join("seen"));
+    // Writes down what it was asked for and signs nothing.
+    let script = format!("#!/bin/sh\necho \"$@\" >>'{}'\nexit 1\n", seen.display());
+    std::fs::write(&gpg, script).unwrap();
+    std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    w.repo
+        .git(&["config", "gpg.program", gpg.to_str().unwrap()]);
+    let signed = |gpg_sign| CommitOptions {
+        gpg_sign,
+        allow_empty: true,
+        ..message("signed")
+    };
+    failure(commit(&w.runner, &signed(GpgSign::Yes)));
+    failure(commit(&w.runner, &signed(GpgSign::Key(" 0xABC ".into()))));
+    let asked = std::fs::read_to_string(&seen).unwrap();
+    assert!(asked.lines().nth(1).unwrap().ends_with("0xABC"), "{asked}");
+    w.repo.git(&["config", "commit.gpgsign", "true"]);
+    failure(commit(&w.runner, &signed(GpgSign::Default)));
+    commit(&w.runner, &signed(GpgSign::No)).unwrap();
+    assert_eq!(std::fs::read_to_string(&seen).unwrap().lines().count(), 3);
+}
+
+#[test]
+fn the_message_for_moved_submodules() {
+    let mut lib = Fx::new();
+    lib.commit("one");
+    let mut fx = Fx::new();
+    fx.commit("base");
+    let url = lib.root.to_str().unwrap();
+    fx.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        url,
+        "mod ule",
+    ]);
+    // A submodule that is new has no commit to come from.
+    let staged = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    let message = submodule_changes_message(&fx.runner, &staged(&["mod ule"])).unwrap();
+    assert_eq!(message, None);
+    fx.commit("sub");
+    super::git_in(
+        &fx.path("mod ule"),
+        &["commit", "-q", "--allow-empty", "-m", "two"],
+    );
+    fx.write("other", "o\n");
+    fx.git(&["add", "-A"]);
+    let message = submodule_changes_message(&fx.runner, &staged(&["mod ule", "other"]))
+        .unwrap()
+        .unwrap();
+    let lines: Vec<&str> = message.lines().collect();
+    assert_eq!(lines[0], "Submodule mod ule updated", "{message}");
+    assert_eq!(lines[2], "Submodule mod ule:", "{message}");
+    assert!(
+        lines[3].starts_with("    > ") && lines[3].ends_with(" - two"),
+        "{message}"
+    );
+    let none = submodule_changes_message(&fx.runner, &staged(&["other"])).unwrap();
+    assert_eq!(none, None);
 }
 
 #[test]

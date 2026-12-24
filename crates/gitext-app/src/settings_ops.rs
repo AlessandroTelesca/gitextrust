@@ -6,7 +6,8 @@ use gitext_git::GitRunner;
 
 use crate::GitExtApp;
 use crate::config::{
-    CheckoutPrefs, ClonePrefs, ConfigDir, GridPrefs, Prefs, RemotePrefs, StashPrefs, ThemeChoice,
+    CheckoutPrefs, ClonePrefs, CommitPrefs, ConfigDir, GridPrefs, Prefs, RemotePrefs, StashPrefs,
+    ThemeChoice,
 };
 use crate::op_prefs::OperationPrefs;
 use crate::settings_dialog::{Answer, AppSettings, GitPage, SettingsDialog};
@@ -65,6 +66,12 @@ impl GitExtApp {
             remote: self.remotes.prefs,
             clone: self.clone.prefs().clone(),
             operations: self.ops.prefs(),
+            // The commit windows hold these; the file is what counts.
+            commit: self
+                .options
+                .config_dir
+                .as_ref()
+                .map_or_else(CommitPrefs::default, CommitPrefs::load),
         }
     }
 
@@ -93,6 +100,7 @@ impl GitExtApp {
         read(&dir, errors_of, |p: RemotePrefs| self.remotes.prefs = p);
         read(&dir, errors_of, |p: ClonePrefs| self.clone.set_prefs(p));
         read(&dir, errors_of, |p: OperationPrefs| self.ops.set_prefs(p));
+        read(&dir, errors_of, |_: CommitPrefs| {});
         errors
     }
 
@@ -151,6 +159,7 @@ impl GitExtApp {
         save!(remote, |p| self.remotes.prefs = p);
         save!(clone, |p| self.clone.set_prefs(p));
         save!(operations, |p| self.ops.set_prefs(p));
+        save!(commit, |_| {});
         self.windows.reload_prefs(ctx);
 
         let (written, result) = dialog.git.save();

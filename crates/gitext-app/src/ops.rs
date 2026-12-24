@@ -25,6 +25,7 @@ use gitext_ui::Icon;
 use crate::Action;
 use crate::config::Prefs;
 use crate::conflicts_dialog::ConflictsDialog;
+use crate::discard_ops::{self, DiscardCommand, DiscardOps};
 use crate::op_prefs::OperationPrefs;
 use crate::process_runner::Wake;
 use crate::rebase_dialog::{OwnCut, RebaseStart};
@@ -54,6 +55,8 @@ pub(crate) enum OpCommand {
         commit: ObjectId,
     },
     ResolveConflicts,
+    /// "Reset changes", "Clean working directory" and "Undo last commit".
+    Discard(DiscardCommand),
     /// The rebase dialog, or what "Selected commit" of the grid's menu does.
     Rebase(RebaseStart),
     /// The steps left of the stopped rebase.
@@ -163,10 +166,20 @@ impl Outcome {
     }
 }
 
+/// What [`DiscardOps`] says, as an [`Outcome`]: the windows read everything again.
+fn discarded(out: discard_ops::Outcome) -> Outcome {
+    Outcome {
+        reload: out.changed,
+        message: out.message,
+        ..Outcome::default()
+    }
+}
+
 /// The merge, cherry-pick, revert, reset or conflict solving in progress.
 pub(crate) struct Ops {
     sequencer: SequencerOps,
     reset: ResetBranchOps,
+    discard: DiscardOps,
     conflicts: Option<ConflictsDialog>,
     /// The repository of the last command.
     target: Option<Target>,
@@ -179,7 +192,8 @@ impl Ops {
             .map_or_else(OperationPrefs::default, OperationPrefs::load);
         Self {
             sequencer: SequencerOps::new(config_dir.clone(), prefs),
-            reset: ResetBranchOps::new(config_dir, prefs),
+            reset: ResetBranchOps::new(config_dir.clone(), prefs),
+            discard: DiscardOps::new(config_dir),
             conflicts: None,
             target: None,
         }
@@ -198,13 +212,17 @@ impl Ops {
 
     /// Whether a dialog, a question or a command is in the way of everything else.
     pub(crate) fn is_active(&self) -> bool {
-        self.sequencer.is_active() || self.reset.is_active() || self.conflicts.is_some()
+        self.sequencer.is_active()
+            || self.reset.is_active()
+            || self.discard.is_active()
+            || self.conflicts.is_some()
     }
 
     /// Whether git (or a merge tool) is running or being asked.
     pub(crate) fn is_busy(&self) -> bool {
         self.sequencer.is_busy()
             || self.reset.is_busy()
+            || self.discard.is_busy()
             || self
                 .conflicts
                 .as_ref()
@@ -240,6 +258,7 @@ impl Ops {
     pub(crate) fn retain(&mut self, work_tree: Option<&Path>) {
         self.sequencer.retain(work_tree);
         self.reset.retain(work_tree);
+        self.discard.retain(work_tree);
         if self
             .conflicts
             .as_ref()
@@ -276,6 +295,7 @@ impl Ops {
             }
             OpCommand::ResetCurrent { commit } => self.reset.current(target, commit),
             OpCommand::ResetAnother { commit } => self.reset.another(target, commit),
+            OpCommand::Discard(command) => discarded(self.discard.run(target, command)),
             command => self.sequencer.run(target, command),
         }
     }
@@ -298,6 +318,7 @@ impl Ops {
     pub(crate) fn poll(&mut self) -> Outcome {
         let mut out = self.sequencer.poll();
         out.merge(self.reset.poll());
+        out.merge(discarded(self.discard.poll()));
         if let Some(conflicts) = &mut self.conflicts {
             conflicts.poll();
         }
@@ -308,6 +329,7 @@ impl Ops {
     pub(crate) fn show(&mut self, ctx: &Context, keep_open: bool) -> Outcome {
         let mut out = self.sequencer.show(ctx, keep_open);
         out.merge(self.reset.show(ctx));
+        out.merge(discarded(self.discard.show(ctx)));
         if let Some(conflicts) = &mut self.conflicts {
             let result = conflicts.show(ctx);
             out.reload |= result.changed;

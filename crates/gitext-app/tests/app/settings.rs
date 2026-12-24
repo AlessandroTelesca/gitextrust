@@ -716,7 +716,7 @@ fn the_settings_pages_need_no_scroll_bar_in_a_small_window() {
     h.set_size(Vec2::new(923.0, 573.0));
     h.run();
     open_settings(&mut h);
-    for page in ["Detailed", "Appearance", "Confirmations"] {
+    for page in ["Detailed", "Appearance", "Confirmations", "General"] {
         settings_button(&mut h, page);
         h.run();
         assert_eq!(h.query_all_by_role(Role::ScrollBar).count(), 0, "{page}");

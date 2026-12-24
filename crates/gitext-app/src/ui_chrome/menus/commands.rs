@@ -1,10 +1,12 @@
 //! The Commands menu.
 
 use egui::Ui;
+use gitext_git::ResetScope;
 use gitext_ui::Icon;
 
 use crate::artificial::is_artificial;
 use crate::branch_ops::BranchCommand;
+use crate::discard_ops::DiscardCommand;
 use crate::ops::{self, OpCommand};
 use crate::remote_ops::RemoteCommand;
 use crate::ui_chrome::menu_widgets::{SEP, menu_item, stub_entries};
@@ -30,7 +32,12 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
         actions.push(Action::OpenCommit);
         ui.close();
     }
-    menu_item(ui, None, "Undo last commit...", None, false);
+    let undo = menu_item(ui, None, "Undo last commit...", None, has_repo);
+    if undo.clicked() {
+        let undo = OpCommand::Discard(DiscardCommand::UndoLastCommit);
+        actions.push(Action::Operation(undo));
+        ui.close();
+    }
     let pull = menu_item(
         ui,
         Some(Icon::Pull),
@@ -51,14 +58,16 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     }
     stub_entries(ui, &[SEP]);
     stash_menu::commands_item(ui, has_repo, actions);
-    stub_entries(
-        ui,
-        &[
-            (None, "Reset changes..."),
-            (None, "Clean working directory..."),
-            SEP,
-        ],
-    );
+    for (text, command) in [
+        ("Reset changes...", DiscardCommand::Reset(ResetScope::All)),
+        ("Clean working directory...", DiscardCommand::Clean),
+    ] {
+        if menu_item(ui, None, text, None, has_repo).clicked() {
+            actions.push(Action::Operation(OpCommand::Discard(command)));
+            ui.close();
+        }
+    }
+    stub_entries(ui, &[SEP]);
     let mut branch = |ui: &mut Ui, icon, text, shortcut, command: Option<BranchCommand>| {
         let enabled = has_repo && command.is_some();
         if menu_item(ui, icon, text, shortcut, enabled).clicked()

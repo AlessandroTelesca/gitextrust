@@ -852,7 +852,13 @@ pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<Ob
             ui.set_height(SUMMARY_HEIGHT);
             widgets::scroll_area(ui, ScrollArea::vertical(), |ui| {
                 let Some((revision, names)) = found else {
-                    ui.label(egui::RichText::new("No revision").color(palette().text_muted));
+                    // A commit that is not in the list, or no list: the commit window.
+                    match id {
+                        Some(id) => ui.label(format!("Commit hash:  {}", id.to_hex())),
+                        None => {
+                            ui.label(egui::RichText::new("No revision").color(palette().text_muted))
+                        }
+                    };
                     return;
                 };
                 ui.label(format!("Author:  {}", revision.author));

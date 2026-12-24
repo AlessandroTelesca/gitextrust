@@ -776,6 +776,207 @@ impl Prefs for ThemeChoice {
     }
 }
 
+/// How many templates the commit window has (GE keeps a list of this length).
+pub const COMMIT_TEMPLATES: usize = 10;
+
+/// One commit message template of "Commit message settings" (GE's `CommitTemplateItem`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitTemplate {
+    /// What the "Commit templates" menu shows; a template without one is not listed.
+    pub name: String,
+    pub text: String,
+    /// `{{regex}}` in the text is replaced by what the regex finds in the branch name.
+    pub regex: bool,
+}
+
+/// The checks of a message before it is committed (GE's "Commit validation"). Zero and blank
+/// mean no check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitValidation {
+    /// Most characters of the first line.
+    pub max_first_line: usize,
+    /// Most characters of any line.
+    pub max_line: usize,
+    pub second_line_empty: bool,
+    /// The message must match it.
+    pub regex: String,
+}
+
+/// Settings of the commit window (`commit.txt`). Sign-off, author, "No verify" and the GPG
+/// choice are not here: GE does not remember them either.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitPrefs {
+    /// GE's `CloseCommitDialogAfterCommit`.
+    pub close_after_commit: bool,
+    /// GE's `CloseCommitDialogAfterLastCommit`.
+    pub close_after_last_commit: bool,
+    /// GE's `RefreshArtificialCommitOnApplicationActivated`. On unless switched off, unlike
+    /// GE: the window has always read the work tree again when it got the focus.
+    pub refresh_on_focus: bool,
+    /// GE's `CommitDialogSelectStagedOnEnterMessage`.
+    pub select_staged_on_message: bool,
+    /// GE's `CommitDialogShowOnlyMyMessages`.
+    pub only_my_messages: bool,
+    /// GE's `CommitDialogNumberOfPreviousMessages`.
+    pub previous_messages: usize,
+    /// GE's `CommitAndPushForcedWhenAmend`: "Commit & force push" when amending.
+    pub force_push_when_amend: bool,
+    /// GE's `DontConfirmUndoLastCommit`.
+    pub undo_without_asking: bool,
+    /// GE's `LastCommitMessage`: the message of the last commit made here, in any repository.
+    pub last_message: String,
+    /// [`COMMIT_TEMPLATES`] slots.
+    pub templates: Vec<CommitTemplate>,
+    pub validation: CommitValidation,
+}
+
+impl Default for CommitPrefs {
+    fn default() -> Self {
+        Self {
+            close_after_commit: true,
+            close_after_last_commit: true,
+            refresh_on_focus: true,
+            select_staged_on_message: true,
+            only_my_messages: false,
+            previous_messages: 6,
+            force_push_when_amend: false,
+            undo_without_asking: false,
+            last_message: String::new(),
+            templates: vec![CommitTemplate::default(); COMMIT_TEMPLATES],
+            validation: CommitValidation::default(),
+        }
+    }
+}
+
+/// A text as one line of a settings file, without tabs.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(c) => out.push(c),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+impl Prefs for CommitPrefs {
+    const FILE: &'static str = "commit.txt";
+
+    fn parse(text: &str) -> Self {
+        let mut prefs = Self::default();
+        for line in text.lines() {
+            // Values are not trimmed: a template may end in a space.
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let on = value.trim() == "yes";
+            let off = value.trim() == "no";
+            let number = value.trim().parse::<usize>().ok();
+            match key.trim() {
+                "close_after_commit" if on || off => prefs.close_after_commit = on,
+                "close_after_last_commit" if on || off => prefs.close_after_last_commit = on,
+                "refresh_on_focus" if on || off => prefs.refresh_on_focus = on,
+                "select_staged_on_message" if on || off => prefs.select_staged_on_message = on,
+                "only_my_messages" => prefs.only_my_messages = on,
+                "force_push_when_amend" => prefs.force_push_when_amend = on,
+                "undo_without_asking" => prefs.undo_without_asking = on,
+                "previous_messages" => {
+                    prefs.previous_messages = number.unwrap_or(prefs.previous_messages).min(100);
+                }
+                "last_message" => prefs.last_message = unescape(value),
+                "template" => {
+                    let mut parts = value.splitn(4, '\t');
+                    let slot = parts.next().and_then(|s| s.parse::<usize>().ok());
+                    let regex = parts.next() == Some("1");
+                    let (Some(name), Some(text)) = (parts.next(), parts.next()) else {
+                        continue;
+                    };
+                    if let Some(template) = slot.and_then(|s| prefs.templates.get_mut(s)) {
+                        *template = CommitTemplate {
+                            name: unescape(name),
+                            text: unescape(text),
+                            regex,
+                        };
+                    }
+                }
+                "max_first_line" => prefs.validation.max_first_line = number.unwrap_or(0),
+                "max_line" => prefs.validation.max_line = number.unwrap_or(0),
+                "second_line_empty" => prefs.validation.second_line_empty = on,
+                "message_regex" => prefs.validation.regex = unescape(value),
+                _ => {}
+            }
+        }
+        prefs
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let text = |value: &str| {
+            let line = (!value.is_empty()).then(|| escape(value));
+            line.into_iter().collect()
+        };
+        let number = |value: usize| vec![value.to_string()];
+        let templates = self
+            .templates
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| **t != CommitTemplate::default())
+            .map(|(slot, t)| {
+                let regex = u8::from(t.regex);
+                format!("{slot}\t{regex}\t{}\t{}", escape(&t.name), escape(&t.text))
+            })
+            .collect();
+        let validation = &self.validation;
+        vec![
+            ("close_after_commit", yes_no(self.close_after_commit)),
+            (
+                "close_after_last_commit",
+                yes_no(self.close_after_last_commit),
+            ),
+            ("refresh_on_focus", yes_no(self.refresh_on_focus)),
+            (
+                "select_staged_on_message",
+                yes_no(self.select_staged_on_message),
+            ),
+            ("only_my_messages", only_yes(self.only_my_messages)),
+            (
+                "force_push_when_amend",
+                only_yes(self.force_push_when_amend),
+            ),
+            ("undo_without_asking", only_yes(self.undo_without_asking)),
+            ("previous_messages", number(self.previous_messages)),
+            ("last_message", text(&self.last_message)),
+            ("template", templates),
+            ("max_first_line", number(validation.max_first_line)),
+            ("max_line", number(validation.max_line)),
+            ("second_line_empty", only_yes(validation.second_line_empty)),
+            ("message_regex", text(&validation.regex)),
+        ]
+    }
+}
+
 /// Window size and position, remembered between runs (`window.txt`: `w h [x y]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowGeometry {
@@ -857,6 +1058,44 @@ mod tests {
         let mut reloaded = reloaded;
         reloaded.clear();
         assert!(RecentRepos::load(Some(cfg)).paths().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commit_preferences_round_trip_with_line_breaks_in_texts() {
+        let dir = temp("commit");
+        let cfg = ConfigDir::new(&dir);
+        assert_eq!(CommitPrefs::load(&cfg), CommitPrefs::default());
+        let mut prefs = CommitPrefs {
+            close_after_commit: false,
+            refresh_on_focus: false,
+            previous_messages: 3,
+            last_message: "one\n\nback\\slash\ttab  ".to_owned(),
+            validation: CommitValidation {
+                max_first_line: 50,
+                second_line_empty: true,
+                regex: r"^\w+: =".to_owned(),
+                ..CommitValidation::default()
+            },
+            ..CommitPrefs::default()
+        };
+        prefs.templates[3] = CommitTemplate {
+            name: "fix = it".to_owned(),
+            text: "fix: \r\n\n{{\\d+}} ".to_owned(),
+            regex: true,
+        };
+        store(&prefs, &cfg);
+        assert_eq!(CommitPrefs::load(&cfg), prefs);
+        // Emptied again: the lines go.
+        prefs.templates[3] = CommitTemplate::default();
+        prefs.last_message.clear();
+        store(&prefs, &cfg);
+        assert_eq!(CommitPrefs::load(&cfg), prefs);
+        let text = fs::read_to_string(dir.join("commit.txt")).unwrap();
+        assert!(
+            !text.contains("template=") && !text.contains("last_message"),
+            "{text}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

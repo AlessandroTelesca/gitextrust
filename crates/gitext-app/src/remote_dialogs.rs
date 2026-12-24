@@ -37,6 +37,9 @@ pub(crate) enum DialogOutcome {
     Refuse(&'static str, String),
     /// The push dialog's "Pull" button.
     OpenPull,
+    /// The pull dialog's "Stash changes" and "Solve conflicts".
+    StashChanges,
+    SolveConflicts,
     /// "Manage remotes" of the pull or (`push`) push dialog, showing `remote`.
     ManageRemotes {
         remote: String,
@@ -114,6 +117,13 @@ impl RemoteDialog {
 
     pub(crate) fn push(data: &Arc<RemoteData>) -> Self {
         Self::Push(Box::new(PushDialog::new(data)))
+    }
+
+    /// Tick "Force with lease" of a push dialog.
+    pub(crate) fn force_with_lease(&mut self) {
+        if let Self::Push(dialog) = self {
+            dialog.force_with_lease = true;
+        }
     }
 
     pub(crate) fn delete(data: &Arc<RemoteData>, name: String) -> Self {
@@ -310,6 +320,7 @@ impl PullDialog {
         const LABEL: f32 = 130.0;
         const FIELD: f32 = 320.0;
         let mut submit = enter;
+        let mut clicked = None;
         let mut manage = false;
         ui.spacing_mut().item_spacing.y = 3.0;
         group(ui, "Pull from", |ui| {
@@ -463,20 +474,22 @@ impl PullDialog {
                 submit |= ui.add(button).clicked();
                 ui.add_space(8.0);
                 ui.checkbox(&mut self.autostash, "Auto stash");
-                for (text, width) in [("Stash changes", 132.0), ("Solve conflicts", 141.0)] {
-                    ui.add_enabled(
-                        false,
-                        egui::Button::new(text)
-                            .min_size(vec2(width, metrics::DIALOG_BUTTON_HEIGHT)),
-                    )
-                    .on_disabled_hover_text("Not implemented yet");
+                for (text, width, click) in [
+                    ("Stash changes", 132.0, DialogOutcome::StashChanges),
+                    ("Solve conflicts", 141.0, DialogOutcome::SolveConflicts),
+                ] {
+                    let button = egui::Button::new(text)
+                        .min_size(vec2(width, metrics::DIALOG_BUTTON_HEIGHT));
+                    if ui.add(button).clicked() {
+                        clicked = Some(click);
+                    }
                 }
             },
         );
-        if submit {
-            self.submit()
-        } else {
-            DialogOutcome::Open
+        match clicked {
+            Some(clicked) => clicked,
+            None if submit => self.submit(),
+            None => DialogOutcome::Open,
         }
     }
 

@@ -250,6 +250,43 @@ fn nothing_happens_if_more_would_be_lost_than_shown() {
 }
 
 #[test]
+fn a_listed_file_written_after_the_preview_is_not_lost() {
+    for scope in SCOPES {
+        let fx = dirty();
+        // The same paths as shown, but other content.
+        let preview = preview_reset_changes(&fx.runner, scope).unwrap();
+        fx.write("unstaged", "typed while the question was open\n");
+        let before = tree(&fx.root);
+        let outdated = reset_changes(&fx.runner, &preview, false)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(tree(&fx.root), before, "{scope:?}");
+        // Asked again with the new list, it goes ahead.
+        reset_changes(&fx.runner, &outdated.0, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fx.read("unstaged"), "unstaged\n");
+
+        // An untracked file only counts if new files are deleted.
+        let fx = dirty();
+        let preview = preview_reset_changes(&fx.runner, scope).unwrap();
+        fx.write("new", "typed while the question was open\n");
+        assert!(reset_changes(&fx.runner, &preview, true).unwrap().is_err());
+        assert_eq!(fx.read("new"), "typed while the question was open\n");
+        reset_changes(&fx.runner, &preview, false).unwrap().unwrap();
+        assert_eq!(fx.read("new"), "typed while the question was open\n");
+    }
+
+    // What is staged counts too: the file is the same, the index is not.
+    let fx = dirty();
+    let preview = preview_reset_changes(&fx.runner, ResetScope::All).unwrap();
+    let blob = fx.git(&["rev-parse", "HEAD:same"]);
+    let entry = format!("100644,{},staged", blob.trim());
+    fx.git(&["update-index", "--cacheinfo", &entry]);
+    assert!(reset_changes(&fx.runner, &preview, false).unwrap().is_err());
+}
+
+#[test]
 fn untracked_files_made_after_the_preview_stay() {
     for scope in SCOPES {
         let fx = dirty();

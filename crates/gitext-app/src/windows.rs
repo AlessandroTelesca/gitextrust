@@ -242,7 +242,7 @@ impl FileWindow {
             if self.was_focused == Some(false)
                 && let Page::Commit(c) = &mut self.page
             {
-                c.refresh_quietly();
+                c.refresh_on_focus();
             }
             self.was_focused = Some(true);
         } else if self.was_focused.is_some() {
@@ -253,10 +253,14 @@ impl FileWindow {
         // Escape closes an open menu first, not the window behind it.
         let menu_open = Popup::is_any_open(&ctx);
         // A dialog over the window takes Escape itself.
-        let resolving = matches!(&self.page, Page::Commit(c) if c.is_resolving());
+        let resolving = matches!(&self.page, Page::Commit(c) if c.is_covered());
         // A commit in progress keeps its window, and so does a stash command.
         let busy = match &self.page {
-            Page::Commit(c) => c.busy.is_some_and(|b| b == Busy::Committing) || c.has_merge_tool(),
+            Page::Commit(c) => {
+                c.busy.is_some_and(|b| b == Busy::Committing)
+                    || c.has_merge_tool()
+                    || c.is_working()
+            }
             Page::Stash(s) => s.is_busy(),
             _ => false,
         };
@@ -358,6 +362,8 @@ pub(crate) struct Windows {
     drafts: HashMap<PathBuf, String>,
     /// Whether the main window has an operation dialog up.
     blocked: Arc<AtomicBool>,
+    /// What git and ssh ask for passwords in the commit windows' push, if not this program.
+    askpass: Option<PathBuf>,
 }
 
 impl Windows {
@@ -401,7 +407,12 @@ impl Windows {
     }
 
     /// Open the commit dialog of the repository `info`, or bring the open one to the front.
-    pub(crate) fn open_commit(&mut self, ctx: &Context, info: &RepoInfo) {
+    pub(crate) fn open_commit(
+        &mut self,
+        ctx: &Context,
+        info: &RepoInfo,
+        config_dir: Option<ConfigDir>,
+    ) {
         let open = self.open.iter().find(|(_, w)| {
             let w = lock(w);
             !w.closed && matches!(&w.page, Page::Commit(c) if c.work_tree() == info.work_tree)
@@ -421,7 +432,8 @@ impl Windows {
         );
         let runner = info.runner();
         let loader = Loader::new(runner.clone(), Arc::clone(&wake));
-        let commit = CommitWindow::new(runner, &info.work_tree, wake, written);
+        let askpass = self.askpass.clone();
+        let commit = CommitWindow::new(runner, &info.work_tree, config_dir, askpass, wake, written);
         let title = commit.title();
         let page = Page::Commit(Box::new(commit));
         self.push(
@@ -522,12 +534,28 @@ impl Windows {
         }
     }
 
-    /// The settings changed: the Stash windows read theirs again.
+    /// The settings changed: the Stash and commit windows read theirs again.
     pub(crate) fn reload_prefs(&mut self, ctx: &Context) {
         for (id, window) in &self.open {
-            if let Page::Stash(stash) = &mut lock(window).page {
-                stash.reload_prefs();
-                ctx.request_repaint_of(*id);
+            match &mut lock(window).page {
+                Page::Stash(stash) => stash.reload_prefs(),
+                Page::Commit(commit) => commit.reload_prefs(),
+                Page::Blame(_) | Page::History(_) => continue,
+            }
+            ctx.request_repaint_of(*id);
+        }
+    }
+
+    /// See [`crate::GitExtApp::set_askpass_program`].
+    pub(crate) fn set_askpass(&mut self, program: PathBuf) {
+        self.askpass = Some(program);
+    }
+
+    /// The application ends: stop the pushes of the commit windows.
+    pub(crate) fn shutdown(&mut self) {
+        for (_, window) in &self.open {
+            if let Page::Commit(c) = &mut lock(window).page {
+                c.shutdown();
             }
         }
     }

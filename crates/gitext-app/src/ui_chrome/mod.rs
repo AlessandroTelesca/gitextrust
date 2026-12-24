@@ -51,7 +51,7 @@ fn not_yet(name: &str) -> String {
 
 /// Open `url` in the default browser. egui's own `open_url` needs a feature that is not enabled,
 /// so ask the desktop directly. Best effort: failures are ignored.
-fn open_url(url: &'static str) {
+pub(crate) fn open_url(url: &'static str) {
     std::thread::spawn(move || {
         let _ = std::process::Command::new("xdg-open").arg(url).status();
     });

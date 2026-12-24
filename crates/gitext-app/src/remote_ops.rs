@@ -26,7 +26,9 @@ use gitext_ui::Icon;
 use crate::config::Prefs;
 use crate::config::{ConfigDir, PullAction, RejectedAction, RemotePrefs};
 use crate::config::{keep_choice, remember};
+use crate::conflicts_dialog::ConflictsDialog;
 use crate::dialogs;
+use crate::ops::{OpCommand, Target};
 use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Wake, Window};
 use crate::push_multiple::Listing;
@@ -57,6 +59,13 @@ pub(crate) enum RemoteCommand {
     PullDefault,
     /// "Push..."; `now` pushes with the dialog's defaults (GE's quick push).
     Push { now: bool },
+    /// "Commit & push" of the commit window: push at once. `force_with_lease` is GE's "Commit &
+    /// force push"; after `amended` a rejected push is always asked about, as the saved choice
+    /// to pull would merge the replaced commit back.
+    CommitPush {
+        force_with_lease: bool,
+        amended: bool,
+    },
     /// The pull or push dialog as it was left for "Manage remotes".
     Reopen { push: bool },
     /// "Delete remote branch..." with `name` (`origin/topic`) preselected.
@@ -68,7 +77,7 @@ pub(crate) enum RemoteCommand {
 impl RemoteCommand {
     fn title(&self) -> &'static str {
         match self {
-            Self::Push { .. } | Self::Reopen { push: true } => "Push",
+            Self::Push { .. } | Self::CommitPush { .. } | Self::Reopen { push: true } => "Push",
             Self::DeleteBranch { .. } => "Delete branch",
             _ => "Pull",
         }
@@ -851,6 +860,10 @@ struct Session {
     then_delete: Vec<String>,
     /// The destination whose branches are being read for the push dialog.
     reading: Option<String>,
+    /// "Solve conflicts" of the pull dialog, over it.
+    conflicts: Option<Box<ConflictsDialog>>,
+    /// The commit that is pushed replaced one.
+    amended: bool,
 }
 
 /// What the app has to do after [`RemoteOps::poll`] or [`RemoteOps::show`].
@@ -870,6 +883,14 @@ pub(crate) struct Outcome {
     pub(crate) cut: Option<OwnCut>,
     /// Open the Remote repositories dialog.
     pub(crate) manage: Option<RemotesCommand>,
+    /// "Stash changes" of the pull dialog: open the Stash window.
+    pub(crate) stash: bool,
+    /// What "Solve conflicts" of the pull dialog leads to: the commit dialog, or continuing
+    /// or aborting the operation.
+    pub(crate) open_commit: bool,
+    pub(crate) then: Option<OpCommand>,
+    /// A push succeeded.
+    pub(crate) pushed: bool,
 }
 
 /// The state of the fetch, pull and push actions.
@@ -916,7 +937,10 @@ impl RemoteOps {
 
     /// Whether a git command is running (or the repository is being read for a dialog).
     pub(crate) fn is_busy(&self) -> bool {
-        self.session.as_ref().is_some_and(|s| s.loading.is_some()) || self.runner.is_running()
+        let reading = self.session.as_ref().is_some_and(|s| {
+            s.loading.is_some() || s.conflicts.as_ref().is_some_and(|c| c.is_busy())
+        });
+        reading || self.runner.is_running()
     }
 
     /// The output of the command in the process window.
@@ -971,11 +995,34 @@ impl RemoteOps {
             .map_err(|e| format!("Cannot start a thread: {e}"))
     }
 
+    /// Read the saved settings again.
+    pub(crate) fn reload_prefs(&mut self) {
+        if let Some(dir) = &self.config_dir {
+            self.prefs = RemotePrefs::load(dir);
+        }
+    }
+
     /// Start an action on the repository `repo`; ignored while another one is in progress.
     pub(crate) fn run(
         &mut self,
         ctx: &Context,
         repo: &RepoView,
+        command: RemoteCommand,
+    ) -> Outcome {
+        let wake_ctx = ctx.clone();
+        let wake: Wake = Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT));
+        let out = self.run_on(repo.info.runner(), repo.work_tree(), wake, command);
+        ctx.request_repaint();
+        out
+    }
+
+    /// [`RemoteOps::run`] for another window than the main one, which `wake` repaints. `runner`
+    /// is rooted at `work_tree`.
+    pub(crate) fn run_on(
+        &mut self,
+        runner: GitRunner,
+        work_tree: PathBuf,
+        wake: Wake,
         command: RemoteCommand,
     ) -> Outcome {
         let mut out = Outcome::default();
@@ -991,12 +1038,11 @@ impl RemoteOps {
         }
         self.opened += 1;
         let id = self.opened;
-        let wake_ctx = ctx.clone();
         let session = Session {
             id,
-            runner: repo.info.runner(),
-            work_tree: repo.work_tree(),
-            wake: Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT)),
+            runner,
+            work_tree,
+            wake,
             loading: Some("Loading…"),
             data: Arc::default(),
             dialog: None,
@@ -1005,6 +1051,8 @@ impl RemoteOps {
             drawn: false,
             then_delete: Vec::new(),
             reading: None,
+            conflicts: None,
+            amended: matches!(command, RemoteCommand::CommitPush { amended: true, .. }),
         };
         let (runner, work_tree, tx, wake) = (
             session.runner.clone(),
@@ -1024,7 +1072,6 @@ impl RemoteOps {
             Ok(_) => self.session = Some(session),
             Err(e) => out.message = warning(title, e),
         }
-        ctx.request_repaint();
         out
     }
 
@@ -1070,6 +1117,9 @@ impl RemoteOps {
         }
         if let Some(done) = self.runner.poll() {
             self.finished(done, &mut out);
+        }
+        if let Some(conflicts) = self.session.as_mut().and_then(|s| s.conflicts.as_mut()) {
+            conflicts.poll();
         }
         self.drop_finished(&mut out);
         out
@@ -1117,6 +1167,16 @@ impl RemoteOps {
                 if now {
                     self.submit(None, out);
                 }
+            }
+            RemoteCommand::CommitPush {
+                force_with_lease, ..
+            } => {
+                let mut dialog = RemoteDialog::push(&data);
+                if force_with_lease {
+                    dialog.force_with_lease();
+                }
+                session.dialog = Some(dialog);
+                self.submit(None, out);
             }
             RemoteCommand::DeleteBranch { name } => {
                 session.dialog = Some(RemoteDialog::delete(&data, name));
@@ -1184,6 +1244,17 @@ impl RemoteOps {
                     remote: Some(remote),
                     then: Some(then),
                 });
+            }
+            DialogOutcome::StashChanges => out.stash = true,
+            DialogOutcome::SolveConflicts => {
+                if let Some(session) = &mut self.session {
+                    let target = Target {
+                        runner: session.runner.clone(),
+                        work_tree: session.work_tree.clone(),
+                        wake: Arc::clone(&session.wake),
+                    };
+                    session.conflicts = Some(Box::new(ConflictsDialog::new(target, false)));
+                }
             }
             DialogOutcome::OpenPull => {
                 if let Some(session) = &mut self.session {
@@ -1512,6 +1583,7 @@ impl RemoteOps {
             Job::Push(plan) => {
                 if done.success {
                     session.dialog = None;
+                    out.pushed = true;
                 } else if matches!(plan.what, PushWhat::Multiple(_)) {
                     // No offer to pull, which is for one branch. Some branches may have gone
                     // through: the rows are read again, once the process window is closed. A
@@ -1524,7 +1596,8 @@ impl RemoteOps {
                 } else if done.rejected {
                     // One pull and push without asking: where git pushes need not be where it
                     // pulls from (`pushurl`), and then this would go round for ever.
-                    match self.prefs.on_rejected.filter(|_| !plan.retried) {
+                    let saved = self.prefs.on_rejected;
+                    match saved.filter(|_| !plan.retried && !session.amended) {
                         Some(action) => self.pull_and_push(plan, action, done.merge_commit, out),
                         None => {
                             session.question = Some(Question::Rejected {
@@ -1635,8 +1708,10 @@ impl RemoteOps {
             return out;
         }
         // What lies under another window takes no keys.
-        let covered =
-            self.runner.has_window() || session.question.is_some() || session.loading.is_some();
+        let covered = self.runner.has_window()
+            || session.question.is_some()
+            || session.loading.is_some()
+            || session.conflicts.is_some();
         // Windows that appear in the same frame keep the order egui had for them before, which
         // may put a question under its dialog. So only one new window appears per frame, the
         // lowest first.
@@ -1653,6 +1728,20 @@ impl RemoteOps {
             session.question.is_some(),
             &mut hold,
         );
+        if !hold && let Some(conflicts) = &mut session.conflicts {
+            let result = conflicts.show(ctx);
+            out.reload |= result.changed;
+            if result.close {
+                session.conflicts = None;
+                // On to the commit dialog or the next step: the pull dialog goes.
+                if result.commit || result.then.is_some() {
+                    session.dialog = None;
+                    out.open_commit = result.commit;
+                    out.then = result.then;
+                }
+                ctx.request_repaint();
+            }
+        }
         let mut answer = None;
         if hold {
             ctx.request_repaint();

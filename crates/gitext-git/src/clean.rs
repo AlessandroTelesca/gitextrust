@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{GitError, Result};
@@ -68,6 +69,45 @@ pub struct CleanPlan {
     submodules: Vec<PathBuf>,
     items: Vec<CleanItem>,
     skipped: Vec<PathBuf>,
+    /// What the files looked like when they were listed.
+    seen: HashMap<PathBuf, FileStamp>,
+}
+
+/// What `stat` says of a file or link: it changes when the content does. A directory is only
+/// told apart from a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    directory: bool,
+    mode: u32,
+    size: u64,
+    inode: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileStamp {
+    /// `None`: there is nothing at `path`.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        let m = path.symlink_metadata().ok()?;
+        if m.is_dir() {
+            return Some(Self {
+                directory: true,
+                mode: 0,
+                size: 0,
+                inode: 0,
+                modified: (0, 0),
+                changed: (0, 0),
+            });
+        }
+        Some(Self {
+            directory: false,
+            mode: m.mode(),
+            size: m.len(),
+            inode: m.ino(),
+            modified: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        })
+    }
 }
 
 impl CleanPlan {
@@ -105,7 +145,8 @@ pub struct CleanReport {
     /// Removed.
     pub removed: Vec<PathBuf>,
     /// Listed, still there and left alone: tracked by now, a directory that is not empty, inside
-    /// a repository made since, or no longer a file (or directory).
+    /// a repository made since, no longer a file (or directory), or a file written since it was
+    /// listed.
     pub kept: Vec<PathBuf>,
     /// Could not be removed, with the reason.
     pub failed: Vec<(PathBuf, String)>,
@@ -304,6 +345,12 @@ pub fn clean_preview(runner: &GitRunner, options: &CleanOptions) -> Result<Clean
     }
     plan.items.sort_by(|a, b| a.path.cmp(&b.path));
     plan.skipped.sort();
+    plan.seen = plan
+        .items
+        .iter()
+        .filter(|i| !i.directory)
+        .filter_map(|i| Some((i.path.clone(), FileStamp::of(&root.join(&i.path))?)))
+        .collect();
     Ok(plan)
 }
 
@@ -384,6 +431,7 @@ pub fn clean(runner: &GitRunner, plan: &CleanPlan) -> Result<CleanReport> {
             || tracked.contains(&item.path)
             || !reachable(plan, &item.path, &mut known)
             || (item.directory && full.join(".git").symlink_metadata().is_ok())
+            || (!item.directory && plan.seen.get(&item.path) != FileStamp::of(&full).as_ref())
         {
             report.kept.push(item.path.clone());
             continue;

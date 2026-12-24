@@ -24,6 +24,7 @@ use crate::branch_dialogs::{Dialog, DialogResult};
 use crate::config::{CheckoutPrefs, ConfigDir};
 use crate::config::{Prefs, remember};
 use crate::dialogs;
+use crate::process_runner::Wake;
 use crate::repo::RepoView;
 
 /// What a menu, a double click or a hotkey asks for.
@@ -468,20 +469,35 @@ impl BranchOps {
         repo: &RepoView,
         command: BranchCommand,
     ) -> Outcome {
+        let wake_ctx = ctx.clone();
+        let wake: Wake = Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT));
+        let out = self.run_on(repo.info.runner(), repo.work_tree(), wake, command);
+        ctx.request_repaint();
+        out
+    }
+
+    /// [`BranchOps::run`] for another window than the main one, which `wake` repaints. `runner`
+    /// is rooted at `work_tree`.
+    pub(crate) fn run_on(
+        &mut self,
+        runner: GitRunner,
+        work_tree: PathBuf,
+        wake: Wake,
+        command: BranchCommand,
+    ) -> Outcome {
         let mut out = Outcome::default();
         if self.session.is_some() {
             return out;
         }
         self.opened += 1;
-        let wake_ctx = ctx.clone();
         let mut session = Session {
             id: self.opened,
-            runner: repo.info.runner(),
-            work_tree: repo.work_tree(),
+            runner,
+            work_tree,
             dialog: None,
             prompt: None,
             busy: None,
-            wake: Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT)),
+            wake,
         };
         match command {
             BranchCommand::Checkout { branch, remote } => {
@@ -529,7 +545,6 @@ impl BranchOps {
             }
         }
         self.session = Some(session);
-        ctx.request_repaint();
         out
     }
 

@@ -41,6 +41,8 @@
 //! | [`fmt`] | relative and absolute dates |
 //! | [`artificial`] | the working directory and commit index rows and the Commit button's state |
 //! | `reset_changes` | "Reset changes" of those rows |
+//! | `commit_menus`, `commit_templates` | The menus of the commit dialog's message strip and "Commit message settings" |
+//! | `discard_ops` | "Reset changes" of everything, "Clean working directory", "Undo last commit" |
 //! | `ops` | merge, cherry-pick, revert, reset and conflicts: the controllers behind one door |
 //! | `sequencer_ops` | merge, cherry-pick, revert, continue, skip and abort |
 //! | `sequencer_dialogs` | the Merge, Cherry pick and Revert dialogs |
@@ -73,6 +75,8 @@ mod browse;
 mod clone_dialog;
 mod clone_ops;
 pub mod commit_info;
+mod commit_menus;
+mod commit_templates;
 mod commit_view;
 mod commit_window;
 pub mod config;
@@ -80,6 +84,7 @@ mod conflicts_dialog;
 mod copy_menu;
 pub mod dialogs;
 mod diff_tab;
+mod discard_ops;
 mod filter_dialog;
 mod filter_ops;
 pub mod fmt;
@@ -428,6 +433,7 @@ impl GitExtApp {
     pub fn set_askpass_program(&mut self, program: PathBuf) {
         self.clone.set_askpass(program.clone());
         self.tags.runner.askpass = Some(program.clone());
+        self.windows.set_askpass(program.clone());
         self.manage.remotes.runner.askpass = Some(program.clone());
         self.remotes.runner.askpass = Some(program);
     }
@@ -606,7 +612,8 @@ impl GitExtApp {
                 }
                 Action::OpenCommit => {
                     if let Some(r) = &self.repo {
-                        self.windows.open_commit(ctx, &r.info);
+                        let config_dir = self.options.config_dir.clone();
+                        self.windows.open_commit(ctx, &r.info, config_dir);
                     }
                 }
                 Action::Filter(command) => self.filter_command(ctx, command),
@@ -731,6 +738,16 @@ impl GitExtApp {
         }
         if let Some(command) = outcome.manage {
             actions.push(Action::Remotes(command));
+        }
+        if outcome.stash {
+            let start = stash_ops::StashStart::WorkTree;
+            actions.push(Action::Stash(StashCommand::Window(start)));
+        }
+        if outcome.open_commit {
+            actions.push(Action::OpenCommit);
+        }
+        if let Some(command) = outcome.then {
+            actions.push(Action::Operation(command));
         }
         if outcome.checkout {
             actions.push(Action::Branch(BranchCommand::Checkout {
@@ -1077,6 +1094,7 @@ impl eframe::App for GitExtApp {
         self.tags.shutdown();
         self.manage.shutdown();
         self.windows.save_messages();
+        self.windows.shutdown();
         self.save_geometry();
     }
 }

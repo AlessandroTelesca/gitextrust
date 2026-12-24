@@ -6,6 +6,11 @@
 //! dialog starts no other. Each read starts a new *generation*; the diff of the selected file is
 //! read for a generation, and lines are only staged from a diff of the current one. As nothing
 //! watches the files, the diff is also read again right before its lines are applied.
+//!
+//! The `actions` module has what goes beyond staging and committing: the push, the branch and
+//! reset dialogs, the menus of the message and the options.
+
+mod actions;
 
 use std::collections::{BTreeSet, HashSet};
 use std::os::unix::ffi::OsStrExt;
@@ -23,9 +28,12 @@ use gitext_ui::Icon;
 use gitext_ui::diff_view::{DiffDocument, DiffViewState, ViewMessage};
 
 use crate::browse::{ListScroll, SIZE_LIMIT, display};
+use crate::commit_templates;
+use crate::config::{CommitPrefs, ConfigDir, Prefs};
 use crate::conflicts_dialog::ConflictsDialog;
 use crate::diff_tab::{LineMap, build_document, compare_paths, filter_regex};
 use crate::ops::Target;
+pub(crate) use actions::{Gpg, Options};
 
 /// Changed lines of a patch, as `(hunk, line)`.
 pub(crate) type Lines = Vec<(usize, usize)>;
@@ -204,6 +212,10 @@ enum Event {
     /// A read for the focus, with the number of commands started before it.
     Quiet(u64, Box<Snapshot>),
     Diff(Box<Shown>),
+    /// The messages of the last commits, for the "Commit message" menu.
+    Messages(Vec<String>),
+    /// The generated list of changes in submodules.
+    Generated(Result<Option<String>, String>),
 }
 
 /// What is running.
@@ -223,6 +235,10 @@ pub(crate) enum Prompt {
     },
     ConfirmAmend,
     ConfirmEmptyMerge,
+    /// What "Commit validation" has against the message.
+    Validation(String),
+    /// A menu would put this message where something was typed.
+    ReplaceMessage(String),
     NothingStaged,
     DetachedHead,
     ResetLines {
@@ -306,6 +322,23 @@ pub(crate) struct CommitWindow {
     then_commit: bool,
     /// The dialog is done and asks to be closed.
     pub(crate) done: bool,
+
+    config_dir: Option<ConfigDir>,
+    pub(crate) prefs: CommitPrefs,
+    /// What the "Options" menu says about the next commit.
+    pub(crate) options: Options,
+    /// The controllers and dialogs that lie over the window.
+    sessions: actions::Sessions,
+    /// The commit under way is to be pushed.
+    then_push: bool,
+    /// The push that was started, until its windows are closed.
+    push: Option<actions::Pushing>,
+    /// The message a menu put into the box, which another one may replace.
+    picked: Option<String>,
+    /// The messages of the last commits, once the "Commit message" menu asked.
+    pub(crate) previous: Option<Vec<String>>,
+    /// Where the menus want the text cursor, in characters.
+    pub(crate) cursor_to: Option<usize>,
 }
 
 /// `Name <email>` of who would commit.
@@ -603,10 +636,23 @@ impl CommitWindow {
     pub(crate) fn new(
         runner: GitRunner,
         work_tree: &Path,
+        config_dir: Option<ConfigDir>,
+        askpass: Option<PathBuf>,
         wake: Arc<dyn Fn() + Send + Sync>,
         committed: Arc<dyn Fn(bool) + Send + Sync>,
     ) -> Self {
         let mut window = Self {
+            prefs: config_dir
+                .as_ref()
+                .map_or_else(CommitPrefs::default, CommitPrefs::load),
+            options: Options::default(),
+            sessions: actions::Sessions::new(config_dir.clone(), askpass),
+            config_dir,
+            then_push: false,
+            push: None,
+            picked: None,
+            previous: None,
+            cursor_to: None,
             runner,
             work_tree: work_tree.to_path_buf(),
             wake,
@@ -715,6 +761,7 @@ impl CommitWindow {
         if let Some(conflicts) = &mut self.conflicts {
             conflicts.poll();
         }
+        self.poll_sessions();
         while let Ok(event) = self.events.1.try_recv() {
             match event {
                 Event::Read(opening, snapshot) => {
@@ -751,14 +798,7 @@ impl CommitWindow {
                                 self.check_and_commit();
                             }
                         }
-                        // GE's default, "Close dialog after each commit".
-                        Written::Committed => {
-                            self.message.clear();
-                            self.prefill = None;
-                            self.amend = false;
-                            self.message_files = None;
-                            self.done = true;
-                        }
+                        Written::Committed => self.after_commit(),
                         Written::ConflictMarkers { paths, marked } => {
                             self.prompt = Some(Prompt::ConflictMarkers {
                                 paths,
@@ -784,6 +824,15 @@ impl CommitWindow {
                         self.show_diff(*shown);
                     }
                 }
+                Event::Messages(messages) => self.previous = Some(messages),
+                Event::Generated(generated) => match generated {
+                    Ok(Some(message)) => self.offer_message(message),
+                    Ok(None) => {
+                        let text = "No staged submodule moved from one commit to another.";
+                        self.inform("Commit message", text.to_owned(), Icon::Information);
+                    }
+                    Err(e) => self.inform("Commit message", e, Icon::Warning),
+                },
             }
             // Asked for while the command that just ended was running.
             if self.busy.is_none() && !self.done && std::mem::take(&mut self.stale) {
@@ -1240,14 +1289,15 @@ impl CommitWindow {
         }
     }
 
-    /// The Commit button and Ctrl+Enter: GE's `CheckForStagedAndCommit`.
-    pub(crate) fn start_commit(&mut self) {
+    /// The Commit and "Commit & push" buttons and Ctrl+Enter: GE's `CheckForStagedAndCommit`.
+    pub(crate) fn start_commit(&mut self, push: bool) {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
         if self.busy.is_some() || self.prompt.is_some() || snapshot.status.is_err() {
             return;
         }
+        self.then_push = push;
         if self.amend {
             self.prompt = Some(Prompt::ConfirmAmend);
         } else if !self.entries(Side::Staged).is_empty() {
@@ -1273,7 +1323,6 @@ impl CommitWindow {
         let Ok(status) = &snapshot.status else {
             return;
         };
-        let detached = status.branch.head.is_none() && !snapshot.rebasing;
         if status.has_conflicts() {
             let text = "There are unresolved merge conflicts, solve merge conflicts before \
                         committing.";
@@ -1281,7 +1330,28 @@ impl CommitWindow {
         } else if self.message.trim().is_empty() || Some(&self.message) == self.template.as_ref() {
             let text = "Please enter commit message".to_owned();
             self.inform("Commit message", text, Icon::Information);
-        } else if detached {
+        } else {
+            let found = commit_templates::violations(
+                &self.message,
+                self.from_template,
+                &self.prefs.validation,
+            );
+            if found.is_empty() {
+                self.commit_checked();
+            } else {
+                let text = format!("{}\n\nDo you want to continue?", found.join("\n\n"));
+                self.prompt = Some(Prompt::Validation(text));
+            }
+        }
+    }
+
+    /// The message was accepted: the last question is about a detached head.
+    pub(crate) fn commit_checked(&mut self) {
+        let detached = self.snapshot.as_ref().is_some_and(|s| {
+            let head = s.status.as_ref().ok().map(|status| &status.branch.head);
+            head.is_some_and(Option::is_none) && !s.rebasing
+        });
+        if detached {
             self.prompt = Some(Prompt::DetachedHead);
         } else {
             self.commit();
@@ -1295,6 +1365,10 @@ impl CommitWindow {
             amend: self.amend,
             allow_empty: self.entries(Side::Staged).is_empty(),
             using_template: self.from_template,
+            sign_off: self.options.sign_off,
+            author: Some(self.options.author.trim().to_owned()).filter(|a| !a.is_empty()),
+            no_verify: self.options.no_verify,
+            gpg_sign: self.options.gpg_sign(),
             ..CommitOptions::default()
         };
         self.write(Write::Commit(options));
@@ -1369,11 +1443,6 @@ impl CommitWindow {
             // The browse window reads again too.
             (self.committed)(false);
         }
-    }
-
-    /// Whether the conflicts dialog is in the way of the keys.
-    pub(crate) fn is_resolving(&self) -> bool {
-        self.conflicts.is_some()
     }
 
     /// Whether a merge tool is open, which closing this window would kill.

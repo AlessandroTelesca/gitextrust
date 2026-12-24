@@ -37,6 +37,22 @@ pub struct CommitOptions {
     pub using_template: bool,
     /// Keep an empty line after the first one (GE's setting, on by default).
     pub ensure_second_line_empty: bool,
+    /// Whether the commit is signed.
+    pub gpg_sign: GpgSign,
+}
+
+/// The GPG choice of the commit dialog (GE's four entries).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum GpgSign {
+    /// What `commit.gpgSign` says.
+    #[default]
+    Default,
+    /// `--no-gpg-sign`.
+    No,
+    /// `--gpg-sign` with the default key.
+    Yes,
+    /// `--gpg-sign=<key>`; a blank key is the default one.
+    Key(String),
 }
 
 impl Default for CommitOptions {
@@ -50,6 +66,7 @@ impl Default for CommitOptions {
             allow_empty: false,
             using_template: false,
             ensure_second_line_empty: true,
+            gpg_sign: GpgSign::Default,
         }
     }
 }
@@ -134,6 +151,13 @@ pub fn commit(runner: &GitRunner, options: &CommitOptions) -> Result<CommitResul
         (options.allow_empty, "--allow-empty"),
     ];
     args.extend(flags.iter().filter(|f| f.0).map(|f| f.1.into()));
+    match &options.gpg_sign {
+        GpgSign::Default => {}
+        GpgSign::No => args.push("--no-gpg-sign".into()),
+        GpgSign::Yes => args.push("--gpg-sign".into()),
+        GpgSign::Key(key) if key.trim().is_empty() => args.push("--gpg-sign".into()),
+        GpgSign::Key(key) => args.push(format!("--gpg-sign={}", key.trim()).into()),
+    }
     let author = options.author.as_deref().unwrap_or_default();
     let author = author.trim().trim_matches('"');
     if !author.is_empty() {
@@ -230,6 +254,89 @@ pub fn previous_commit_messages(
         .map(|m| String::from_utf8_lossy(m).trim_end_matches('\n').to_owned())
         .filter(|m| !m.trim().is_empty())
         .collect())
+}
+
+/// GE's "Generate a list of changes in submodules": a commit message for the staged changes of
+/// the submodules among `staged`, or `None` if none of them is a submodule that moved from one
+/// commit to another. `runner` must be rooted at the work tree.
+pub fn submodule_changes_message(runner: &GitRunner, staged: &[PathBuf]) -> Result<Option<String>> {
+    let args = [
+        "config",
+        "-f",
+        ".gitmodules",
+        "-z",
+        "--get-regexp",
+        r"^submodule\..*\.path$",
+    ];
+    // Fails without a `.gitmodules`.
+    let config = runner.run(args)?;
+    let names: Vec<(String, PathBuf)> = config
+        .stdout_lossy()
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .filter_map(|(key, path)| {
+            let name = key.strip_prefix("submodule.")?.strip_suffix(".path")?;
+            Some((name.to_owned(), PathBuf::from(path)))
+        })
+        .collect();
+    // Name, path and the commits before and after.
+    let mut moved: Vec<(&str, &PathBuf, String, String)> = Vec::new();
+    for path in staged {
+        let Some((name, _)) = names.iter().find(|(_, p)| p == path) else {
+            continue;
+        };
+        if !runner.cwd().join(path).is_dir() {
+            continue;
+        }
+        let diff = runner.run_ok([
+            OsString::from("--literal-pathspecs"),
+            "diff".into(),
+            "--no-ext-diff".into(),
+            "--cached".into(),
+            "--submodule=short".into(),
+            "--".into(),
+            path.into(),
+        ])?;
+        let diff = diff.stdout_lossy();
+        let commit = |sign: &str| {
+            diff.lines().find_map(|line| {
+                let rest = line.strip_prefix(sign)?;
+                let id = rest.strip_prefix("Subproject commit ")?;
+                Some(id.trim_end_matches("-dirty").to_owned())
+            })
+        };
+        if let (Some(from), Some(to)) = (commit("-"), commit("+")) {
+            moved.push((name, path, from, to));
+        }
+    }
+    if moved.is_empty() {
+        return Ok(None);
+    }
+    let list: Vec<&str> = moved.iter().map(|m| m.0).collect();
+    let plural = if list.len() == 1 { "" } else { "s" };
+    let mut message = format!("Submodule{plural} {} updated\n\n", list.join(", "));
+    for (_, path, from, to) in &moved {
+        message.push_str(&format!("Submodule {}:\n", path.display()));
+        let range = format!("{from}...{to}");
+        let log = runner.in_dir(runner.cwd().join(path)).run([
+            "log",
+            "--no-show-signature",
+            "--pretty=format:    %m %h - %s",
+            "--no-merges",
+            &range,
+            "--",
+        ])?;
+        let log = log.stdout_lossy();
+        if log.is_empty() {
+            let short = to.get(..7).unwrap_or(to);
+            message.push_str(&format!("    * Revision changed to {short}\n"));
+        } else {
+            message.push_str(log.trim_end());
+            message.push('\n');
+        }
+        message.push('\n');
+    }
+    Ok(Some(message.trim_end().to_owned()))
 }
 
 /// The content of the `commit.template` file, or `None` if none is configured. `~` is expanded;
