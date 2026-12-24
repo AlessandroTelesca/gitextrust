@@ -47,7 +47,7 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             }
         });
         widgets::toolbar_separator(ui);
-        layout_buttons(ui, has_repo, app.show_left_panel, actions);
+        layout_buttons(ui, has_repo, app.layout, actions);
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(has_repo, |ui| {
             let submodules = app.repo.as_ref().map(|r| &r.submodules);

@@ -1,7 +1,7 @@
 //! Menu bar, toolbar, tab strip and the start page of the main window.
 //!
 //! Menu items and toolbar buttons follow `FormBrowse.axaml` and the `Menus/*ToolStripMenuItem.axaml`
-//! files. Everything that needs later phases (stash, merge, ...) is shown but inert.
+//! files.
 //!
 //! Paths in comments are relative to `src/app/GitUI.Avalonia/` of the C# port.
 //!
@@ -43,9 +43,4 @@ pub(crate) use toolbar::toolbar;
 
 fn ui_font() -> FontId {
     FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional)
-}
-
-/// Tooltip of buttons that are shown but do nothing yet.
-fn not_yet(name: &str) -> String {
-    format!("{name} (not implemented yet)")
 }

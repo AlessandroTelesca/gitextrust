@@ -212,6 +212,11 @@ impl ChangeCounts {
         .map(|(icon, name, paths, noun)| (icon, name, paths.as_slice(), noun))
     }
 
+    /// Whether there is nothing to commit on this side.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.kinds().next().is_none()
+    }
+
     /// The tooltip (`GetSummary`): the files by kind, at most five of each. Empty without changes.
     pub fn summary(&self) -> String {
         let mut kinds: Vec<_> = self.kinds().collect();

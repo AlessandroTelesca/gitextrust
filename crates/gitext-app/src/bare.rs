@@ -40,6 +40,9 @@ impl Action {
             // Tags, remotes and worktrees live in the repository itself, and the filters only
             // say what of it is listed.
             Action::Tag(_) | Action::Remotes(_) | Action::Worktree(_) | Action::Filter(_) => false,
+            // What the window shows and where, and what is selected.
+            Action::View(_) | Action::Layout(_) | Action::Navigate(_) => false,
+            Action::CheckForUpdates | Action::FilterForRef(_) => false,
             Action::OpenDialog
             | Action::OpenPath(_)
             | Action::CloseRepo

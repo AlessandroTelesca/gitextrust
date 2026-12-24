@@ -462,3 +462,36 @@ fn the_file_history_graph_copes_with_the_ends_of_a_history() {
     let _ = std::fs::remove_dir_all(source);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn diff_contains_keeps_the_commits_that_changed_a_matching_line() {
+    let (mut h, dir) = open_history_fixture("history-diff-contains");
+    click(&mut h, Role::Tab, "Diff");
+    row(&h, "Append delta").click();
+    h.step();
+    pick_from_menu(&mut h, Role::ListItem, JOURNAL, "File history");
+    wait_in_window(&mut h, Role::Row, "Add notes");
+    click_in_window(&mut h, Role::Button, "Filter type");
+    click(&mut h, Role::CheckBox, "Diff contains (SLOW)");
+    click(&mut h, Role::CheckBox, "Commit message");
+
+    // git reads the changes in the background; `git log -G` says which commits it lists.
+    let search = |h: &mut Harness<'_, GitExtApp>, text: &str, expected: &[&str]| {
+        filter_history(h, text);
+        let what = format!("{text:?} listing {expected:?}");
+        wait_for(h, &what, |h| history_rows(h) == expected);
+    };
+    // Also across the rename, and whatever the case.
+    search(&mut h, "bravo", &["Change bravo", "Add notes"]);
+    search(&mut h, "delta", &["Append delta"]);
+    search(&mut h, "Ada Lovelace", &[]);
+    // Not an expression git takes: searched for as it is written.
+    search(&mut h, "(", &[]);
+    search(
+        &mut h,
+        "",
+        &["Append delta", "Rename notes", "Change bravo", "Add notes"],
+    );
+    search(&mut h, "^delta$", &["Append delta"]);
+    let _ = std::fs::remove_dir_all(dir);
+}

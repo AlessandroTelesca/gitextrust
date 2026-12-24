@@ -39,6 +39,8 @@ const COMBO_ITEM_HEIGHT: f32 = 15.0;
 
 /// Project home page, shown in the About dialog.
 pub const REPOSITORY_URL: &str = "https://github.com/AlessandroTelesca/gitextrust";
+/// Where problems are reported.
+pub const ISSUES_URL: &str = "https://github.com/AlessandroTelesca/gitextrust/issues";
 
 /// A folder shown in the browser list.
 #[derive(Clone, Debug, PartialEq, Eq)]

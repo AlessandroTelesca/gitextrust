@@ -24,7 +24,7 @@ gitextrust brings the Git Extensions browse window and its main dialogs to Linux
 written in Rust with [egui](https://github.com/emilk/egui). It runs your installed `git` for every
 repository operation.
 
-- **Small:** the portable release build is a single binary of about 19 MB that needs glibc 2.28 or
+- **Small:** the portable release build is a single binary of about 25 MB that needs glibc 2.28 or
   newer.
 - **Quick on big histories:** a 23,000-commit log is read and laid out in about 0.16 s
   (`gitextrust --bench-load`, on the author's desktop).
@@ -43,12 +43,12 @@ This is an independent project. It is not affiliated with or endorsed by the Git
 - [x] **Phase G:** settings dialog, pushing several branches and the graph of the file history
 - [ ] **Phase H:** the rest of Git Extensions (in progress)
 
-This is still not the whole of Git Extensions. The menus and toolbar follow it, so you will also see
-entries for things that do nothing yet: menu entries are greyed out, and toolbar buttons say "not
-implemented yet" in their tooltips. Still missing, among others:
+This is still not the whole of Git Extensions. The menus and toolbar follow it. Still missing, among
+others:
 
 - the other plugins (large files, statistics, release notes, Gource, GitHub, build servers) and
   translations
+- pull requests, fork and clone, and the build status of commits
 
 ## What works today
 
@@ -91,10 +91,30 @@ implemented yet" in their tooltips. Still missing, among others:
 - A password in a URL is taken out before the URL is remembered. git itself stores such a URL,
   password included, in the new repository's `.git/config`.
 
+### View, layout and navigation
+
+- **View menu:** what the revision grid lists (reflog, stashes, remote branches, tags, the working
+  directory and index rows), which columns it has, author or commit date, relative or full dates,
+  the order (git's, by author date or topological), greying of commits that do not lead to HEAD and
+  "Highlight selected branch". All but the last is remembered.
+- **Layout buttons:** show or hide the left panel and the pages under the grid, and put the commit
+  details below the graph, to its left or to its right. Remembered.
+- **Navigate menu:** go to a commit by hash, branch or tag (Ctrl+Shift+G), to a parent or child, to
+  the merge base of two commits, back and forward, and a quick search: type in the grid.
+- Stash entries are rows of the grid, unless the list is filtered.
+
+### Help and updates
+
+The Help menu opens Git Extensions' online manual, translation and donation pages (they are that
+project's, not this one's), and gitextrust's commit history and issue tracker. **Check for updates**
+asks GitHub for the latest release, only when you click it, and offers the release page; nothing is
+downloaded or installed. It honours `https_proxy`, `all_proxy` and `no_proxy`, and trusts the
+system's certificates.
+
 ### Dark mode
 
-The View menu offers **System**, **Light** and **Dark**. It switches every open window at once and is
-remembered. "System", the default, follows the desktop's colour-scheme preference (the XDG desktop
+The View menu offers **System theme**, **Light theme** and **Dark theme**. It switches every open
+window at once and is remembered. "System theme", the default, follows the desktop's colour-scheme preference (the XDG desktop
 portal, asked with `gdbus` or `busctl`) and looks again when a window gets the focus; without an
 answer it is light.
 
@@ -112,12 +132,12 @@ answer it is light.
   changed, new and deleted files. The Diff and File tree tabs show their changes and files, and
   their menu commits or resets. The toolbar's Commit button counts the changes too. They are read
   again after the app's own commands, on F5 and when the window gets the focus back; changes made
-  elsewhere do not show before that. `show_artificial_commits=no` in
-  `~/.config/gitextrust/grid.txt` hides the two rows.
+  elsewhere do not show before that. "Show artificial commits" in the View menu hides the two rows.
 - **Commit details:** author, committer, dates, hash, full message, and clickable parent and child
   links.
 - **Side panel** with a tree of branches, remotes, tags and stashes, with ahead/behind counts beside
-  branches. Selecting a ref jumps to its commit, and the search box finds refs and stashes by name.
+  branches. Selecting a ref jumps to its commit, "Filter for selected" lists only its history, and
+  the search box finds refs and stashes by name.
 - **Opening repositories** from the command line (`gitextrust [PATH]`), the Open dialog (Ctrl+O), or
   the list of recent repositories, which you can search on the start page. F5 refreshes.
 
@@ -138,7 +158,8 @@ answer it is light.
 - **File tree tab:** the files of the selected commit and their contents.
 - **Blame window:** author and date beside each block of lines, and blame of an earlier revision.
 - **File history window:** the commits that touched a file, across renames, with their graph and
-  with the commit, diff, contents and blame of each. As in Git Extensions by default, a change
+  with the commit, diff, contents and blame of each. Its filter looks in messages, committers,
+  authors and, more slowly, in the changed lines. As in Git Extensions by default, a change
   whose result a merge dropped is left out; "Show full history" lists it. The rows appear as git finds them; the graph follows
   when all are read.
 
@@ -146,7 +167,8 @@ answer it is light.
 
 - Unstaged and staged file lists with the diff of the selected file.
 - Stage and unstage whole files or selected lines (`S` and `U`), and reset them (`R`).
-- Commit and amend, with support for `commit.template`.
+- Commit and amend, with support for `commit.template`. An amend can reset the author, or be
+  replaced by a soft reset to the previous commit.
 - A banner for merge conflicts that opens the conflicts dialog. Symbolic links and submodules are
   staged as whole files only.
 
@@ -232,6 +254,7 @@ answer it is light.
 
 - **Pull button** with a default action you choose (merge, rebase, fetch or fetch all), and the Pull
   (Ctrl+Down) and Push (Ctrl+Up) dialogs.
+- Fetch can prune remote branches, and tags that are gone on the remote.
 - Push of branches and tags, setting the upstream, force with lease, and deleting remote branches.
 - "Push multiple branches": update, create, force or delete several remote branches in one go. The
   remote is asked for its branches; force and delete only go through while a branch is still where

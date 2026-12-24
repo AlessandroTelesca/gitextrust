@@ -6,6 +6,7 @@ use gitext_ui::{Icon, icons, widgets};
 
 use super::ui_font;
 use crate::browse::Tab;
+use crate::config::CommitInfoPosition;
 use crate::{Action, GitExtApp, commit_info, diff_tab, tree_tab};
 
 /// Height of the tab headers: 29 px tall with a `-2` bottom margin
@@ -146,17 +147,17 @@ pub(crate) fn join_tab(ui: &Ui, slot: Rect) {
         .rect_filled(join, 0.0, palette().tab_selected_bg);
 }
 
-/// Tab strip (Commit, Diff, File tree) and the page of the selected tab.
+/// Tab strip (Commit, Diff, File tree) and the page of the selected tab. With the commit info
+/// beside the grid there is no Commit tab.
 pub(super) fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
-    let (tab, selected_slot) = tab_strip(
-        ui,
-        &[
-            (Tab::Commit, Icon::CommitSummary, "Commit"),
-            (Tab::Diff, Icon::Diff, "Diff"),
-            (Tab::FileTree, Icon::FileTree, "File tree"),
-        ],
-        app.tab,
-    );
+    let pages = [
+        (Tab::Commit, Icon::CommitSummary, "Commit"),
+        (Tab::Diff, Icon::Diff, "Diff"),
+        (Tab::FileTree, Icon::FileTree, "File tree"),
+    ];
+    let below = app.layout.commit_info == CommitInfoPosition::Below;
+    let pages = &pages[usize::from(!below)..];
+    let (tab, selected_slot) = tab_strip(ui, pages, app.tab);
     egui::CentralPanel::default()
         .frame(widgets::section_frame())
         .show(ui, |ui| {

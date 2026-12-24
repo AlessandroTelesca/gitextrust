@@ -61,6 +61,8 @@ pub(crate) struct PullDialog {
     action: PullAction,
     tags: TagMode,
     prune: bool,
+    /// "Prune remote branches and tags", which goes with `prune` and all tags.
+    prune_tags: bool,
     autostash: bool,
     /// What "action" and "autostash" showed when the dialog opened.
     shown: (PullAction, bool),
@@ -297,6 +299,7 @@ impl PullDialog {
             action: mode,
             tags: TagMode::Default,
             prune,
+            prune_tags: false,
             autostash: prefs.autostash,
             shown: (mode, prefs.autostash),
         }
@@ -468,15 +471,23 @@ impl PullDialog {
                 widgets::radio_value(ui, &mut self.tags, TagMode::All, "Fetch all tags");
             });
         });
-        ui.add_enabled(
-            fetch,
-            egui::Checkbox::new(&mut self.prune, "Prune remote branches"),
-        );
-        ui.add_enabled(
-            false,
-            egui::Checkbox::new(&mut false, "Prune remote branches and tags"),
-        )
-        .on_disabled_hover_text("Not implemented yet");
+        let prune = egui::Checkbox::new(&mut self.prune, "Prune remote branches");
+        if ui.add_enabled(fetch, prune).changed() && !self.prune {
+            self.prune_tags = false;
+        }
+        let both = egui::Checkbox::new(&mut self.prune_tags, "Prune remote branches and tags");
+        let changed = ui
+            .add_enabled(fetch, both)
+            .on_hover_text(
+                "Before fetching, remove any local tags that no longer exist on the remote \
+                 if --prune is enabled.",
+            )
+            .changed();
+        // `FormPull.PruneTags_CheckedChanged`.
+        if changed && self.prune_tags {
+            self.prune = true;
+            self.tags = TagMode::All;
+        }
         ui.add_space(8.0);
         let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
         ui.allocate_ui_with_layout(
@@ -579,6 +590,7 @@ impl PullDialog {
             action: self.action,
             tags: self.tags,
             prune: fetch && self.prune,
+            prune_tags: fetch && self.prune_tags,
             autostash: self.autostash,
             shown: self.shown,
             merge_commit_checked: false,

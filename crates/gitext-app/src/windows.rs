@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use egui::{
-    CentralPanel, Context, IconData, Key, Modifiers, Popup, Ui, ViewportBuilder, ViewportClass,
-    ViewportCommand, ViewportId,
+    CentralPanel, Context, IconData, Key, LayerId, Modifiers, Popup, Ui, ViewportBuilder,
+    ViewportClass, ViewportCommand, ViewportId,
 };
 use gitext_git::{GitRunner, ObjectId, RefsSnapshot, RepoInfo};
 use gitext_ui::widgets;
@@ -196,6 +196,8 @@ struct FileWindow {
     loader: Loader,
     page: Page,
     closed: bool,
+    /// The layer of an embedded window, as last drawn: a native one has input of its own.
+    layer: Option<LayerId>,
     /// Set with `closed`; a repaint request for a viewport that egui has dropped would bring it
     /// back as an empty window.
     gone: Arc<AtomicBool>,
@@ -260,6 +262,7 @@ impl FileWindow {
             self.was_focused = Some(false);
         }
         // Embedded windows share the root's input: only the one on top takes the window's keys.
+        self.layer = (!native).then(|| ui.layer_id());
         let keys = native || ctx.top_layer_id() == Some(ui.layer_id());
         // Escape closes an open menu first, not the window behind it.
         let menu_open = Popup::is_any_open(&ctx);
@@ -571,6 +574,15 @@ impl Windows {
         });
     }
 
+    /// Whether an embedded window lies on top: the keys they share with the main window are
+    /// its own then.
+    pub(crate) fn is_on_top(&self, ctx: &Context) -> bool {
+        let top = ctx.top_layer_id();
+        self.open
+            .iter()
+            .any(|(_, window)| lock(window).layer.is_some_and(|l| Some(l) == top))
+    }
+
     /// Say whether the main window has an operation dialog up.
     pub(crate) fn set_blocked(&mut self, ctx: &Context, blocked: bool) {
         if self.blocked.swap(blocked, Ordering::Relaxed) != blocked {
@@ -690,6 +702,7 @@ impl Windows {
         }
         let window = FileWindow {
             outdated,
+            layer: None,
             was_focused: None,
             title,
             size,

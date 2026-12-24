@@ -125,3 +125,20 @@ fn the_left_tree_keeps_the_keyboard_after_its_context_menu() {
     assert_eq!(selected_subject(&h), "After the merge", "a dialog");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn filter_for_selected_lists_the_history_of_one_ref() {
+    let (mut h, dir) = open_fixture("left-filter");
+    let subjects = |rev: &str| -> Vec<String> {
+        let log = run(&dir, &["log", "--format=%s", rev]);
+        log.lines().map(str::to_owned).collect()
+    };
+    for name in ["refs/heads/feature", "refs/tags/v1.0"] {
+        pick_from_menu(&mut h, Role::TreeItem, name, "Filter for selected");
+        h.step();
+        wait_until(&mut h, "the filtered history", loaded);
+        h.run();
+        assert_eq!(listed(&h), subjects(name), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

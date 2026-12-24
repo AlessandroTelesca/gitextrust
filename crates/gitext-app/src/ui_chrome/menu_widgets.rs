@@ -353,51 +353,48 @@ pub(crate) fn disabled_submenu(ui: &mut Ui, icon: Option<Icon>, text: &str) -> R
     menu_row(ui, icon, text, None, false, true, false)
 }
 
-/// One entry of a stub menu: icon, caption. `SEP` is a separator.
-pub(super) type Entry = (Option<Icon>, &'static str);
-
-pub(super) const SEP: Entry = (None, "");
-
-/// Entries that need later phases: shown with their GE icon, inert and greyed.
-pub(super) fn stub_entries(ui: &mut Ui, entries: &[Entry]) {
-    for &(icon, text) in entries {
-        if text.is_empty() {
-            menu_separator(ui);
-        } else {
-            menu_item(ui, icon, text, None, false);
-        }
-    }
-}
-
 /// A dropdown item of a choice: the chosen one has a dot in the image column.
 pub(super) fn menu_check(ui: &mut Ui, text: &str, checked: bool) -> Response {
-    let response = menu_item(ui, None, text, None, true);
-    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, checked, text));
-    if checked && ui.is_rect_visible(response.rect) {
+    menu_mark(ui, text, None, Role::CheckBox, checked, true)
+}
+
+pub(super) fn menu_radio(ui: &mut Ui, text: &str, selected: bool) -> Response {
+    menu_mark(ui, text, None, Role::RadioButton, selected, true)
+}
+
+/// A dropdown item that is on or off, with its mark in the image column: a tick for
+/// [`Role::CheckBox`], a dot for [`Role::RadioButton`].
+pub(super) fn menu_mark(
+    ui: &mut Ui,
+    text: &str,
+    shortcut: Option<&str>,
+    role: Role,
+    on: bool,
+    enabled: bool,
+) -> Response {
+    let response = menu_item(ui, None, text, shortcut, enabled);
+    response.widget_info(|| WidgetInfo::selected(role, enabled, on, text));
+    if on && ui.is_rect_visible(response.rect) {
         let c = pos2(
             response.rect.left() + MENU_ICON_X + metrics::ICON_SIZE / 2.0,
             response.rect.center().y,
         );
-        let points = vec![
-            c + vec2(-4.0, 0.0),
-            c + vec2(-1.0, 3.0),
-            c + vec2(4.0, -3.0),
-        ];
-        ui.painter()
-            .add(Shape::line(points, Stroke::new(1.5, palette().text)));
-    }
-    response
-}
-
-pub(super) fn menu_radio(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    let response = menu_item(ui, None, text, None, true);
-    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, text));
-    if selected && ui.is_rect_visible(response.rect) {
-        let center = pos2(
-            response.rect.left() + MENU_ICON_X + metrics::ICON_SIZE / 2.0,
-            response.rect.center().y,
-        );
-        ui.painter().circle_filled(center, 3.0, palette().text);
+        let color = if enabled {
+            palette().text
+        } else {
+            palette().button_disabled_text
+        };
+        if role == Role::RadioButton {
+            ui.painter().circle_filled(c, 3.0, color);
+        } else {
+            let points = vec![
+                c + vec2(-4.0, 0.0),
+                c + vec2(-1.0, 3.0),
+                c + vec2(4.0, -3.0),
+            ];
+            ui.painter()
+                .add(Shape::line(points, Stroke::new(1.5, color)));
+        }
     }
     response
 }

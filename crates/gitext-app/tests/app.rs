@@ -41,6 +41,8 @@ mod file_history;
 mod filters;
 #[path = "app/grid.rs"]
 mod grid;
+#[path = "app/help.rs"]
+mod help;
 #[path = "app/history_tools.rs"]
 mod history_tools;
 #[path = "app/left_panel.rs"]
@@ -89,5 +91,7 @@ mod theme;
 mod toolbar;
 #[path = "app/upkeep.rs"]
 mod upkeep;
+#[path = "app/view_menu.rs"]
+mod view_menu;
 #[path = "app/worktrees.rs"]
 mod worktrees;

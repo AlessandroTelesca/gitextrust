@@ -134,7 +134,7 @@ impl Section {
 }
 
 /// The toggles of the tool strip, in GE's order after "Collapse all". The flag says whether the
-/// section exists in phase A (the others are inert).
+/// tree has the section: it has none for the work trees yet.
 const TOGGLES: [(&str, Icon, bool); 6] = [
     ("Branches", Icon::BranchLocal, true),
     ("Remotes", Icon::Remote, true),

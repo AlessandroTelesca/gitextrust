@@ -332,6 +332,7 @@ impl RemotesOps {
         let options = FetchOptions {
             remote: FetchRemote::Named(remote),
             prune,
+            prune_tags: false,
             tags: TagMode::Default,
             refspec: None,
         };

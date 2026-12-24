@@ -124,6 +124,9 @@ pub struct FetchOptions {
     /// Remove remote-tracking branches that are gone. As GE this is `--prune --force`, which
     /// also lets the fetch overwrite moved tags.
     pub prune: bool,
+    /// `--prune-tags` too: remove local tags that are gone from the remote. git ignores it
+    /// with a refspec, and GE offers it together with [`TagMode::All`].
+    pub prune_tags: bool,
     /// Tags.
     pub tags: TagMode,
     /// A refspec for a single remote, passed as is (GE: `+branch` or
@@ -159,6 +162,8 @@ pub struct PullOptions {
     pub autostash: bool,
     /// As [`FetchOptions::prune`].
     pub prune: bool,
+    /// As [`FetchOptions::prune_tags`].
+    pub prune_tags: bool,
     /// As [`FetchOptions::tags`].
     pub tags: TagMode,
 }
@@ -436,22 +441,31 @@ fn parallel_args(runner: &GitRunner) -> Result<Vec<String>> {
     Ok(args)
 }
 
-fn push_tag_and_prune(args: &mut Vec<String>, tags: TagMode, prune: bool) {
+fn push_tag_and_prune(args: &mut Vec<String>, tags: TagMode, prune: bool, prune_tags: bool) {
     match tags {
         TagMode::Default => {}
         TagMode::All => args.push("--tags".into()),
         TagMode::None => args.push("--no-tags".into()),
     }
-    if prune {
+    if prune || prune_tags {
         args.extend(["--prune".into(), "--force".into()]);
+    }
+    if prune_tags {
+        args.push("--prune-tags".into());
     }
 }
 
 /// `GitModule.FetchCmd` without its `-c` options. `source` is a remote or `--all`.
-fn fetch_args(source: &str, refspec: Option<&str>, tags: TagMode, prune: bool) -> Vec<String> {
+fn fetch_args(
+    source: &str,
+    refspec: Option<&str>,
+    tags: TagMode,
+    prune: bool,
+    prune_tags: bool,
+) -> Vec<String> {
     let mut args = vec!["fetch".to_owned(), "--progress".to_owned(), source.into()];
     args.extend(refspec.map(str::to_owned));
-    push_tag_and_prune(&mut args, tags, prune);
+    push_tag_and_prune(&mut args, tags, prune, prune_tags);
     args
 }
 
@@ -470,7 +484,7 @@ fn pull_args(options: &PullOptions, remote: &str, branch: Option<&str>) -> Vec<S
     args.push("--progress".into());
     args.push(remote.into());
     args.extend(branch.map(|b| format!("+{b}")));
-    push_tag_and_prune(&mut args, options.tags, options.prune);
+    push_tag_and_prune(&mut args, options.tags, options.prune, options.prune_tags);
     args
 }
 
@@ -548,7 +562,13 @@ pub fn fetch(
         None => None,
     };
     let mut args = parallel_args(runner)?;
-    args.extend(fetch_args(source, refspec, options.tags, options.prune));
+    args.extend(fetch_args(
+        source,
+        refspec,
+        options.tags,
+        options.prune,
+        options.prune_tags,
+    ));
     let target = (options.remote != FetchRemote::All).then_some(source);
     let secrets = Secrets::of_repository(runner, target);
     Ok(run(runner, &args, context, &secrets, on_event)?.0)
@@ -576,6 +596,7 @@ pub fn pull(
         let fetch_options = FetchOptions {
             remote: FetchRemote::Named(remote.to_owned()),
             prune: options.prune,
+            prune_tags: options.prune_tags,
             tags: options.tags,
             refspec: branch.map(|b| format!("+{b}")),
         };
@@ -1687,7 +1708,8 @@ mod tests {
     #[test]
     fn ge_fetch_cmd() {
         let spec = "+some-branch:refs/heads/local";
-        let fetch = |source, refspec, tags, prune| joined(fetch_args(source, refspec, tags, prune));
+        let fetch =
+            |source, refspec, tags, prune| joined(fetch_args(source, refspec, tags, prune, false));
         assert_eq!(
             fetch("origin", Some(spec), TagMode::None, false),
             "fetch --progress origin +some-branch:refs/heads/local --no-tags"

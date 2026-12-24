@@ -65,6 +65,10 @@
 //! | `upkeep` | the editors of git's files, "add to .gitignore", sparse working copy, maintenance |
 //! | `file_editor`, `ignore_dialog`, `sparse_window`, `lost_objects` | their windows |
 //! | `command_log_window` | the Git command log window |
+//! | `view_ops` | what the View menu and the layout buttons change |
+//! | `navigate` | the Navigate menu: back and forward, parents, "Go to commit" |
+//! | `update` | "Check for updates" |
+//! | `http` | the HTTP client |
 //! | [`bench`] | headless load benchmark (`gitextrust --bench-load PATH`) |
 //!
 //! # State machine
@@ -109,10 +113,12 @@ pub mod graph_paint;
 pub mod grid;
 mod history_tools;
 mod history_window;
+pub mod http;
 mod ignore_dialog;
 pub mod left_panel;
 mod lost_objects;
 mod manage;
+mod navigate;
 mod op_prefs;
 mod operation_notice;
 mod ops;
@@ -154,7 +160,9 @@ mod terminal;
 mod todo_editor;
 mod tree_tab;
 mod ui_chrome;
+mod update;
 mod upkeep;
+mod view_ops;
 mod windows;
 mod worktree_dialogs;
 mod worktree_menu;
@@ -172,7 +180,10 @@ use appearance::{Appearance, SchemeReader};
 use artificial::{Artificial, is_artificial};
 use branch_ops::{BranchCommand, BranchOps};
 use clone_ops::CloneOps;
-use config::{ConfigDir, GridPrefs, Prefs, PullAction, RecentRepos, ThemeChoice, WindowGeometry};
+use config::{
+    CommitInfoPosition, ConfigDir, GridPrefs, LayoutPrefs, Prefs, PullAction, RecentRepos,
+    ThemeChoice, WindowGeometry,
+};
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
 use ops::{OpCommand, Ops};
@@ -238,6 +249,12 @@ pub(crate) enum Action {
     ToggleLeftPanel,
     OpenCommit,
     GoTo(gitext_git::ObjectId),
+    View(view_ops::ViewCommand),
+    Layout(view_ops::LayoutCommand),
+    Navigate(navigate::NavCommand),
+    CheckForUpdates,
+    /// The left panel's "Filter for selected": list the history of one ref.
+    FilterForRef(String),
     ResetChanges(Artificial),
     Branch(BranchCommand),
     Remote(RemoteCommand),
@@ -268,7 +285,10 @@ pub struct GitExtApp {
     /// The page shown below the grid.
     tab: browse::Tab,
     dialog: Option<Dialog>,
-    show_left_panel: bool,
+    layout: LayoutPrefs,
+    nav: navigate::Navigation,
+    /// "Check for update" while it is open.
+    update: update::UpdateCheck,
     /// Text of the Dashboard's repository search box (filters the recent list).
     dashboard_search: String,
     styled: bool,
@@ -369,6 +389,8 @@ impl GitExtApp {
         let ops = Ops::new(options.config_dir.clone());
         let appearance = Appearance::new(options.config_dir.clone(), options.scheme_reader.clone());
         let grid_prefs = options.config_dir.as_ref().map(GridPrefs::load);
+        let layout = options.config_dir.as_ref().map(LayoutPrefs::load);
+        let layout = layout.unwrap_or_default();
         let pending_open = options
             .initial_path
             .clone()
@@ -384,9 +406,15 @@ impl GitExtApp {
             recent,
             repo: None,
             grid: GridState::default(),
-            tab: browse::Tab::default(),
+            // Beside the grid, the commit info is no tab.
+            tab: match layout.commit_info {
+                CommitInfoPosition::Below => browse::Tab::Commit,
+                CommitInfoPosition::Left | CommitInfoPosition::Right => browse::Tab::Diff,
+            },
             dialog: None,
-            show_left_panel: true,
+            layout,
+            nav: navigate::Navigation::default(),
+            update: update::UpdateCheck::default(),
             dashboard_search: String::new(),
             styled: false,
             appearance,
@@ -517,8 +545,7 @@ impl GitExtApp {
         self.windows.history_lanes()
     }
 
-    /// What F5 in one of those windows does. For the headless tests: there the windows are
-    /// embedded, and the main window takes the key before they see it.
+    /// What F5 in one of those windows does, for the headless tests.
     #[doc(hidden)]
     pub fn reload_windows(&mut self) {
         self.windows.reload();
@@ -542,7 +569,9 @@ impl GitExtApp {
                     self.grid_prefs = GridPrefs::load(dir);
                 }
                 let prefs = self.grid_prefs;
-                let filtered = self.filter.repository_opened();
+                let mut filtered = self.filter.repository_opened();
+                filtered.sort = prefs.sort;
+                filtered.stashes = prefs.show_stashes;
                 self.repo = Some(RepoView::open_filtered(
                     info,
                     prefs.show_artificial_commits,
@@ -550,7 +579,8 @@ impl GitExtApp {
                     move || wake_ctx.request_repaint_of(ViewportId::ROOT),
                 ));
                 self.grid = GridState::default();
-                self.grid.non_relatives_text_gray = prefs.draw_non_relatives_text_gray;
+                self.grid.view = prefs;
+                self.nav = navigate::Navigation::default();
                 ctx.request_repaint();
             }
             Err(e) => {
@@ -630,7 +660,14 @@ impl GitExtApp {
                 Action::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Action::About => self.dialog = Some(Dialog::About),
                 Action::Settings => self.open_settings(ctx),
-                Action::ToggleLeftPanel => self.show_left_panel = !self.show_left_panel,
+                Action::ToggleLeftPanel => {
+                    self.layout_command(ctx, view_ops::LayoutCommand::ToggleLeftPanel);
+                }
+                Action::Layout(command) => self.layout_command(ctx, command),
+                Action::View(command) => self.view_command(ctx, command),
+                Action::Navigate(command) => self.navigate(ctx, command),
+                Action::CheckForUpdates => self.check_for_updates(ctx),
+                Action::FilterForRef(name) => self.filter_for_ref(ctx, &name),
                 Action::Theme(choice) => self.appearance.choose(ctx, choice),
                 Action::Stash(command) => self.stash_command(ctx, command),
                 Action::Remotes(command) => self.remotes_command(ctx, command),
@@ -697,35 +734,40 @@ impl GitExtApp {
                 Action::Repos(command) => self.repo_command(ctx, command),
                 Action::External(command) => self.external_command(ctx, command),
                 Action::Submodule(command) => self.submodule_command(ctx, command),
-                Action::GoTo(id) => {
-                    if let Some(r) = &mut self.repo
-                        && !r.is_loading()
-                        && r.is_filtered()
-                        && r.index_of(&id).is_none()
-                    {
-                        // GE's `GoToRef` of a commit that the filter hides.
-                        self.dialog = Some(Dialog::Message {
-                            title: "Cannot find revision".to_owned(),
-                            text: format!(
-                                "Revision \"{}\" is not visible in the revision grid. \
-                                 Remove the revision filter.",
-                                id.short(8)
-                            ),
-                            icon: Icon::Warning,
-                        });
-                        ctx.request_repaint();
-                    } else if let Some(r) = &mut self.repo {
-                        let wake_ctx = ctx.clone();
-                        let row = r.index_of(&id).and_then(|_| r.graph.try_get_row_index(&id));
-                        r.select(id, row, move || {
-                            wake_ctx.request_repaint_of(ViewportId::ROOT)
-                        });
-                        if let Some(row) = row {
-                            self.grid.reveal_row(row);
-                        }
-                    }
-                }
+                Action::GoTo(id) => self.go_to(ctx, id),
             }
+        }
+    }
+
+    /// Select the commit `id` and bring it into view.
+    pub(crate) fn go_to(&mut self, ctx: &Context, id: gitext_git::ObjectId) {
+        if let Some(r) = &mut self.repo
+            && !r.is_loading()
+            && r.is_filtered()
+            && r.index_of(&id).is_none()
+        {
+            // GE's `GoToRef` of a commit that the filter hides.
+            self.dialog = Some(Dialog::Message {
+                title: "Cannot find revision".to_owned(),
+                text: format!(
+                    "Revision \"{}\" is not visible in the revision grid. \
+                     Remove the revision filter.",
+                    id.short(8)
+                ),
+                icon: Icon::Warning,
+            });
+            ctx.request_repaint();
+        } else if let Some(r) = &mut self.repo {
+            let wake_ctx = ctx.clone();
+            let row = r.index_of(&id).and_then(|_| r.graph.try_get_row_index(&id));
+            r.select(id, row, move || {
+                wake_ctx.request_repaint_of(ViewportId::ROOT)
+            });
+            self.grid.clear_picked();
+            if let Some(row) = row {
+                self.grid.reveal_row(row);
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -896,12 +938,22 @@ impl GitExtApp {
             || self.plugins.is_active()
             || self.filter.dialog.is_some()
             || self.repo_ops.is_active()
+            || self.nav.is_active()
+            || self.update.is_active()
         {
             return;
         }
         // Escape is the revision filter's only if no drop-down or text box wants it.
         let escape = !egui::Popup::is_any_open(ctx) && !ctx.text_edit_focused();
+        let typing = ctx.text_edit_focused();
+        // An embedded window over the main one has its own F5, Ctrl+P, Ctrl+N and arrows.
+        let window_on_top = self.windows.is_on_top(ctx);
         ctx.input_mut(|i| {
+            // Before the others: Ctrl+G, Ctrl+B and Ctrl+Up also match with Shift or Alt.
+            if self.repo.is_some() && !window_on_top {
+                view_ops::hotkeys(i, actions);
+                navigate::hotkeys(i, typing, actions);
+            }
             // Before Ctrl+O, which also matches with Shift.
             if self.repo.is_some() {
                 external_ops::hotkeys(i, actions);
@@ -915,7 +967,7 @@ impl GitExtApp {
             if i.consume_key(Modifiers::COMMAND, Key::Q) {
                 actions.push(Action::Exit);
             }
-            if i.consume_key(Modifiers::NONE, Key::F5) && self.repo.is_some() {
+            if !window_on_top && i.consume_key(Modifiers::NONE, Key::F5) && self.repo.is_some() {
                 actions.push(Action::Refresh);
             }
             if i.consume_key(Modifiers::COMMAND, Key::Space) && self.repo.is_some() {
@@ -1089,6 +1141,8 @@ impl GitExtApp {
             self.show_dialog(&ctx, &mut actions);
         } else {
             self.show_settings(&ctx);
+            self.show_goto(&ctx);
+            self.show_update(&ctx);
             self.show_repo_dialogs(&ctx);
             let outcome = self.branches.show(&ctx, self.repo.as_ref());
             self.after_branch_action(&ctx, outcome);
@@ -1128,6 +1182,7 @@ impl GitExtApp {
             }
         }
         self.apply(&ctx, actions);
+        self.nav.note(self.repo.as_ref().and_then(|r| r.selected));
         let blocked = self.quit.is_asking()
             || self.ops.is_active()
             || self.manage.is_active()

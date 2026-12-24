@@ -97,6 +97,7 @@ fn origin_fetch(prune: bool, tags: TagMode) -> FetchOptions {
     FetchOptions {
         remote: FetchRemote::Named("origin".into()),
         prune,
+        prune_tags: false,
         tags,
         refspec: None,
     }

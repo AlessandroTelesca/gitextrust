@@ -7,6 +7,7 @@ use gitext_ui::Icon;
 
 use crate::artificial::is_artificial;
 use crate::branch_ops::BranchCommand;
+use crate::filter_ops;
 use crate::ops::{self, OpCommand};
 use crate::rebase_dialog;
 use crate::tag_ops::{Outcome, TagCommand};
@@ -93,6 +94,7 @@ pub(crate) fn delete_submenu(ui: &mut Ui, names: &[&str], actions: &mut Vec<Acti
 
 /// The menu of a tag in the side panel (`TagMenuItemsStrings`, plus push and details).
 pub(crate) fn node_menu(ui: &mut Ui, tag: &GitRef, actions: &mut Vec<Action>) {
+    filter_ops::filter_for_item(ui, tag, actions);
     let name = tag.short_name().to_owned();
     let checkout = Action::Branch(BranchCommand::CheckoutRevision {
         rev: Some(tag.target),

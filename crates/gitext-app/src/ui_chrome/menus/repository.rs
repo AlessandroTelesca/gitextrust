@@ -7,9 +7,7 @@ use gitext_ui::Icon;
 use crate::external_ops::ExternalCommand;
 use crate::file_editor::Edited;
 use crate::submodule_ops::SubmoduleCommand;
-use crate::ui_chrome::menu_widgets::{
-    SEP, disabled_submenu, menu_item, menu_separator, stub_entries, submenu,
-};
+use crate::ui_chrome::menu_widgets::{disabled_submenu, menu_item, menu_separator, submenu};
 use crate::upkeep::UpkeepCommand;
 use crate::{Action, bare, remotes_menu, worktree_menu};
 
@@ -50,7 +48,7 @@ pub(super) fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Act
         actions.push(Action::External(ExternalCommand::FileExplorer(None)));
         ui.close();
     }
-    stub_entries(ui, &[SEP]);
+    menu_separator(ui);
     remotes_menu::repository_item(ui, has_repo, actions);
     menu_separator(ui);
     submodule_entries(ui, has_repo, actions);

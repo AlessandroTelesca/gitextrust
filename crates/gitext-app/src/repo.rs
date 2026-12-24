@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use gitext_git::{
     BisectState, CommandCache, GitRef, GitRunner, LogEvent, LogFilter, LogOptions, LogTask,
-    ObjectId, OperationPaths, OperationState, RefKind, RefsSnapshot, RepoInfo, Revision, Stash,
-    StatusOptions, WorkTreeStatus, bisect_state, disabled_remotes, list_branches, list_remotes,
-    list_stashes, operation_paths, operation_state_in, read_revision, status,
+    ObjectId, OperationPaths, OperationState, RefKind, RefsSnapshot, RepoInfo, Revision, SortOrder,
+    Stash, StatusOptions, WorkTreeStatus, bisect_state, disabled_remotes, list_branches,
+    list_remotes, list_stashes, operation_paths, operation_state_in, read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLOR_COUNT;
@@ -447,6 +447,11 @@ pub struct RepoView {
     task: Option<LogTask>,
     /// What the log is read with: the revision filters and the limit.
     options: LogOptions,
+    /// The order of the list and whether the stashes are in it, from the View menu; they go
+    /// into `options` when the log is read.
+    list_view: (SortOrder, bool),
+    /// "Highlight selected branch" is in effect, until the history is read again.
+    pub(crate) highlighted: bool,
     finishing: Option<Finishing>,
     reveal_selection: bool,
     rx: Receiver<LogEvent>,
@@ -546,6 +551,8 @@ impl RepoView {
             info,
             runner,
             task: None,
+            list_view: (options.sort, options.stashes),
+            highlighted: false,
             options,
             finishing: None,
             reveal_selection: false,
@@ -669,9 +676,11 @@ impl RepoView {
         let (tx, rx) = mpsc::channel();
         self.rx = rx;
         let wake = Arc::clone(&self.wake);
+        let mut options = self.options.clone();
+        (options.sort, options.stashes) = self.list_view;
         self.task = Some(LogTask::spawn(
             self.runner.clone(),
-            self.options.clone(),
+            options,
             tx,
             move || wake(),
         ));
@@ -687,6 +696,24 @@ impl RepoView {
         self.clear_list();
         self.reveal_selection = true;
         self.start_list();
+    }
+
+    /// Order the list by `sort`, with or without the stash entries.
+    pub(crate) fn set_list_view(&mut self, sort: SortOrder, stashes: bool) {
+        if self.list_view != (sort, stashes) {
+            self.list_view = (sort, stashes);
+            self.clear_list();
+            self.reveal_selection = true;
+            self.start_list();
+        }
+    }
+
+    /// Gray everything but the branch of the selected commit.
+    pub(crate) fn highlight_selected_branch(&mut self) {
+        if let Some(id) = self.selected {
+            self.graph.highlight_branch(&id);
+            self.highlighted = true;
+        }
     }
 
     /// Whether commits may be missing from the list because of a filter or the limit.
@@ -931,6 +958,7 @@ impl RepoView {
 
     fn clear_list(&mut self) {
         self.graph.clear();
+        self.highlighted = false;
         self.revisions.clear();
         self.index.clear();
         self.artificial_added = false;

@@ -1,13 +1,14 @@
 //! The revision filters of the main window: what the filter strip of the toolbar, its hotkeys and
 //! the advanced filter ask for, and what is remembered of it (GE's `FilterToolBar`).
 
-use egui::{Context, InputState, Key, Modifiers, ViewportId};
-use gitext_git::{GitRunner, LogOptions, parse_branch_filter};
+use egui::{Context, InputState, Key, Modifiers, Ui, ViewportId};
+use gitext_git::{GitRef, GitRunner, LogOptions, parse_branch_filter};
 use gitext_ui::Icon;
 
 use crate::config::{self, ConfigDir, FilterPrefs, MAX_REVISION_FILTERS, Prefs};
 use crate::filter_dialog::{FilterDialog, Outcome};
 use crate::revision_filter::{BranchMode, QuickTypes, RevisionFilters};
+use crate::ui_chrome::{menu_item, menu_separator};
 use crate::{Action, Dialog, GitExtApp};
 
 /// One thing the filter strip or a hotkey asks for.
@@ -198,6 +199,17 @@ impl FilterState {
     }
 }
 
+/// "Filter for selected", the first entry of a branch or tag of the side panel, and a
+/// separator.
+pub(crate) fn filter_for_item(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
+    let text = "Filter for selected";
+    if menu_item(ui, Some(Icon::ShowThisBranchOnly), text, None, true).clicked() {
+        actions.push(Action::FilterForRef(r.short_name().to_owned()));
+        ui.close();
+    }
+    menu_separator(ui);
+}
+
 /// GE's hotkeys of the filters. To be asked before the other hotkeys of the repository: a plain
 /// Ctrl pattern also matches Ctrl+Shift (Ctrl+T would take Ctrl+Shift+T).
 pub(crate) fn hotkeys(
@@ -262,6 +274,12 @@ impl GitExtApp {
             }
         }
         ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    /// GE's "Filter for selected" of the side panel: list the history of `name` alone.
+    pub(crate) fn filter_for_ref(&mut self, ctx: &Context, name: &str) {
+        self.filter.filters.set_branch_filter(name);
+        self.apply_filters(ctx);
     }
 
     /// Read the list again with the filters as they are now.

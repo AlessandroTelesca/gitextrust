@@ -15,7 +15,7 @@ use gitext_app::{AppOptions, GitExtApp};
 use crate::support::*;
 
 #[derive(Clone, Default)]
-struct Fake {
+pub(crate) struct Fake {
     programs: Vec<&'static str>,
     started: Arc<Mutex<Vec<Launch>>>,
     /// Every program ends with an error at once.
@@ -23,7 +23,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn with(programs: &[&'static str]) -> Self {
+    pub(crate) fn with(programs: &[&'static str]) -> Self {
         Self {
             programs: programs.to_vec(),
             ..Self::default()
@@ -31,7 +31,7 @@ impl Fake {
     }
 
     /// The launches since the last call: program name, arguments, folder.
-    fn take(&self) -> Vec<(String, Vec<String>, PathBuf)> {
+    pub(crate) fn take(&self) -> Vec<(String, Vec<String>, PathBuf)> {
         let launches = std::mem::take(&mut *self.started.lock().unwrap());
         launches
             .into_iter()

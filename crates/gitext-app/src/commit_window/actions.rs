@@ -178,7 +178,9 @@ impl CommitWindow {
 
     /// The commit was made: empty the editor, then push if that was asked for, or close.
     pub(super) fn after_commit(&mut self) {
-        let amended = std::mem::take(&mut self.amend);
+        // After "Reset soft" the branch is as far from its remote as after an amend.
+        let amended = std::mem::take(&mut self.amend) | std::mem::take(&mut self.soft_reset);
+        self.reset_author = false;
         let message = std::mem::take(&mut self.message);
         let last = message.trim_end().to_owned();
         self.set_pref(|p| p.last_message.clone_from(&last));
@@ -218,9 +220,9 @@ impl CommitWindow {
         let nothing = self.snapshot.as_ref().is_some_and(|s| {
             s.status.is_ok() && !s.merging && self.entries.iter().all(Vec::is_empty)
         });
-        if self.amend && self.prefs.force_push_when_amend {
+        if (self.amend || self.soft_reset) && self.prefs.force_push_when_amend {
             ("Commit & force push", false)
-        } else if nothing && !self.amend {
+        } else if nothing && !self.amend && !self.soft_reset {
             ("Push", true)
         } else {
             ("Commit & push", false)

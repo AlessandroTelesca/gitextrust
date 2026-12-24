@@ -20,9 +20,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use gitext_git::{
     ChangeStatus, CommitOptions, FileDiff, FilePatch, GitError, GitRunner, LineKind, PatchOptions,
-    StatusEntry, StatusOptions, Superproject, commit, commit_template, last_commit_message,
-    operation_state, prepared_message, reset_lines_worktree, reset_paths_worktree, stage_lines,
-    stage_paths, staged_diff, status, superproject, unstage_lines, unstage_paths, unstaged_diff,
+    ResetMode, StatusEntry, StatusOptions, Superproject, commit, commit_template,
+    last_commit_message, operation_state, prepared_message, reset_lines_worktree,
+    reset_paths_worktree, stage_lines, stage_paths, staged_diff, status, superproject,
+    unstage_lines, unstage_paths, unstaged_diff,
 };
 use gitext_ui::Icon;
 use gitext_ui::diff_view::{DiffDocument, DiffViewState, ViewMessage};
@@ -128,6 +129,8 @@ pub(crate) struct Snapshot {
     status: Result<gitext_git::WorkTreeStatus, String>,
     /// The message of HEAD; `None` on an unborn branch.
     head_message: Option<String>,
+    /// HEAD has a parent for "Reset soft" to go back to.
+    head_has_parent: bool,
     /// `Name <email>`.
     committer: String,
     merging: bool,
@@ -190,12 +193,15 @@ enum Write {
         delete_new: bool,
     },
     Commit(CommitOptions),
+    /// "Reset soft": back to the parent of HEAD, keeping the index and the files.
+    SoftReset,
 }
 
 /// How a [`Write`] ended.
 pub(crate) enum Written {
     Done,
     Committed,
+    SoftReset,
     /// Nothing was staged: `marked` of `paths` still hold conflict markers.
     ConflictMarkers {
         paths: Vec<PathBuf>,
@@ -238,6 +244,7 @@ pub(crate) enum Prompt {
         icon: Icon,
     },
     ConfirmAmend,
+    ConfirmSoftReset,
     ConfirmEmptyMerge,
     /// What "Commit validation" has against the message.
     Validation(String),
@@ -306,6 +313,12 @@ pub(crate) struct CommitWindow {
 
     pub(crate) message: String,
     pub(crate) amend: bool,
+    /// "Reset author": the amended commit gets the committer as its author, now.
+    pub(crate) reset_author: bool,
+    /// "Reset soft" took the last commit back. As in GE, amending is off until the next commit,
+    /// and pushing that one may have to be forced.
+    soft_reset: bool,
+
     /// The last commit's message, while it is in the editor because Amend was ticked.
     prefill: Option<String>,
     template: Option<String>,
@@ -395,6 +408,9 @@ fn read_repository(runner: &GitRunner) -> Box<Snapshot> {
     Box::new(Snapshot {
         status,
         head_message: last_commit_message(runner).ok().flatten(),
+        head_has_parent: runner
+            .run(["rev-parse", "--quiet", "--verify", "HEAD~1"])
+            .is_ok_and(|out| out.success()),
         committer: committer(runner),
         merging,
         rebasing,
@@ -557,6 +573,12 @@ fn perform(runner: &GitRunner, write: Write) -> Written {
             entries,
             delete_new,
         } => return reset_files(runner, side, &entries, delete_new),
+        Write::SoftReset => {
+            return match gitext_git::reset(runner, "HEAD~1", ResetMode::Soft) {
+                Ok(_) => Written::SoftReset,
+                Err(e) => Written::Problem("Reset soft", error_text(e)),
+            };
+        }
         Write::Commit(options) => {
             return match commit(runner, &options) {
                 Ok(_) => Written::Committed,
@@ -693,6 +715,8 @@ impl CommitWindow {
             view: DiffViewState::default(),
             message: String::new(),
             amend: false,
+            reset_author: false,
+            soft_reset: false,
             prefill: None,
             template: None,
             from_template: false,
@@ -819,6 +843,7 @@ impl CommitWindow {
                             }
                         }
                         Written::Committed => self.after_commit(),
+                        Written::SoftReset => self.after_soft_reset(),
                         Written::ConflictMarkers { paths, marked } => {
                             self.prompt = Some(Prompt::ConflictMarkers {
                                 paths,
@@ -1289,12 +1314,39 @@ impl CommitWindow {
         self.snapshot
             .as_ref()
             .is_some_and(|s| s.head_message.is_some() && !s.no_amend)
+            && !self.soft_reset
+    }
+
+    /// Whether "Reset soft" can take the last commit back.
+    pub(crate) fn can_reset_soft(&self) -> bool {
+        self.amend && self.can_amend() && self.snapshot.as_ref().is_some_and(|s| s.head_has_parent)
+    }
+
+    /// The "Reset soft" button: ask first.
+    pub(crate) fn ask_soft_reset(&mut self) {
+        if self.busy.is_none() && self.prompt.is_none() {
+            self.prompt = Some(Prompt::ConfirmSoftReset);
+        }
+    }
+
+    pub(crate) fn reset_soft(&mut self) {
+        self.write(Write::SoftReset);
+    }
+
+    /// The last commit is gone: its message stays in the editor, to commit it anew.
+    fn after_soft_reset(&mut self) {
+        self.soft_reset = true;
+        self.amend = false;
+        self.reset_author = false;
+        self.prefill = None;
+        self.focus = Some(Focus::Message);
     }
 
     /// The Amend box was clicked: an empty editor gets the last message, and is empty again when
     /// the box is unticked with that message unchanged.
     pub(crate) fn set_amend(&mut self, amend: bool) {
         self.amend = amend;
+        self.reset_author &= amend;
         if amend {
             let last = self.snapshot.as_ref().and_then(|s| s.head_message.clone());
             if self.message.is_empty()
@@ -1383,6 +1435,7 @@ impl CommitWindow {
         let options = CommitOptions {
             message: self.message.clone(),
             amend: self.amend,
+            reset_author: self.amend && self.reset_author,
             allow_empty: self.entries(Side::Staged).is_empty(),
             using_template: self.from_template,
             sign_off: self.options.sign_off,

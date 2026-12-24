@@ -2,7 +2,8 @@
 //! branch button.
 //!
 //! The grid menu follows `RevisionGridControl.PopulateRefMenus` and `ContextMenuOpening`, the
-//! left panel's `LeftPanel/ContextMenu/*MenuItems`. Entries of later phases are shown greyed.
+//! left panel's `LeftPanel/ContextMenu/*MenuItems`. What does not apply to the checked-out branch is
+//! greyed.
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use crate::Action;
 use crate::bare;
 use crate::branch_ops::BranchCommand;
 use crate::copy_menu;
+use crate::filter_ops;
 use crate::history_tools::ToolCommand;
 use crate::ops::{self, OpCommand};
 use crate::rebase_dialog::{self, RebaseMode, RebaseStart};
@@ -340,6 +342,7 @@ pub(crate) fn revision_menu(
 
 /// The menu of a local or remote-tracking branch in the left panel.
 pub(crate) fn tree_menu(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
+    filter_ops::filter_for_item(ui, r, actions);
     let name = r.short_name();
     let remote = r.kind == RefKind::RemoteBranch;
     let checkout = if remote {

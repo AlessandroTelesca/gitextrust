@@ -3,10 +3,11 @@
 //!
 //! Column set, order and default widths follow `RevisionGridControl.axaml.cs:368-376` and the
 //! column providers (`Columns/*ColumnProvider.cs`): graph, message (star width), author 130,
-//! date 130 (relative, author date), commit id 60. The avatar and notes columns are not shown
-//! (avatars need network access; notes are off by default).
+//! date 130 (relative, author date), commit id 60. What is shown of it is GE's View menu
+//! ([`GridPrefs`]). The avatar and notes columns are not shown (avatars need network access;
+//! notes are off by default). Typing in the grid searches it (GE's `QuickSearchProvider`).
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
@@ -14,7 +15,7 @@ use egui::{
     Align2, Color32, CursorIcon, EventFilter, FontFamily, FontId, Key, Modifiers, Painter, Rect,
     Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2,
 };
-use gitext_git::{GitRef, ObjectId, RefKind as GitRefKind};
+use gitext_git::{GitRef, ObjectId, RefKind as GitRefKind, Revision};
 use gitext_graph::{PaintOptions, PaintRow, RevisionGraphDrawStyle};
 use gitext_ui::theme::{Palette, RefKind, metrics, palette};
 use gitext_ui::widgets;
@@ -24,6 +25,7 @@ use crate::artificial::{self, Artificial, is_artificial};
 use crate::branch_menu::{Picked, revision_menu};
 use crate::branch_ops::BranchCommand;
 use crate::commit_info::full_message;
+use crate::config::GridPrefs;
 use crate::fmt;
 use crate::graph_paint::{COLUMN_LEFT_MARGIN, cell_metrics, graph_column_width, paint_graph_row};
 use crate::remote_ops::RemoteCommand;
@@ -40,6 +42,8 @@ pub const ID_WIDTH: f32 = 60.0;
 pub const MIN_COLUMN_WIDTH: f32 = 25.0;
 /// Smallest width of the message column.
 const MIN_MESSAGE_WIDTH: f32 = 60.0;
+/// Seconds the quick search waits for the next key (`RevisionGridQuickSearchTimeout`).
+const SEARCH_TIMEOUT: f64 = 4.0;
 
 /// UI state of the grid that is not part of the repository.
 #[derive(Clone, Debug)]
@@ -66,8 +70,10 @@ pub struct GridState {
     divider_drag: Option<&'static str>,
     /// Whether the grid had keyboard focus in the last frame.
     pub focused: bool,
-    /// Gray the text of rows that are not ancestors of HEAD (`draw_non_relatives_text_gray`).
-    pub non_relatives_text_gray: bool,
+    /// What the View menu chose.
+    pub view: GridPrefs,
+    /// What is being typed to search the list.
+    search: QuickSearch,
     /// The revisions picked with Ctrl and Shift, the selected one among them.
     multi: Vec<ObjectId>,
     /// Where a range picked with Shift starts.
@@ -91,7 +97,8 @@ impl Default for GridState {
             shown: None,
             divider_drag: None,
             focused: false,
-            non_relatives_text_gray: false,
+            view: GridPrefs::default(),
+            search: QuickSearch::default(),
             multi: Vec::new(),
             anchor: None,
             top: None,
@@ -103,6 +110,13 @@ impl GridState {
     /// Scroll so that `row` is visible on the next frame.
     pub fn reveal_row(&mut self, row: usize) {
         self.reveal = Some(row);
+    }
+
+    /// Only the selected revision is selected from now on: something else than a click on a
+    /// row chose it.
+    pub(crate) fn clear_picked(&mut self) {
+        self.multi.clear();
+        self.anchor = None;
     }
 
     /// The revisions selected: those picked together with `selected`, else it alone.
@@ -168,6 +182,165 @@ impl GridState {
         self.multi.clear();
         self.anchor = Some(id);
         here
+    }
+}
+
+/// What was typed to search the list.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct QuickSearch {
+    /// Shown over the grid while it is not empty.
+    text: String,
+    /// What "Quick search next" and "previous" look for.
+    last: String,
+    /// When `text` is dropped again, in the time of egui's input.
+    until: f64,
+    /// Nothing matched.
+    missed: bool,
+}
+
+/// Whether the quick search for `needle` (lower case) finds `rev`: GE's `GitRevisionTester`.
+fn matches(rev: &Revision, needle: &str) -> bool {
+    let holds = |text: &str| text.to_lowercase().contains(needle);
+    !needle.trim().is_empty()
+        && (rev.refs.iter().any(|r| holds(r.short_name()))
+            || (needle.len() > 2 && rev.id.to_hex().starts_with(needle))
+            || holds(&rev.author)
+            || holds(rev.body.as_deref().unwrap_or(&rev.subject)))
+}
+
+impl GridState {
+    /// The first row from `from` that the search finds, downwards or upwards and around the
+    /// end; selected and brought into view.
+    fn find_from(
+        &mut self,
+        view: &mut RepoView,
+        needle: &str,
+        from: usize,
+        down: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> bool {
+        let total = view.graph.count();
+        let needle = needle.to_lowercase();
+        for step in 0..total {
+            let row = if down {
+                (from + step) % total
+            } else {
+                (from + total - step % total) % total
+            };
+            let found = view.revision_at_row(row).map(|i| &view.revisions[i]);
+            if let Some(rev) = found
+                && !is_artificial(rev.id)
+                && matches(rev, &needle)
+            {
+                let id = rev.id;
+                view.select(id, Some(row), wake);
+                self.clear_picked();
+                self.anchor = Some(id);
+                self.reveal = Some(row);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Search the next or previous commit that what was typed last finds.
+    pub(crate) fn search_again(
+        &mut self,
+        view: &mut RepoView,
+        down: bool,
+        now: f64,
+        wake: impl Fn() + Send + 'static,
+    ) {
+        let last = self.search.last.clone();
+        let total = view.graph.count();
+        if last.is_empty() || total == 0 {
+            return;
+        }
+        let from = match view.selected_row() {
+            Some(row) if down => (row + 1) % total,
+            Some(row) => (row + total - 1) % total,
+            None => 0,
+        };
+        self.search.missed = !self.find_from(view, &last, from, down, wake);
+        self.search.text = last;
+        self.search.until = now + SEARCH_TIMEOUT;
+    }
+
+    /// Take what was typed into the focused grid and select what it finds.
+    fn type_search(
+        &mut self,
+        ui: &mut Ui,
+        view: &mut RepoView,
+        wake: impl Fn() + Send + 'static,
+    ) -> bool {
+        let now = ui.input(|i| i.time);
+        if !self.search.text.is_empty() && now >= self.search.until {
+            self.search.text.clear();
+        }
+        let searching = !self.search.text.is_empty();
+        let changed = ui.input_mut(|i| {
+            let mut changed = false;
+            for event in &i.events {
+                if let egui::Event::Text(typed) = event
+                    && !typed.chars().any(char::is_control)
+                    && !(self.search.text.is_empty() && typed.trim().is_empty())
+                {
+                    self.search.text.push_str(typed);
+                    changed = true;
+                }
+            }
+            if searching && i.consume_key(Modifiers::NONE, Key::Backspace) {
+                self.search.text.pop();
+                changed = true;
+            }
+            if searching && i.consume_key(Modifiers::NONE, Key::Escape) {
+                self.search.text.clear();
+            }
+            changed
+        });
+        if !changed || self.search.text.is_empty() {
+            return false;
+        }
+        self.search.last = self.search.text.clone();
+        self.search.until = now + SEARCH_TIMEOUT;
+        let from = view.selected_row().unwrap_or(0);
+        let text = self.search.text.clone();
+        let found = self.find_from(view, &text, from, true, wake);
+        self.search.missed = !found;
+        found
+    }
+
+    /// "Searching for: x" in the top left corner of `area`.
+    fn paint_search(&self, ui: &Ui, area: Rect) {
+        if self.search.text.is_empty() {
+            return;
+        }
+        let p = palette();
+        let color = if self.search.missed {
+            p.tooltip_error
+        } else {
+            p.tooltip_text
+        };
+        let text = format!("Searching for: {}", self.search.text);
+        let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
+        let painter = ui.painter_at(area);
+        let galley = painter.layout_no_wrap(text.clone(), font, color);
+        let rect = Rect::from_min_size(area.min + vec2(8.0, 8.0), galley.size() + vec2(12.0, 6.0));
+        painter.rect(
+            rect,
+            0.0,
+            p.tooltip_bg,
+            egui::Stroke::new(1.0, p.border),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(rect.min + vec2(6.0, 3.0), galley, color);
+        let id = ui.scope_id().with("quick_search");
+        ui.interact(rect, id, Sense::hover())
+            .widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+        // It goes away by itself.
+        let left = self.search.until - ui.input(|i| i.time);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.0)));
     }
 }
 
@@ -282,7 +455,12 @@ impl Columns {
     /// [`MIN_MESSAGE_WIDTH`]; nothing is ever laid over the graph.
     pub fn layout(left: f32, right: f32, graph_w: f32, st: &GridState) -> Columns {
         let msg_left = left + graph_w;
-        let mut widths = [st.author_w, st.date_w, st.id_w];
+        let width = |shown: bool, width: f32| if shown { width } else { 0.0 };
+        let mut widths = [
+            width(st.view.show_author_column, st.author_w),
+            width(st.view.show_date_column, st.date_w),
+            width(st.view.show_id_column, st.id_w),
+        ];
         let room = right - msg_left - MIN_MESSAGE_WIDTH;
         let mut over = widths.iter().sum::<f32>() - room;
         for width in &mut widths[..2] {
@@ -308,6 +486,34 @@ impl Columns {
             date,
             id,
         }
+    }
+}
+
+/// The refs that get a label: all but those the View menu hides.
+fn shown_labels<'a>(refs: &'a [Arc<GitRef>], view: &GridPrefs) -> Cow<'a, [Arc<GitRef>]> {
+    let hidden = |r: &Arc<GitRef>| match r.kind {
+        GitRefKind::RemoteBranch => !view.show_remote_branches,
+        GitRefKind::Tag => !view.show_tags,
+        _ => false,
+    };
+    if refs.iter().any(hidden) {
+        refs.iter().filter(|r| !hidden(r)).cloned().collect()
+    } else {
+        Cow::Borrowed(refs)
+    }
+}
+
+/// What the date column says.
+fn date_text(rev: &Revision, view: &GridPrefs, now: i64) -> String {
+    let time = if view.show_author_date {
+        rev.author_time
+    } else {
+        rev.commit_time
+    };
+    if view.relative_date {
+        fmt::relative_date(now, time)
+    } else {
+        fmt::full_date(time)
     }
 }
 
@@ -532,7 +738,8 @@ fn show_inner(
                     horizontal_arrows: true,
                     vertical_arrows: true,
                     tab: false,
-                    escape: false,
+                    // It ends a quick search before it takes the keyboard from the grid.
+                    escape: !st.search.text.is_empty(),
                 },
             );
         });
@@ -553,6 +760,7 @@ fn show_inner(
             nav
         });
         ref_hotkeys(ui, view, actions);
+        selection_changed |= st.type_search(ui, view, wake.clone());
         let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
         if copy
             && let Some(id) = view.selected
@@ -666,11 +874,18 @@ fn show_inner(
             }
             let rev = view.revision_at_row(row);
             let relative = view.graph.is_row_relative(row);
+            let draw_style = if view.highlighted {
+                RevisionGraphDrawStyle::HighlightSelected
+            } else if st.view.draw_non_relatives_gray {
+                RevisionGraphDrawStyle::DrawNonRelativesGray
+            } else {
+                RevisionGraphDrawStyle::Normal
+            };
             let paint = view.graph.paint_row(
                 row,
                 &PaintOptions {
                     metrics: cell,
-                    draw_style: RevisionGraphDrawStyle::DrawNonRelativesGray,
+                    draw_style,
                     hover_highlighted: None,
                 },
             );
@@ -684,7 +899,11 @@ fn show_inner(
                 paint,
             });
         }
-        let graph_w = graph_column_width(max_lanes, cell.lane_width);
+        let graph_w = if st.view.show_graph_column {
+            graph_column_width(max_lanes, cell.lane_width)
+        } else {
+            0.0
+        };
         let ppp = ui.pixels_per_point();
         let id_chars = id_chars_for_width(st.id_w, mono_char_w);
 
@@ -722,11 +941,13 @@ fn show_inner(
             let text_color = row_text_color(
                 p,
                 selected && has_focus,
-                st.non_relatives_text_gray && !vr.relative,
+                st.view.draw_non_relatives_text_gray && !vr.relative,
             );
             let cy = rect.center().y;
 
-            if let Some(pr) = &vr.paint {
+            if let Some(pr) = &vr.paint
+                && st.view.show_graph_column
+            {
                 let graph_cell = Rect::from_min_max(
                     pos2(cols.graph.0, rect.top()),
                     pos2(cols.graph.1, rect.bottom()),
@@ -739,6 +960,7 @@ fn show_inner(
             // The artificial rows have a name and the change counts, and nothing in the other
             // columns.
             let which = Artificial::of(rev.id);
+            let labels = shown_labels(&rev.refs, &st.view);
             let ref_nodes = if let Some(which) = which {
                 artificial::paint_row(
                     ui,
@@ -757,7 +979,7 @@ fn show_inner(
                 let ref_nodes = paint_message(
                     &painter,
                     message_cell,
-                    &rev.refs,
+                    &labels,
                     &rev.subject,
                     font.clone(),
                     text_color,
@@ -777,7 +999,7 @@ fn show_inner(
                     cols.date.0 + COLUMN_LEFT_MARGIN,
                     cy,
                     cols.date.1 - COLUMN_LEFT_MARGIN,
-                    &fmt::relative_date(now, rev.author_time),
+                    &date_text(rev, &st.view, now),
                     font.clone(),
                     text_color,
                 );
@@ -895,16 +1117,23 @@ fn show_inner(
         );
     }
 
+    st.paint_search(ui, area);
+
     // Column dividers: drag the left edge of author, date or id. These are not widgets, so they
     // never swallow a click on a row: a drag only starts when the press lands within a few pixels
     // of the boundary, and a plain click anywhere on a row selects it.
     if let Some(shown) = st.shown {
         let strip = output.inner_rect;
-        let edges = [
-            ("author", shown.author.0),
-            ("date", shown.date.0),
-            ("id", shown.id.0),
-        ];
+        // A hidden column has no edge to drag.
+        let edges: Vec<(&str, f32)> = [
+            ("author", shown.author, st.view.show_author_column),
+            ("date", shown.date, st.view.show_date_column),
+            ("id", shown.id, st.view.show_id_column),
+        ]
+        .into_iter()
+        .filter(|&(_, _, shown)| shown)
+        .map(|(name, column, _)| (name, column.0))
+        .collect();
         let (pos, pressed, down, delta) = ui.input(|i| {
             (
                 i.pointer.interact_pos(),
@@ -1039,10 +1268,27 @@ mod tests {
     #[test]
     fn rows_that_are_not_ancestors_of_head_keep_the_normal_text_colour_by_default() {
         let p = palette();
-        assert!(!GridState::default().non_relatives_text_gray);
+        assert!(!GridState::default().view.draw_non_relatives_text_gray);
         assert_eq!(row_text_color(p, false, false), p.text);
         assert_eq!(row_text_color(p, false, true), p.grid_text_non_relative);
         assert_eq!(row_text_color(p, true, true), p.grid_row_selected_text);
+    }
+
+    #[test]
+    fn a_hidden_column_gives_its_room_to_the_message() {
+        let mut st = GridState::default();
+        let all = Columns::layout(0.0, 1000.0, 50.0, &st);
+        st.view.show_author_column = false;
+        st.view.show_id_column = false;
+        let some = Columns::layout(0.0, 1000.0, 50.0, &st);
+        let width = |(from, to): (f32, f32)| to - from;
+        assert_eq!(width(some.author), 0.0);
+        assert_eq!(width(some.id), 0.0);
+        assert_eq!(width(some.date), width(all.date));
+        assert_eq!(
+            width(some.message),
+            width(all.message) + width(all.author) + width(all.id)
+        );
     }
 
     #[test]

@@ -25,6 +25,9 @@ pub struct CommitOptions {
     pub message: String,
     /// Replace the last commit.
     pub amend: bool,
+    /// Give the amended commit the committer as its author, with the date of now
+    /// (`--reset-author`). Only with [`amend`](Self::amend); git refuses it with an `author`.
+    pub reset_author: bool,
     /// Skip the `pre-commit` and `commit-msg` hooks.
     pub no_verify: bool,
     /// Add a `Signed-off-by` line.
@@ -60,6 +63,7 @@ impl Default for CommitOptions {
         CommitOptions {
             message: String::new(),
             amend: false,
+            reset_author: false,
             no_verify: false,
             sign_off: false,
             author: None,
@@ -146,6 +150,7 @@ pub fn commit(runner: &GitRunner, options: &CommitOptions) -> Result<CommitResul
         .collect();
     let flags = [
         (options.amend, "--amend"),
+        (options.amend && options.reset_author, "--reset-author"),
         (options.no_verify, "--no-verify"),
         (options.sign_off, "--signoff"),
         (options.allow_empty, "--allow-empty"),

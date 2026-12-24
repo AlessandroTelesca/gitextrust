@@ -722,6 +722,30 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
     {
         w.set_amend(amend);
     }
+    if w.amend {
+        // `AmendPanel`, indented under the box.
+        ui.indent("amend_panel", |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.add_enabled(
+                ready,
+                egui::Checkbox::new(&mut w.reset_author, "Reset author"),
+            );
+            let image = icons::image(ui.ctx(), Icon::ResetCurrentBranchToHere);
+            let width = BUTTON_WIDTH - ui.spacing().indent;
+            let reset = egui::Button::image_and_text(image, "Reset soft")
+                .min_size(vec2(width, BUTTON_HEIGHT));
+            let enabled = ready && w.can_reset_soft();
+            let tooltip = "Perform a soft reset to the previous commit; leaves working \
+                           directory and index untouched";
+            if ui
+                .add_enabled(enabled, reset)
+                .on_hover_text(tooltip)
+                .clicked()
+            {
+                w.ask_soft_reset();
+            }
+        });
+    }
     let unstaged = !w.entries(Side::Unstaged).is_empty();
     let any = unstaged || !w.entries(Side::Staged).is_empty();
     if button(ui, Icon::Refresh, "Reset all changes", ready && any).clicked() {
@@ -841,6 +865,12 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
         Prompt::ConfirmAmend => {
             let text = "You are about to rewrite history.\nOnly use Amend if the commit has not \
                         been published yet!\n\nDo you want to continue?";
+            dialogs::choose(ctx, "Amend commit", text, Icon::Warning, None, &yes_no, 0)
+        }
+        Prompt::ConfirmSoftReset => {
+            let text = "You are about to rewrite history by Soft Reset to the previous \
+                        commit.\nOnly use Amend / Reset if the commit has not been published \
+                        yet!\n\nDo you want to continue?";
             dialogs::choose(ctx, "Amend commit", text, Icon::Warning, None, &yes_no, 0)
         }
         Prompt::ConfirmEmptyMerge => {
@@ -973,6 +1003,7 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
         (Prompt::Validation(_), Some(0)) => w.commit_checked(),
         (Prompt::ReplaceMessage(message), Some(0)) => w.put_message(message),
         (Prompt::DetachedHead, Some(0)) => w.commit(),
+        (Prompt::ConfirmSoftReset, Some(0)) => w.reset_soft(),
         (Prompt::ResetLines { diff, lines }, Some(0)) => w.reset_lines(diff, lines),
         (
             Prompt::ResetFiles {

@@ -14,6 +14,7 @@ use gitext_ui::{Icon, icons, widgets};
 use super::menu_widgets::{context_menu, menu_item, menu_separator, popup_style, submenu};
 use super::ui_font;
 use crate::desktop::open_url;
+use crate::dialogs::{ISSUES_URL, REPOSITORY_URL};
 use crate::external_ops::ExternalCommand;
 use crate::repo_ops::RepoCommand;
 use crate::{APP_TITLE, Action, GitExtApp};
@@ -31,8 +32,6 @@ const DASH_SEARCH_INSET: i8 = 2;
 const RECENT_ICON_INSET: f32 = 8.0;
 /// Height of the Contribute block: 20 top padding, caption, four links of 22 + 8, 30 bottom padding.
 const DASH_CONTRIBUTE_HEIGHT: f32 = 20.0 + 24.0 + 4.0 * 30.0 + 30.0;
-const DASH_REPO_URL: &str = "https://github.com/AlessandroTelesca/gitextrust";
-const DASH_ISSUES_URL: &str = "https://github.com/AlessandroTelesca/gitextrust/issues";
 
 /// A link of the dashboard's left strip: 16 px icon, caption indented 24 px, 3 px padding, 8 px
 /// gap below (`Button.dashboard-link`, `Dashboard.axaml:44-58`). Hover turns the caption
@@ -376,12 +375,12 @@ pub(super) fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
             ui.label(RichText::new("Contribute").color(palette().dash_caption));
             ui.add_space(8.0);
             if dashboard_link(ui, Some(Icon::Branch), "Develop", true).clicked() {
-                open_url(ui.ctx(), DASH_REPO_URL);
+                open_url(ui.ctx(), REPOSITORY_URL);
             }
             dashboard_link(ui, None, "Donate", false);
             dashboard_link(ui, None, "Translate", false);
             if dashboard_link(ui, Some(Icon::Warning), "Issues", true).clicked() {
-                open_url(ui.ctx(), DASH_ISSUES_URL);
+                open_url(ui.ctx(), ISSUES_URL);
             }
         },
     );

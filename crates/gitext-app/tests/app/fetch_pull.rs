@@ -1,7 +1,7 @@
 //! Fetch and pull against local bare repositories.
 
 use egui::{Key, Modifiers, Role};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use crate::support::*;
 
@@ -318,4 +318,45 @@ fn head_and_full_refs_are_refused_as_the_remote_branch() {
     assert_eq!(heads_of(&origin), before);
     let _ = std::fs::remove_dir_all(origin);
     clean_up("remote-branch-names", dir);
+}
+
+#[test]
+fn fetching_can_prune_the_branches_and_tags_that_are_gone() {
+    let (mut h, dir) = open_branch_fixture("fx-prune");
+    let origin = temp_path("fx-prune-origin");
+    run(&dir, &["push", "-q", "origin", "v1.0"]);
+    // Gone on the remote, still known here.
+    run(&origin, &["update-ref", "-d", "refs/heads/topic"]);
+    let has_ref = |name: &str| !run(&dir, &["for-each-ref", name]).is_empty();
+    assert!(has_ref("refs/remotes/origin/topic"));
+    assert!(has_ref("refs/tags/v0.1"));
+    press(&mut h, Modifiers::COMMAND, Key::ArrowDown);
+    click(
+        &mut h,
+        Role::RadioButton,
+        "Do not merge, only fetch remote changes",
+    );
+    let ticked = |h: &egui_kittest::Harness<'_, gitext_app::GitExtApp>, role, label| {
+        h.get_by_role_and_label(role, label)
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    check(&mut h, "Prune remote branches and tags");
+    // As GE: it comes with pruning and all tags.
+    assert!(ticked(&h, Role::CheckBox, "Prune remote branches"));
+    assert!(ticked(&h, Role::RadioButton, "Fetch all tags"));
+    check(&mut h, "Prune remote branches");
+    assert!(!ticked(
+        &h,
+        Role::CheckBox,
+        "Prune remote branches and tags"
+    ));
+    check(&mut h, "Prune remote branches and tags");
+    click(&mut h, Role::Button, "Fetch");
+    wait_remote(&mut h, "the fetch", || true);
+    assert!(!has_ref("refs/remotes/origin/topic"));
+    assert!(!has_ref("refs/tags/v0.1"), "gone on the remote");
+    assert!(has_ref("refs/tags/v1.0"));
+    clean_up("fx-prune", dir);
 }

@@ -181,3 +181,7 @@ Another program (file manager, terminal, browser, ...) is started only through
 `gitext_app::desktop::Desktop`, never with `std::process::Command`: the UI tests run with a desktop
 that has no programs, or with one of their own that writes down what it was asked to start. A test
 of "Create new repository" sets a clone destination in a temporary folder first.
+
+A web API is asked only through `gitext_app::http::Client` (GET, POST and PATCH with JSON), from a
+thread of its own, and only when the user asks for something that needs it. A UI test points it at a
+server of its own on this computer (`set_update_api` in `update.rs`); no test contacts a real one.

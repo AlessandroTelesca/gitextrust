@@ -10,8 +10,9 @@
 //! and the graph column is drawn.
 //!
 //! GE's filter box over the list keeps the commits that match; like `git log` with `--grep`,
-//! `--committer` and `--author`, every checked field has to. The graph joins each row to the next
-//! ones shown, through those the filter hides.
+//! `--committer` and `--author`, every checked field has to. "Diff contains" asks git which
+//! commits changed a line that matches (`git log -G`) in the background, as that reads every
+//! change. The graph joins each row to the next ones shown, through those the filter hides.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
@@ -25,7 +26,7 @@ use egui::{
 };
 use gitext_git::{
     CancelToken, ChangeStatus, FileHistory, FileRevision, GitRunner, HistoryGraph, HistoryOptions,
-    ObjectId, RefsSnapshot, Revision, history_of,
+    ObjectId, RefsSnapshot, Revision, commits_with_change, history_of,
 };
 use gitext_graph::{PaintOptions, PaintRow, RevisionGraph, RevisionGraphDrawStyle};
 use gitext_ui::diff_view::DiffViewState;
@@ -95,9 +96,13 @@ enum HistoryTab {
 /// GE's revision filter: what is typed, and what of it was last applied.
 struct Filter {
     text: String,
+    /// The text that was last applied.
+    applied: String,
     message: bool,
     committer: bool,
     author: bool,
+    /// "Diff contains (SLOW)": see [`ContentSearch`].
+    content: bool,
     pattern: Option<Regex>,
     /// The start of a commit id, which passes whatever the fields say.
     hash: Option<String>,
@@ -108,9 +113,11 @@ impl Default for Filter {
         // GE starts with "Commit message" alone checked.
         Self {
             text: String::new(),
+            applied: String::new(),
             message: true,
             committer: false,
             author: false,
+            content: false,
             pattern: None,
             hash: None,
         }
@@ -120,12 +127,15 @@ impl Default for Filter {
 impl Filter {
     fn apply(&mut self) {
         let text = self.text.trim();
+        self.applied = text.to_owned();
         self.pattern = filter_regex(text);
         self.hash = (text.len() >= HASH_MIN && text.bytes().all(|b| b.is_ascii_hexdigit()))
             .then(|| text.to_ascii_lowercase());
     }
 
-    fn passes(&self, rev: &Revision) -> bool {
+    /// Whether `rev` is listed. `changed` are the commits that "Diff contains" found, once
+    /// git has said.
+    fn passes(&self, rev: &Revision, changed: Option<&HashSet<ObjectId>>) -> bool {
         let Some(pattern) = &self.pattern else {
             return true;
         };
@@ -138,6 +148,23 @@ impl Filter {
         (!self.message || pattern.is_match(&full_message(rev)))
             && (!self.committer || person(&rev.committer, &rev.committer_email))
             && (!self.author || person(&rev.author, &rev.author_email))
+            && (!self.content || changed.is_none_or(|found| found.contains(&rev.id)))
+    }
+}
+
+/// The commits that "Diff contains" lists, read in the background.
+struct ContentSearch {
+    /// What they are searched for.
+    text: String,
+    cancel: CancelToken,
+    answer: Receiver<Result<HashSet<ObjectId>, String>>,
+    /// `None` while git is reading.
+    found: Option<Result<HashSet<ObjectId>, String>>,
+}
+
+impl Drop for ContentSearch {
+    fn drop(&mut self) {
+        self.cancel.cancel();
     }
 }
 
@@ -168,6 +195,7 @@ pub(crate) struct HistoryWindow {
     /// The entries the filter lets through, in order: the rows of the list.
     shown: Vec<usize>,
     filter: Filter,
+    search: Option<ContentSearch>,
     state: State,
     /// An index into [`Self::entries`]; it counts only while the filter shows it.
     selected: Option<usize>,
@@ -241,6 +269,7 @@ impl HistoryWindow {
             graph: new_graph(),
             shown: Vec::new(),
             filter: Filter::default(),
+            search: None,
             state: State::Loading,
             selected: None,
             wanted: Some(request.commit),
@@ -274,6 +303,8 @@ impl HistoryWindow {
         self.selected = None;
         self.picked = false;
         self.state = State::Loading;
+        // The commits may be others now.
+        self.search = None;
 
         let runner = self.runner.clone();
         let token = self.cancel.clone();
@@ -404,8 +435,65 @@ impl HistoryWindow {
         self.start();
     }
 
+    /// Ask git which commits "Diff contains" lists, unless that is known or being read.
+    fn search_content(&mut self) {
+        let text = self.filter.applied.as_str();
+        if !self.filter.content || text.is_empty() {
+            self.search = None;
+            return;
+        }
+        if self.search.as_ref().is_some_and(|s| s.text == text) {
+            return;
+        }
+        let text = text.to_owned();
+        // The names the file has had, as far as they are read.
+        let mut names = BTreeSet::from([self.path.clone()]);
+        if self.path_kind != PathKind::Folder {
+            for entry in &self.entries {
+                names.insert(entry.path.clone());
+                names.extend(entry.old_path.clone());
+            }
+        }
+        let names: Vec<PathBuf> = names.into_iter().collect();
+        let (tx, answer) = mpsc::channel();
+        let cancel = CancelToken::new();
+        let (runner, token) = (self.runner.clone(), cancel.clone());
+        let wake = Arc::clone(&self.wake);
+        let (from, path, sought) = (self.from, self.path.clone(), text.clone());
+        let spawned = std::thread::Builder::new()
+            .name("git-history-search".into())
+            .spawn(move || {
+                let start = history_start(&runner, from, &path);
+                let found = commits_with_change(&runner, &names, start, &sought, token);
+                let _ = tx.send(found.map_err(|e| e.to_string()));
+                wake();
+            });
+        let found = spawned.err().map(|e| Err(e.to_string()));
+        self.search = Some(ContentSearch {
+            text,
+            cancel,
+            answer,
+            found,
+        });
+    }
+
+    /// What "Diff contains" found, if it has answered. A failed search lists nothing.
+    fn changed(&self) -> Option<&HashSet<ObjectId>> {
+        static NONE: std::sync::LazyLock<HashSet<ObjectId>> =
+            std::sync::LazyLock::new(HashSet::new);
+        let found = self.search.as_ref()?.found.as_ref()?;
+        Some(found.as_ref().unwrap_or(&NONE))
+    }
+
     /// Take over the commits read so far.
     pub(crate) fn poll(&mut self) {
+        if let Some(search) = &mut self.search
+            && search.found.is_none()
+            && let Ok(found) = search.answer.try_recv()
+        {
+            search.found = Some(found);
+            self.refilter();
+        }
         while let Ok(event) = self.events.try_recv() {
             match event {
                 HistoryEvent::Revision(mut entry, nearest) => {
@@ -413,7 +501,7 @@ impl HistoryWindow {
                         entry.revision.refs = refs.refs_at(&entry.revision.id).to_vec();
                     }
                     let index = self.entries.len();
-                    let shown = self.filter.passes(&entry.revision);
+                    let shown = self.filter.passes(&entry.revision, self.changed());
                     if self.wanted == Some(entry.revision.id) || (nearest && self.wanted.is_some())
                     {
                         self.wanted = None;
@@ -437,6 +525,11 @@ impl HistoryWindow {
                         Ok(()) => State::Finished,
                         Err(e) => State::Failed(e),
                     };
+                    // All the names of the file are known only now.
+                    if self.search.take().is_some() || self.filter.content {
+                        self.search_content();
+                        self.refilter();
+                    }
                 }
             }
         }
@@ -478,9 +571,7 @@ impl HistoryWindow {
             .copied()
             .or_else(|| self.entries.len().checked_sub(1));
         self.lines = Some((lines.graph, lines.from_head));
-        self.shown = (0..self.entries.len())
-            .filter(|&i| self.filter.passes(&self.entries[i].revision))
-            .collect();
+        self.shown = self.passing();
         if self.current().is_none() {
             self.selected = self.shown.first().copied().or(self.selected);
         }
@@ -552,12 +643,24 @@ impl HistoryWindow {
         self.entries.get(index)
     }
 
+    /// The entries the filter lets through.
+    fn passing(&self) -> Vec<usize> {
+        let changed = self.changed();
+        (0..self.entries.len())
+            .filter(|&i| self.filter.passes(&self.entries[i].revision, changed))
+            .collect()
+    }
+
     /// Filter by what the box holds now.
     fn apply_filter(&mut self) {
         self.filter.apply();
-        self.shown = (0..self.entries.len())
-            .filter(|&i| self.filter.passes(&self.entries[i].revision))
-            .collect();
+        self.search_content();
+        self.refilter();
+    }
+
+    /// Make the list again after the filter, or what it knows, has changed.
+    fn refilter(&mut self) {
+        self.shown = self.passing();
         // Not a row the user picked.
         if self.current().is_none()
             && let Some(&first) = self.shown.first()
@@ -665,16 +768,22 @@ impl HistoryWindow {
                         (&mut filter.message, "Commit message"),
                         (&mut filter.committer, "Committer"),
                         (&mut filter.author, "Author"),
+                        (&mut filter.content, "Diff contains (SLOW)"),
                     ] {
                         apply |= ui.checkbox(on, text).changed();
                     }
-                    ui.add_enabled(
-                        false,
-                        egui::Checkbox::new(&mut false, "Diff contains (SLOW)"),
-                    )
-                    .on_disabled_hover_text("Not implemented yet");
                 });
             self.full_history_button(ui);
+            match self.search.as_ref().map(|s| &s.found) {
+                Some(None) => {
+                    ui.spinner();
+                    ui.label("Searching the changes...");
+                }
+                Some(Some(Err(e))) => {
+                    ui.colored_label(palette().error_fg, e);
+                }
+                Some(Some(Ok(_))) | None => {}
+            }
         });
         if apply {
             self.apply_filter();

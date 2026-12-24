@@ -76,6 +76,7 @@ icons! {
     CommitUnknown => "commit_unknown", "Commit button, status unknown";
     CommitDirtySubmodules => "commit_dirty_submodules", "Commit button, only dirty submodules";
     ResetWorkingDirChanges => "reset_changes", "Reset changes of the work tree or index";
+    ResetCurrentBranchToHere => "reset_current_branch_to_here", "Reset the current branch";
     Pull => "pull", "Pull";
     PullMerge => "pull_merge", "Pull (merge)";
     PullRebase => "pull_rebase", "Pull (rebase)";
@@ -153,6 +154,28 @@ icons! {
     PluginCreateLocalBranches => "plugin_create_local_branches", "Plugin: create local tracking branches";
     PluginDeleteBranches => "plugin_delete_branches", "Plugin: delete obsolete branches";
     PluginProxySwitcher => "plugin_proxy_switcher", "Plugin: proxy switcher";
+    WorkingDirChanges => "working_dir_changes", "Toggle between artificial and HEAD commits";
+    GotoCurrentRevision => "goto_current_revision", "Go to current revision";
+    GotoCommit => "goto_commit", "Go to commit";
+    GotoChildCommit => "goto_child_commit", "Go to child commit";
+    GotoParentCommit => "goto_parent_commit", "Go to parent commit";
+    GotoFirstParentCommit => "goto_first_parent_commit", "Go to first parent commit";
+    GotoLastParentCommit => "goto_last_parent_commit", "Go to last parent commit";
+    GotoMergeBaseCommit => "goto_merge_base_commit", "Go to common ancestor";
+    NavigateBackward => "navigate_backward", "Navigate backward";
+    NavigateForward => "navigate_forward", "Navigate forward";
+    ShowThisBranchOnly => "show_this_branch_only", "Filter for selected";
+    LayoutSidebarLeft => "layout_sidebar_left", "Toggle left panel";
+    LayoutFooter => "layout_footer", "Toggle split view layout";
+    LayoutFooterTab => "layout_footer_tab", "Commit info below the graph";
+    LayoutSidebarTopLeft => "layout_sidebar_top_left", "Commit info left of the graph";
+    LayoutSidebarTopRight => "layout_sidebar_top_right", "Commit info right of the graph";
+    GotoManual => "goto_manual", "User manual";
+    Changelog => "changelog", "Changelog";
+    Translate => "translate", "Translate";
+    DollarSign => "dollar_sign", "Donate";
+    BugReport => "bug_report", "Report an issue";
+    CheckForUpdates => "check_for_updates", "Check for updates";
 }
 
 impl Icon {
@@ -160,11 +183,15 @@ impl Icon {
     /// `FileStatusRenamed*` and other single-colour images (`AdaptLightness()`, e.g.
     /// `UserControls/FileStatusList.axaml.cs:308-312`, `CommandsDialogs/FormCommit.axaml.cs:211`).
     /// The reset arrow and the removed-file status are added: they are dark red and nearly
-    /// disappear.
+    /// disappear; so is the black lettering of "Translate".
     pub fn adapts_to_dark(self) -> bool {
         matches!(
             self,
-            Icon::Branch | Icon::Renamed | Icon::Removed | Icon::ResetWorkingDirChanges
+            Icon::Branch
+                | Icon::Renamed
+                | Icon::Removed
+                | Icon::ResetWorkingDirChanges
+                | Icon::Translate
         )
     }
 }
@@ -353,11 +380,13 @@ mod tests {
         assert_eq!(stems.len(), Icon::ALL.len());
     }
 
-    /// Mean lightness of the opaque pixels, 0..=1.
+    /// Mean lightness of the pixels that are more there than not, 0..=1. ("Translate" has no
+    /// fully opaque one.)
     fn lightness(image: &ColorImage) -> f32 {
-        let opaque = image.pixels().iter().filter(|p| p.a() == 255);
-        let (sum, n) = opaque.fold((0.0, 0.0), |(sum, n), p| {
-            let [r, g, b] = [p.r(), p.g(), p.b()].map(|v| f32::from(v) / 255.0);
+        let solid = image.pixels().iter().filter(|p| p.a() >= 128);
+        let (sum, n) = solid.fold((0.0, 0.0), |(sum, n), p| {
+            let [r, g, b, _] = p.to_srgba_unmultiplied();
+            let [r, g, b] = [r, g, b].map(|v| f32::from(v) / 255.0);
             (sum + hsl(r, g, b).2, n + 1.0)
         });
         sum / n

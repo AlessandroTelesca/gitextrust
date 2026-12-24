@@ -7,7 +7,6 @@ use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use gitext_app::GitExtApp;
-use gitext_app::artificial::is_artificial;
 
 use crate::support::*;
 
@@ -48,22 +47,6 @@ fn log_all(dir: &Path, args: &[&str]) -> Vec<String> {
     let mut all = args.to_vec();
     all.extend(ALL);
     log(dir, &all)
-}
-
-/// The subjects of the commits in the grid, top to bottom, without the working directory rows.
-fn listed(h: &Harness<'_, GitExtApp>) -> Vec<String> {
-    let repo = h.state().repo().unwrap();
-    let mut rows: Vec<_> = repo
-        .revisions
-        .iter()
-        .filter(|r| !is_artificial(r.id))
-        .map(|r| {
-            let node = repo.graph.rev_idx(&r.id).expect("in the graph");
-            (repo.graph.score(node), r.subject.clone())
-        })
-        .collect();
-    rows.sort();
-    rows.into_iter().map(|(_, subject)| subject).collect()
 }
 
 /// Wait until the list is read again.

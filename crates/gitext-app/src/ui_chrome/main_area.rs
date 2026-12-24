@@ -6,8 +6,9 @@ use gitext_ui::widgets;
 
 use super::dashboard::start_page;
 use super::tabs::tabs;
+use crate::config::CommitInfoPosition;
 use crate::repo::{LoadState, RepoView};
-use crate::{Action, GitExtApp, grid, left_panel, operation_notice};
+use crate::{Action, GitExtApp, commit_info, grid, left_panel, operation_notice};
 
 /// The default grid share of the right column: `RowDefinitions="211,6,*"` of `RightSplitContainer`
 /// (`FormBrowse.axaml:~3123`) over the 509 px the column has in the default window
@@ -19,6 +20,10 @@ const DEFAULT_SPLIT_FRACTION: f32 = (metrics::REVISION_GRID_HEIGHT + metrics::CO
         - 2.0 * metrics::CONTENT_MARGIN);
 /// Panes never get smaller than this when the split is derived from a fraction.
 const MIN_SPLIT_PANE: f32 = 60.0;
+/// Width of the commit info beside the grid (GE's `_commitInfoWidth`, 490 and a scroll bar),
+/// and the largest share of the column it starts with.
+const COMMIT_INFO_WIDTH: f32 = 507.0;
+const COMMIT_INFO_SHARE: f32 = 0.45;
 const GRID_PANEL: &str = "revision_grid";
 
 /// Temp-memory key of the grid's share of the right column.
@@ -55,7 +60,7 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         start_page(ui, app, actions);
         return;
     }
-    if app.show_left_panel {
+    if app.layout.show_left_panel {
         // The visible pane is 260 wide: the panel's outer size also holds the 6 px right margin.
         widgets::splitter_panel(
             ui,
@@ -77,6 +82,10 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
+            if !app.layout.split_view {
+                history(ui, app, actions);
+                return;
+            }
             // The grid/tabs split is proportional, like GE's `RightSplitContainer` (no fixed
             // panel): the share is stored as a fraction of the column height, re-applied every
             // frame, and only replaced when the user lets go of the splitter.
@@ -108,17 +117,11 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
                 Panel::top(GRID_PANEL)
                     .default_size(fraction * total_h)
                     .size_range(MIN_SPLIT_PANE..=f32::INFINITY)
-                    .frame(widgets::section_frame().outer_margin(egui::Margin {
+                    .frame(egui::Frame::NONE.outer_margin(egui::Margin {
                         bottom: metrics::CONTENT_MARGIN as i8,
                         ..Default::default()
                     })),
-                |ui| {
-                    if let Some(r) = &mut app.repo {
-                        operation_notice::show(ui, r, actions);
-                        grid::show(ui, r, &mut app.grid, actions);
-                        load_note(ui, r);
-                    }
-                },
+                |ui| history(ui, app, actions),
             );
             // egui stores the released size on the frame the drag stops: remember it as the new
             // share.
@@ -134,5 +137,52 @@ pub(crate) fn content(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| tabs(ui, app, actions));
+        });
+}
+
+/// The revision grid, with the commit info beside it if that is where it goes.
+fn history(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
+    let gap = metrics::CONTENT_MARGIN as i8;
+    let side = match app.layout.commit_info {
+        CommitInfoPosition::Below => None,
+        CommitInfoPosition::Left => Some((
+            Panel::left("commit_info_left"),
+            egui::Margin {
+                right: gap,
+                ..Default::default()
+            },
+        )),
+        CommitInfoPosition::Right => Some((
+            Panel::right("commit_info_right"),
+            egui::Margin {
+                left: gap,
+                ..Default::default()
+            },
+        )),
+    };
+    if let Some((panel, margin)) = side {
+        let width = COMMIT_INFO_WIDTH.min(ui.available_width() * COMMIT_INFO_SHARE);
+        widgets::splitter_panel(
+            ui,
+            panel
+                .default_size(width)
+                .frame(widgets::section_frame().outer_margin(margin)),
+            |ui| {
+                if let Some(r) = &app.repo
+                    && let Some(id) = commit_info::show(ui, r)
+                {
+                    actions.push(Action::GoTo(id));
+                }
+            },
+        );
+    }
+    egui::CentralPanel::default()
+        .frame(widgets::section_frame())
+        .show(ui, |ui| {
+            if let Some(r) = &mut app.repo {
+                operation_notice::show(ui, r, actions);
+                grid::show(ui, r, &mut app.grid, actions);
+                load_note(ui, r);
+            }
         });
 }

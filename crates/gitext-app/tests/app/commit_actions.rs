@@ -400,3 +400,66 @@ fn a_file_written_while_the_question_is_open_is_asked_about_again() {
     assert!(!dir.join("new.txt").exists());
     clean_up("ca-reset-stale", dir);
 }
+
+#[test]
+fn an_amend_can_reset_the_author() {
+    let (mut h, dir, _) = open_with_change("ca-reset-author");
+    let author = || run(&dir, &["log", "-1", "--format=%an %ad", "--date=short"]);
+    assert_eq!(author(), "Ada Lovelace 2020-05-01");
+    assert!(in_window(&h, Role::CheckBox, "Reset author").is_none());
+    stage_all(&mut h, &["lines.txt"]);
+    check(&mut h, "Amend commit");
+    check(&mut h, "Reset author");
+    press_button(&mut h, "Commit");
+    click(&mut h, Role::Button, "Yes");
+    wait_until(&mut h, "the commit", |_| {
+        author().starts_with("Grace Hopper")
+    });
+    assert!(!author().ends_with("2020-05-01"), "the date of now");
+    clean_up("ca-reset-author", dir);
+}
+
+#[test]
+fn reset_soft_takes_the_last_commit_back_after_asking() {
+    let (mut h, dir, origin) = open_with_change("ca-reset-soft");
+    h.key_press(Key::Escape);
+    h.run();
+    let conf = dir.join(".git/test-conf");
+    std::fs::write(conf.join("commit.txt"), "force_push_when_amend=yes\n").unwrap();
+    open_commit_dialog(&mut h);
+    assert!(in_window(&h, Role::Button, "Reset soft").is_none());
+    check(&mut h, "Amend commit");
+    press_button(&mut h, "Reset soft");
+    click(&mut h, Role::Button, "No");
+    h.run();
+    assert_eq!(head_subject(&dir), "Add lines");
+
+    press_button(&mut h, "Reset soft");
+    click(&mut h, Role::Button, "Yes");
+    wait_until(&mut h, "the reset", |_| {
+        head_subject(&dir) == "After the merge"
+    });
+    // The index and the files are as they were.
+    wait_files(&mut h, &["lines.txt"], &["lines.txt"]);
+    assert_eq!(text_of(&dir, "lines.txt"), "changed\n");
+    let amend = in_window(&h, Role::CheckBox, "Amend commit").unwrap();
+    assert!(amend.accesskit_node().is_disabled());
+    assert!(in_window(&h, Role::Button, "Reset soft").is_none());
+    // The message was kept, and the branch is as far from its remote as after an amend.
+    press_button(&mut h, "Commit & force push");
+    wait_gone(&mut h);
+    wait_remote(&mut h, "the forced push", || {
+        rev(&origin, "refs/heads/main") == rev(&dir, "refs/heads/main")
+    });
+    assert_eq!(head_subject(&dir), "Add lines");
+    clean_up("ca-reset-soft", dir);
+}
+
+#[test]
+fn f5_reads_the_commit_window_on_top_again() {
+    let (mut h, dir, _) = open_with_change("ca-f5");
+    write(&dir, "new.txt", "new\n");
+    press(&mut h, Modifiers::NONE, Key::F5);
+    wait_files(&mut h, &["lines.txt", "new.txt"], &[]);
+    clean_up("ca-f5", dir);
+}

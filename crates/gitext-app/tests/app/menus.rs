@@ -1,5 +1,7 @@
 //! The menu bar and how dropdowns look and behave.
 
+use std::collections::BTreeSet;
+
 use egui::{Key, Modifiers, Role, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -303,5 +305,131 @@ fn the_other_menus_reach_stashes_and_tags() {
     wait_for(&mut h, "the tag gone", |h| {
         !h.state().is_tag_busy() && tags(&dir).is_empty()
     });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Every label and value on screen: captions, and the tooltip that is up.
+fn texts(h: &Harness<'_, GitExtApp>, seen: &mut BTreeSet<String>) {
+    for n in h.query_all_by(|_| true) {
+        let n = n.accesskit_node();
+        seen.extend(n.label());
+        seen.extend(n.value());
+    }
+}
+
+/// The middle of every node of one of `roles`, in whole points.
+fn places(h: &Harness<'_, GitExtApp>, roles: &[Role]) -> Vec<(i32, i32)> {
+    let mut places: Vec<(i32, i32)> = roles
+        .iter()
+        .flat_map(|&role| h.query_all_by_role(role))
+        .map(|n| {
+            let center = n.rect().center();
+            (center.x as i32, center.y as i32)
+        })
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    places
+}
+
+/// Rest the pointer at `place` long enough for a tooltip or a submenu.
+fn rest(h: &mut Harness<'_, GitExtApp>, place: (i32, i32), seen: &mut BTreeSet<String>) {
+    let pos = egui::pos2(place.0 as f32, place.1 as f32);
+    h.event(egui::Event::PointerMoved(pos));
+    for _ in 0..16 {
+        h.step();
+    }
+    texts(h, seen);
+}
+
+const ENTRIES: [Role; 3] = [Role::MenuItem, Role::CheckBox, Role::RadioButton];
+
+/// Open the menu of the button `opener` and rest on every entry and every submenu's entry.
+fn walk_menu(h: &mut Harness<'_, GitExtApp>, opener: &str, seen: &mut BTreeSet<String>) {
+    let before = places(h, &ENTRIES);
+    click(h, Role::Button, opener);
+    for _ in 0..4 {
+        h.step();
+    }
+    texts(h, seen);
+    let mut top = places(h, &ENTRIES);
+    top.retain(|p| !before.contains(p));
+    assert!(!top.is_empty(), "{opener} opens nothing");
+    for &entry in &top {
+        rest(h, entry, seen);
+        let mut below = places(h, &ENTRIES);
+        below.retain(|p| !before.contains(p) && !top.contains(p));
+        for place in below {
+            rest(h, place, seen);
+        }
+    }
+    h.key_press(Key::Escape);
+    h.event(egui::Event::PointerGone);
+    for _ in 0..4 {
+        h.step();
+    }
+}
+
+#[test]
+fn no_menu_or_toolbar_entry_says_it_is_not_implemented() {
+    let mut seen = BTreeSet::new();
+    let menus = [
+        "Start",
+        "Dashboard",
+        "Repository",
+        "Navigate",
+        "View",
+        "Commands",
+        "Plugins",
+        "Tools",
+        "Help",
+    ];
+    let dropdowns = [
+        "Commit info position",
+        "Submodule list",
+        "Worktree list",
+        "Pull options",
+        "Stash options",
+        "Terminals",
+    ];
+    let dir = make_fixture("menu-walk");
+    // Without a repository, and with one in a window that has room for the whole toolbar.
+    for path in [None, Some(dir.as_path())] {
+        let mut h = harness(GitExtApp::with_options(options(None, path)));
+        h.set_size(Vec2::new(2400.0, 1000.0));
+        if path.is_some() {
+            wait_until(&mut h, "the history to load", loaded);
+        }
+        h.run();
+        for button in places(&h, &[Role::Button]) {
+            rest(&mut h, button, &mut seen);
+        }
+        h.event(egui::Event::PointerGone);
+        h.step();
+        for menu in menus {
+            walk_menu(&mut h, menu, &mut seen);
+        }
+        if path.is_some() {
+            for dropdown in dropdowns {
+                walk_menu(&mut h, dropdown, &mut seen);
+            }
+        }
+    }
+    // The walk got into the menus, their submenus and the tooltips.
+    for reached in [
+        "Go to commit...",
+        "Check for updates",
+        "Git maintenance",
+        "Compress git database",
+        "Git Extensions' online manual",
+        "Commit info position",
+    ] {
+        assert!(seen.iter().any(|t| t == reached), "{reached}: {seen:?}");
+    }
+    let unfinished: Vec<&String> = seen
+        .iter()
+        .filter(|t| t.to_lowercase().contains("not implemented"))
+        .collect();
+    assert!(unfinished.is_empty(), "{unfinished:?}");
     let _ = std::fs::remove_dir_all(dir);
 }

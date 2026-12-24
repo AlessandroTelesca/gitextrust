@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers, Role, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
+use gitext_app::artificial::is_artificial;
 use gitext_app::config::ConfigDir;
 use gitext_app::repo::LoadState;
 use gitext_app::{AppOptions, GitExtApp};
@@ -1393,4 +1394,20 @@ pub(crate) fn disabled(h: &Harness<'_, GitExtApp>, role: Role, label: &str) -> b
     h.get_by_role_and_label(role, label)
         .accesskit_node()
         .is_disabled()
+}
+
+/// The subjects of the commits in the grid, top to bottom, without the working directory rows.
+pub(crate) fn listed(h: &Harness<'_, GitExtApp>) -> Vec<String> {
+    let repo = h.state().repo().unwrap();
+    let mut rows: Vec<_> = repo
+        .revisions
+        .iter()
+        .filter(|r| !is_artificial(r.id))
+        .map(|r| {
+            let node = repo.graph.rev_idx(&r.id).expect("in the graph");
+            (repo.graph.score(node), r.subject.clone())
+        })
+        .collect();
+    rows.sort();
+    rows.into_iter().map(|(_, subject)| subject).collect()
 }

@@ -10,6 +10,7 @@ use crate::{Action, GitExtApp};
 mod commands;
 mod dashboard;
 mod help;
+mod navigate;
 mod plugins;
 mod repository;
 mod start;
@@ -19,6 +20,7 @@ mod view;
 use commands::commands_menu;
 use dashboard::dashboard_menu;
 use help::help_menu;
+use navigate::navigate_menu;
 use plugins::plugins_menu;
 use repository::repository_menu;
 pub(super) use start::favourites_menu;
@@ -32,7 +34,7 @@ const MENU_BAR_TOP_INSET: f32 = 4.0;
 /// Horizontal padding of top-level menu items (`Padding="8,0"`, `FormBrowse.axaml:83`).
 const MENU_HEADER_PADDING_X: f32 = 8.0;
 
-/// The menu bar: Start, Dashboard, Repository, Commands, Plugins, Tools, Help.
+/// The menu bar: Start, Dashboard, Repository, Navigate, View, Commands, Plugins, Tools, Help.
 pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let has_repo = app.repo.is_some();
     // The items are 19 px high and start 4 px below the top of the 27 px bar (`Margin="0,4"`).
@@ -55,6 +57,7 @@ pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Actio
                 bar_menu(ui, "Repository", |ui| {
                     repository_menu(ui, has_repo, actions);
                 });
+                bar_menu(ui, "Navigate", |ui| navigate_menu(ui, app, actions));
                 bar_menu(ui, "View", |ui| view_menu(ui, app, actions));
                 bar_menu(ui, "Commands", |ui| commands_menu(ui, app, actions));
                 bar_menu(ui, "Plugins", |ui| plugins_menu(ui, app, actions));

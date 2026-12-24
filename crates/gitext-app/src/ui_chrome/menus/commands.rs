@@ -11,7 +11,7 @@ use crate::discard_ops::DiscardCommand;
 use crate::history_tools::ToolCommand;
 use crate::ops::{self, OpCommand};
 use crate::remote_ops::RemoteCommand;
-use crate::ui_chrome::menu_widgets::{SEP, menu_item, stub_entries};
+use crate::ui_chrome::menu_widgets::{menu_item, menu_separator};
 use crate::{Action, GitExtApp, rebase_dialog, stash_menu, tag_menu};
 
 pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
@@ -59,7 +59,7 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
         actions.push(Action::Remote(RemoteCommand::Push { now }));
         ui.close();
     }
-    stub_entries(ui, &[SEP]);
+    menu_separator(ui);
     stash_menu::commands_item(ui, has_repo, actions);
     for (text, command) in [
         ("Reset changes...", DiscardCommand::Reset(ResetScope::All)),
@@ -71,7 +71,7 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
             ui.close();
         }
     }
-    stub_entries(ui, &[SEP]);
+    menu_separator(ui);
     let mut branch = |ui: &mut Ui, icon, text, shortcut, command: Option<BranchCommand>| {
         let enabled = has_repo && command.is_some();
         let needs = command.as_ref().is_some_and(BranchCommand::needs_work_tree);
@@ -130,9 +130,9 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     let resolve = has_repo.then_some(OpCommand::ResolveConflicts);
     let text = "Solve merge conflicts...";
     ops::menu_entry(ui, Some(Icon::SolveMerge), text, None, &mut picked, resolve);
-    stub_entries(ui, &[SEP]);
+    menu_separator(ui);
     tag_menu::commands_items(ui, has_repo, selected, &mut picked);
-    stub_entries(ui, &[SEP]);
+    menu_separator(ui);
     let pick = selected.map(|commit| OpCommand::CherryPick { commit });
     let text = "Cherry pick...";
     ops::menu_entry(ui, Some(Icon::CherryPick), text, None, &mut picked, pick);
@@ -168,7 +168,7 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     let reflog = tool(ToolCommand::Reflog);
     let text = "Show reflog...";
     ops::menu_entry(ui, Some(Icon::Book), text, None, &mut picked, reflog);
-    stub_entries(ui, &[SEP]);
+    menu_separator(ui);
     let format = tool(ToolCommand::FormatPatch {
         selected: selection,
     });

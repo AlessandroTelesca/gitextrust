@@ -179,8 +179,8 @@ pub use branch::validate_rename;
 pub use branch::{
     BranchInfo, CheckoutResult, CheckoutTarget, DeleteReport, LocalChanges, Orphan,
     RemoteCheckoutNames, checkout, create_branch, delete_branches, is_merged, list_branches,
-    merge_base, normalise_branch_name, remote_checkout_names, rename_branch, stash_pop,
-    validate_branch_name,
+    merge_base, normalise_branch_name, remote_checkout_names, rename_branch, resolve_commit,
+    stash_pop, validate_branch_name,
 };
 pub use cache::{CachedOutput, CommandCache, DEFAULT_CAPACITY};
 pub use cherry_pick::{CherryPickOptions, cherry_pick};
@@ -219,7 +219,8 @@ pub use log::{
     read_revision,
 };
 pub use log_filter::{
-    BranchFilter, Branches, DiffSearch, FilterDate, LogFilter, MergeCommits, parse_branch_filter,
+    BranchFilter, Branches, DiffSearch, FilterDate, LogFilter, MergeCommits, commits_with_change,
+    parse_branch_filter,
 };
 pub use maintenance::{
     GitProcess, IndexLock, LostKind, LostObject, LostObjects, LostOptions, LostState,

@@ -273,6 +273,7 @@ pub(crate) struct PullPlan {
     pub(crate) action: PullAction,
     pub(crate) tags: TagMode,
     pub(crate) prune: bool,
+    pub(crate) prune_tags: bool,
     pub(crate) autostash: bool,
     /// What the dialog showed for "action" and "autostash".
     pub(crate) shown: (PullAction, bool),
@@ -388,6 +389,7 @@ fn fetch_options(plan: &PullPlan) -> FetchOptions {
             FetchRemote::Named(plan.source.clone())
         },
         prune: plan.prune,
+        prune_tags: plan.prune_tags,
         tags: plan.tags,
         refspec,
     }
@@ -430,7 +432,11 @@ fn command_line(job: &Job, ff_only: bool) -> String {
             let options = fetch_options(plan);
             let source = if plan.all { "--all" } else { &plan.source };
             let spec = options.refspec.map(|s| format!(" {s}")).unwrap_or_default();
-            let prune = if plan.prune { " --prune --force" } else { "" };
+            let prune = match (plan.prune, plan.prune_tags) {
+                (_, true) => " --prune --force --prune-tags",
+                (true, false) => " --prune --force",
+                (false, false) => "",
+            };
             format!("git fetch {source}{spec}{}{prune}", tag_flag(plan.tags))
         }
         Job::Pull { plan, .. } => {
@@ -710,6 +716,7 @@ impl JobRunner {
                     mode: pull_mode(plan, self.ff_only),
                     autostash: plan.autostash,
                     prune: false,
+                    prune_tags: false,
                     tags: plan.tags,
                 };
                 let stashes = stash_count(runner);
@@ -1703,6 +1710,7 @@ impl RemoteOps {
             action,
             tags: TagMode::Default,
             prune: false,
+            prune_tags: false,
             autostash: self.prefs.autostash,
             shown: (action, self.prefs.autostash),
             merge_commit_checked: true,

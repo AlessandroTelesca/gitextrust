@@ -20,7 +20,7 @@
 //! (reverse chronological), the C# default `RevisionSortOrder.GitDefault`; the revision graph
 //! expects exactly the order the C# reader produces, which is the order of this output.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Read;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ use crate::error::{GitError, Result};
 use crate::log_filter::{Branches, LogFilter, is_wildcard};
 use crate::log_rewrite::Rewrite;
 use crate::object_id::ObjectId;
-use crate::refs::{GitRef, RefFilter, RefsSnapshot};
+use crate::refs::{GitRef, RefFilter, RefKind, RefsSnapshot};
 use crate::runner::{CancelToken, GitRunner, GitStream};
 
 /// The `--pretty=format:` string; field order is what [`Parser::parse`] expects.
@@ -72,6 +72,9 @@ pub struct LogOptions {
     pub max_count: Option<usize>,
     /// The revision, path and branch filters. The default filters nothing.
     pub filter: LogFilter,
+    /// List every stash entry as a commit of its own with one parent, the commit it was made on
+    /// (GE's `ShowStashes`), labelled `stash@{n}`. Only in a log that is not filtered.
+    pub stashes: bool,
 }
 
 impl LogOptions {
@@ -459,6 +462,8 @@ pub struct LogReader {
     refs: Arc<RefsSnapshot>,
     /// Set for a filtered log.
     rewrite: Option<Rewrite>,
+    /// The stash entries to list.
+    stashes: Stashes,
     done: bool,
     /// How git ended, until the commits that waited are handed out.
     failure: Option<GitError>,
@@ -506,13 +511,29 @@ impl LogReader {
             rewrite = Rewrite::open(&runner, &options, &token)?;
             prepared = Some(options);
         }
-        let stream = runner.stream_with(prepared.as_ref().unwrap_or(options).git_args(), token)?;
+        let mut args = prepared.as_ref().unwrap_or(options).git_args();
+        let listed = options.stashes
+            && options.filter == LogFilter::default()
+            && options.revisions.is_empty();
+        let stashes = if listed {
+            Stashes::read(&runner)?
+        } else {
+            Stashes::default()
+        };
+        // Nothing but `--` ends the arguments of a log that is not filtered.
+        let end = args.len().saturating_sub(1);
+        args.splice(
+            end..end,
+            stashes.entries.keys().map(|id| id.to_hex().into()),
+        );
+        let stream = runner.stream_with(args, token)?;
         Ok(LogReader {
             stream,
             splitter: RecordSplitter::new(),
             parser: Parser::new(options.all_bodies),
             refs,
             rewrite,
+            stashes,
             done: false,
             failure: None,
         })
@@ -558,9 +579,18 @@ impl Iterator for LogReader {
                     let Some(mut rev) = self.parser.parse(&self.splitter.buf[a..b]) else {
                         continue;
                     };
+                    // The index and the untracked files of a stash entry are no commits of
+                    // their own.
+                    if self.stashes.parts.contains(&rev.id) {
+                        continue;
+                    }
                     let decorations = self.refs.refs_at(&rev.id);
                     if !decorations.is_empty() {
                         rev.refs = decorations.to_vec();
+                    }
+                    if let Some(label) = self.stashes.entries.get(&rev.id) {
+                        rev.parents.truncate(1);
+                        rev.refs.insert(0, Arc::clone(label));
                     }
                     rev.is_head = self.refs.head.id == Some(rev.id);
                     match &mut self.rewrite {
@@ -580,6 +610,49 @@ impl LogReader {
         if let Some(rewrite) = &mut self.rewrite {
             rewrite.finish();
         }
+    }
+}
+
+/// The stash entries of a log.
+#[derive(Default)]
+struct Stashes {
+    /// The label of each entry's commit.
+    entries: HashMap<ObjectId, Arc<GitRef>>,
+    /// The commits that only make up an entry: all its parents but the first.
+    parts: HashSet<ObjectId>,
+}
+
+impl Stashes {
+    fn read(runner: &GitRunner) -> Result<Stashes> {
+        // Without a working directory git refuses; there is nothing to list then.
+        let out = runner.run([
+            "-c",
+            "log.showSignature=false",
+            "stash",
+            "list",
+            "--format=%H %P",
+        ])?;
+        let mut stashes = Stashes::default();
+        if !out.success() {
+            return Ok(stashes);
+        }
+        for (index, line) in out.stdout_lossy().lines().enumerate() {
+            let mut ids = line
+                .split_whitespace()
+                .filter_map(|hex| ObjectId::from_hex(hex.as_bytes()));
+            let Some(id) = ids.next() else { continue };
+            let label = GitRef {
+                full_name: format!("refs/stash@{{{index}}}"),
+                target: id,
+                tag_object: None,
+                kind: RefKind::Stash,
+                is_checked_out: false,
+            };
+            // The newest entry names a commit that two entries share.
+            stashes.entries.entry(id).or_insert_with(|| Arc::new(label));
+            stashes.parts.extend(ids.skip(1));
+        }
+        Ok(stashes)
     }
 }
 

@@ -16,7 +16,7 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use gitext_git::{LocalChanges, RecurseSubmodules, redact_passwords};
+use gitext_git::{LocalChanges, RecurseSubmodules, SortOrder, redact_passwords};
 
 /// How many recent repositories are remembered.
 pub const MAX_RECENT: usize = 20;
@@ -619,7 +619,7 @@ impl Prefs for StashPrefs {
     }
 }
 
-/// Settings of the revision grid (`grid.txt`).
+/// Settings of the revision grid (`grid.txt`): what GE's View menu chooses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridPrefs {
     /// GE's `RevisionGraphShowArtificialCommits`: the working directory and commit index rows.
@@ -627,6 +627,28 @@ pub struct GridPrefs {
     /// GE's `RevisionGraphDrawNonRelativesTextGray`: gray the text of the rows that are not
     /// ancestors of HEAD (their graph lanes are gray either way).
     pub draw_non_relatives_text_gray: bool,
+    /// GE's `RevisionGraphDrawNonRelativesGray`: gray the graph lanes of those rows.
+    pub draw_non_relatives_gray: bool,
+    /// GE's `ShowStashes`: the stash entries are rows of their own.
+    pub show_stashes: bool,
+    /// GE's `ShowRemoteBranches`: the labels of remote branches.
+    pub show_remote_branches: bool,
+    /// GE's `ShowTags`: the labels of tags.
+    pub show_tags: bool,
+    /// GE's `ShowAuthorDate`: the date column has the author date, not the commit date.
+    pub show_author_date: bool,
+    /// GE's `RelativeDate`: "3 days ago" instead of the date.
+    pub relative_date: bool,
+    /// The revision graph column.
+    pub show_graph_column: bool,
+    /// The author name column.
+    pub show_author_column: bool,
+    /// The date column.
+    pub show_date_column: bool,
+    /// The commit id column.
+    pub show_id_column: bool,
+    /// GE's `RevisionSortOrder`.
+    pub sort: SortOrder,
 }
 
 impl Default for GridPrefs {
@@ -634,7 +656,50 @@ impl Default for GridPrefs {
         Self {
             show_artificial_commits: true,
             draw_non_relatives_text_gray: false,
+            draw_non_relatives_gray: true,
+            show_stashes: true,
+            show_remote_branches: true,
+            show_tags: true,
+            show_author_date: true,
+            relative_date: true,
+            show_graph_column: true,
+            show_author_column: true,
+            show_date_column: true,
+            show_id_column: true,
+            sort: SortOrder::GitDefault,
         }
+    }
+}
+
+/// The `yes`/`no` settings of [`GridPrefs`].
+type GridFlag = (&'static str, fn(&mut GridPrefs) -> &mut bool);
+
+const GRID_FLAGS: [GridFlag; 12] = [
+    ("show_artificial_commits", |p| {
+        &mut p.show_artificial_commits
+    }),
+    ("draw_non_relatives_text_gray", |p| {
+        &mut p.draw_non_relatives_text_gray
+    }),
+    ("draw_non_relatives_gray", |p| {
+        &mut p.draw_non_relatives_gray
+    }),
+    ("show_stashes", |p| &mut p.show_stashes),
+    ("show_remote_branches", |p| &mut p.show_remote_branches),
+    ("show_tags", |p| &mut p.show_tags),
+    ("show_author_date", |p| &mut p.show_author_date),
+    ("relative_date", |p| &mut p.relative_date),
+    ("show_graph_column", |p| &mut p.show_graph_column),
+    ("show_author_column", |p| &mut p.show_author_column),
+    ("show_date_column", |p| &mut p.show_date_column),
+    ("show_id_column", |p| &mut p.show_id_column),
+];
+
+fn sort_name(sort: SortOrder) -> &'static str {
+    match sort {
+        SortOrder::GitDefault => "git",
+        SortOrder::AuthorDate => "author_date",
+        SortOrder::Topology => "topology",
     }
 }
 
@@ -644,11 +709,98 @@ impl Prefs for GridPrefs {
     fn parse(text: &str) -> Self {
         let mut prefs = Self::default();
         for line in text.lines() {
+            let Some((key, value)) = line.trim().split_once('=') else {
+                continue;
+            };
+            if key == "sort" {
+                for sort in [SortOrder::AuthorDate, SortOrder::Topology] {
+                    if value == sort_name(sort) {
+                        prefs.sort = sort;
+                    }
+                }
+                if value == sort_name(SortOrder::GitDefault) {
+                    prefs.sort = SortOrder::GitDefault;
+                }
+            } else if let Some((_, flag)) = GRID_FLAGS.iter().find(|(name, _)| *name == key) {
+                match value {
+                    "yes" => *flag(&mut prefs) = true,
+                    "no" => *flag(&mut prefs) = false,
+                    _ => {}
+                }
+            }
+        }
+        prefs
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let mut prefs = *self;
+        let mut lines: Vec<Line> = GRID_FLAGS
+            .iter()
+            .map(|(name, flag)| (*name, yes_no(*flag(&mut prefs))))
+            .collect();
+        lines.push(("sort", vec![sort_name(self.sort).to_owned()]));
+        lines
+    }
+}
+
+/// Where the commit info is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommitInfoPosition {
+    /// In a tab below the revision grid.
+    #[default]
+    Below,
+    /// Beside the grid, on its left.
+    Left,
+    /// Beside the grid, on its right.
+    Right,
+}
+
+impl CommitInfoPosition {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Below => "below",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// The layout of the main window (`layout.txt`): the layout buttons of the toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutPrefs {
+    /// The repository tree on the left.
+    pub show_left_panel: bool,
+    /// GE's `ShowSplitViewLayout`: the tabs below the revision grid.
+    pub split_view: bool,
+    /// GE's `CommitInfoPosition`.
+    pub commit_info: CommitInfoPosition,
+}
+
+impl Default for LayoutPrefs {
+    fn default() -> Self {
+        Self {
+            show_left_panel: true,
+            split_view: true,
+            commit_info: CommitInfoPosition::Below,
+        }
+    }
+}
+
+impl Prefs for LayoutPrefs {
+    const FILE: &'static str = "layout.txt";
+
+    fn parse(text: &str) -> Self {
+        use CommitInfoPosition as P;
+        let mut prefs = Self::default();
+        for line in text.lines() {
             match line.trim() {
-                "show_artificial_commits=yes" => prefs.show_artificial_commits = true,
-                "show_artificial_commits=no" => prefs.show_artificial_commits = false,
-                "draw_non_relatives_text_gray=yes" => prefs.draw_non_relatives_text_gray = true,
-                "draw_non_relatives_text_gray=no" => prefs.draw_non_relatives_text_gray = false,
+                "show_left_panel=yes" => prefs.show_left_panel = true,
+                "show_left_panel=no" => prefs.show_left_panel = false,
+                "split_view=yes" => prefs.split_view = true,
+                "split_view=no" => prefs.split_view = false,
+                "commit_info=below" => prefs.commit_info = P::Below,
+                "commit_info=left" => prefs.commit_info = P::Left,
+                "commit_info=right" => prefs.commit_info = P::Right,
                 _ => {}
             }
         }
@@ -657,14 +809,9 @@ impl Prefs for GridPrefs {
 
     fn lines(&self) -> Vec<Line> {
         vec![
-            (
-                "show_artificial_commits",
-                yes_no(self.show_artificial_commits),
-            ),
-            (
-                "draw_non_relatives_text_gray",
-                yes_no(self.draw_non_relatives_text_gray),
-            ),
+            ("show_left_panel", yes_no(self.show_left_panel)),
+            ("split_view", yes_no(self.split_view)),
+            ("commit_info", vec![self.commit_info.name().to_owned()]),
         ]
     }
 }
@@ -1604,6 +1751,7 @@ mod tests {
         check::<StashPrefs>(&cfg, |p| p.show_count = true);
         check::<FilterPrefs>(&cfg, |p| p.full_history = true);
         check::<GridPrefs>(&cfg, |p| p.show_artificial_commits = false);
+        check::<LayoutPrefs>(&cfg, |p| p.split_view = false);
         check::<RemotePrefs>(&cfg, |p| p.autostash = true);
         check::<ClonePrefs>(&cfg, |p| p.add_source("/a"));
         check::<ThemeChoice>(&cfg, |p| *p = ThemeChoice::Dark);

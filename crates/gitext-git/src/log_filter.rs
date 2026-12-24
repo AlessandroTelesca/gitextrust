@@ -26,12 +26,14 @@
 //! A commit hash typed as author, committer or message is only a text to search for, as in GE.
 //! As a word of the [branch filter](Branches::Matching) it is a revision to walk.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 
 use crate::error::{GitError, Result};
 use crate::history::{FileHistory, HistoryOptions};
+use crate::object_id::ObjectId;
 use crate::refs::RefsSnapshot;
 use crate::runner::{CancelToken, GitRunner};
 
@@ -407,6 +409,47 @@ enum Syntax {
     Basic,
     Extended,
     Perl,
+}
+
+/// The commits of `start` (HEAD if `None`) whose change to one of the files `names` adds or
+/// removes a line that matches `text`: the File history's "Diff contains". The meaning is that of
+/// [`LogFilter::diff_content`] (`-G`, upper and lower case alike). Reads every such change.
+pub fn commits_with_change(
+    runner: &GitRunner,
+    names: &[PathBuf],
+    start: Option<ObjectId>,
+    text: &str,
+    token: CancelToken,
+) -> Result<HashSet<ObjectId>> {
+    let mut pattern = text.to_owned();
+    make_valid(runner, &mut pattern, Syntax::Extended)?;
+    let runner = if pattern.is_ascii() {
+        runner.clone()
+    } else {
+        // git folds the case of other than ASCII letters only in the user's locale.
+        runner.clone().with_user_locale()
+    };
+    let mut args: Vec<OsString> = [
+        "--literal-pathspecs",
+        "-c",
+        "log.showSignature=false",
+        "log",
+        "--format=%H",
+        "--full-history",
+        "--regexp-ignore-case",
+    ]
+    .map(OsString::from)
+    .to_vec();
+    args.push(format!("-G{pattern}").into());
+    args.push(start.map_or_else(|| "HEAD".into(), |id| id.to_hex().into()));
+    args.push("--".into());
+    args.extend(names.iter().map(OsString::from));
+    let out = runner.run_ok_with(args, token)?;
+    Ok(out
+        .stdout_lossy()
+        .lines()
+        .filter_map(|line| ObjectId::from_hex(line.trim().as_bytes()))
+        .collect())
 }
 
 /// Escapes a text that does not compile, so that git searches for it literally.

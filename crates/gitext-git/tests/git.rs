@@ -221,6 +221,42 @@ fn canon(p: &Path) -> PathBuf {
 }
 
 #[test]
+fn stash_entries_are_rows_of_one_parent_when_asked_for() {
+    let mut r = Repo::new();
+    r.write("file.txt", "one\n");
+    r.git(&["add", "file.txt"]);
+    let base = r.commit("base");
+    r.write("file.txt", "two\n");
+    r.git(&["stash", "push", "-q", "-m", "older"]);
+    r.write("new.txt", "new\n");
+    r.git(&["stash", "push", "-q", "-u", "-m", "newer"]);
+    let entry = |n: usize| r.git(&["rev-parse", &format!("stash@{{{n}}}")]);
+
+    let (without, _) = r.read_all(&LogOptions::default());
+    assert_eq!(without.iter().map(|x| x.id).collect::<Vec<_>>(), [base]);
+
+    let (with, _) = r.read_all(&LogOptions {
+        stashes: true,
+        ..LogOptions::default()
+    });
+    let mut rows: Vec<(String, Vec<String>, Vec<ObjectId>)> = with
+        .iter()
+        .map(|x| {
+            let labels = x.refs.iter().map(|r| r.short_name().to_owned());
+            (x.id.to_hex(), labels.collect(), x.parents.clone())
+        })
+        .collect();
+    rows.sort();
+    let mut expected = vec![
+        (entry(0), vec!["stash@{0}".to_owned()], vec![base]),
+        (entry(1), vec!["stash@{1}".to_owned()], vec![base]),
+        (base.to_hex(), vec!["main".to_owned()], Vec::new()),
+    ];
+    expected.sort();
+    assert_eq!(rows, expected);
+}
+
+#[test]
 fn linear_history_newest_first_with_head_and_branch() {
     let mut r = Repo::new();
     let a = r.commit("first");

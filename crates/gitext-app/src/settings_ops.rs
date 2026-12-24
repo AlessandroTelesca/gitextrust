@@ -6,8 +6,8 @@ use gitext_git::GitRunner;
 
 use crate::GitExtApp;
 use crate::config::{
-    CheckoutPrefs, ClonePrefs, CommitPrefs, ConfigDir, GridPrefs, Prefs, RemotePrefs, ShellPrefs,
-    StashPrefs, ThemeChoice,
+    CheckoutPrefs, ClonePrefs, CommitPrefs, ConfigDir, GridPrefs, LayoutPrefs, Prefs, RemotePrefs,
+    ShellPrefs, StashPrefs, ThemeChoice,
 };
 use crate::op_prefs::OperationPrefs;
 use crate::plugins::PluginId;
@@ -111,6 +111,7 @@ impl GitExtApp {
         });
         read(&dir, errors_of, |p: StashPrefs| self.stash.set_prefs(p));
         read(&dir, errors_of, |p: GridPrefs| self.take_grid_prefs(p));
+        read(&dir, errors_of, |p: LayoutPrefs| self.take_layout(p));
         read(&dir, errors_of, |p: RemotePrefs| self.remotes.prefs = p);
         read(&dir, errors_of, |p: ClonePrefs| self.clone.set_prefs(p));
         read(&dir, errors_of, |p: OperationPrefs| self.ops.set_prefs(p));
@@ -121,11 +122,12 @@ impl GitExtApp {
         errors
     }
 
-    fn take_grid_prefs(&mut self, prefs: GridPrefs) {
+    pub(crate) fn take_grid_prefs(&mut self, prefs: GridPrefs) {
         self.grid_prefs = prefs;
-        self.grid.non_relatives_text_gray = prefs.draw_non_relatives_text_gray;
+        self.grid.view = prefs;
         if let Some(r) = &mut self.repo {
             r.set_show_artificial(prefs.show_artificial_commits);
+            r.set_list_view(prefs.sort, prefs.show_stashes);
         }
     }
 

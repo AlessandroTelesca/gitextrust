@@ -27,6 +27,11 @@ gitext-ui = { path = "crates/gitext-ui" }
 egui = { version = "0.38", default-features = false, features = ["default_fonts", "monochrome_emoji_fonts"] }
 # `clipboard`: without it egui-winit keeps copied text in an in-process string.
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard"] }
+# HTTP (`gitext-app/src/http.rs`), all in Rust but `ring`, which zig compiles. TLS trusts the
+# system's certificates. Do not enable ureq's `rustls` feature: it brings aws-lc and its own roots.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "socks-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
 # Headless UI tests via AccessKit. No wgpu / snapshot features: there is no GPU here.
 egui_kittest = { version = "0.38", default-features = false }
 

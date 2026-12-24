@@ -27,6 +27,9 @@ gitext-ui.workspace = true
 egui.workspace = true
 eframe.workspace = true
 libc = "0.2"
+ureq.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-gencat", "unicode-perl"] }
 
 [dev-dependencies]
