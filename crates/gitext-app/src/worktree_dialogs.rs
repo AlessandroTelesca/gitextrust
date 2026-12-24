@@ -13,7 +13,7 @@ use gitext_ui::{Icon, widgets};
 use crate::branch_dialogs::{
     combo_box, default_button, error_slot, focus_selected, group, labeled,
 };
-use crate::dialogs::{self, FolderBrowser};
+use crate::dialogs::{self, FolderBrowser, Picked};
 use crate::remotes_dialog::{list_frame, list_row};
 
 const CREATE_WIDTH: f32 = 608.0;
@@ -312,15 +312,17 @@ impl CreateDialog {
         });
         self.browsing ^= browse;
         if self.browsing
-            && let Some(chosen) = self
+            && let Some(picked) = self
                 .folders
                 .show(ui, &self.directory, "worktree_folders", 120.0)
         {
-            // A new folder inside the chosen one.
-            let name = suggested_worktree_path(&self.main, self.chosen());
-            let name = name.file_name().unwrap_or_default();
-            self.directory = Path::new(&chosen).join(name).display().to_string();
-            self.edited = true;
+            if let Picked::Folder(chosen) = picked {
+                // A new folder inside the chosen one.
+                let name = suggested_worktree_path(&self.main, self.chosen());
+                let name = name.file_name().unwrap_or_default();
+                self.directory = Path::new(&chosen).join(name).display().to_string();
+                self.edited = true;
+            }
             self.browsing = false;
         }
         enter

@@ -206,7 +206,7 @@ pub use git_config::{ConfigLevel, GitConfig, read_git_config, set_git_config};
 pub use history::{
     FileHistory, FileRevision, HistoryGraph, HistoryOptions, file_history, history_of,
 };
-pub use init::{InitResult, RepositoryKind, init_repository};
+pub use init::{InitResult, InitTarget, RepositoryKind, init_repository, inspect_init_target};
 pub use log::{
     LOG_FORMAT, LogEvent, LogOptions, LogReader, LogTask, Parser, Revision, SortOrder,
     read_revision,

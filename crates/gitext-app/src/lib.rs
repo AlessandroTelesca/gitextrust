@@ -54,6 +54,11 @@
 //! | `settings_dialog` | the Settings dialog: its pages, and git's configuration by level |
 //! | `settings_ops` | what it opens with, saving it and taking it over in the windows |
 //! | `push_multiple` | the "Push multiple branches" page of the push dialog |
+//! | `repo_ops`, `repo_dialogs` | creating repositories, favourites, entries that are gone |
+//! | `external_ops` | the file explorer, the terminal, Git GUI, GitK and the command log |
+//! | [`desktop`] | starting other programs |
+//! | `terminal` | which terminal that is |
+//! | `command_log_window` | the Git command log window |
 //! | [`bench`] | headless load benchmark (`gitextrust --bench-load PATH`) |
 //!
 //! # State machine
@@ -76,6 +81,7 @@ mod branch_ops;
 mod browse;
 mod clone_dialog;
 mod clone_ops;
+mod command_log_window;
 pub mod commit_info;
 mod commit_menus;
 mod commit_templates;
@@ -84,9 +90,11 @@ mod commit_window;
 pub mod config;
 mod conflicts_dialog;
 mod copy_menu;
+pub mod desktop;
 pub mod dialogs;
 mod diff_tab;
 mod discard_ops;
+mod external_ops;
 mod filter_dialog;
 mod filter_ops;
 pub mod fmt;
@@ -109,6 +117,8 @@ mod remotes_dialog;
 mod remotes_menu;
 mod remotes_ops;
 pub mod repo;
+mod repo_dialogs;
+mod repo_ops;
 mod reset_branch;
 mod reset_changes;
 mod revision_filter;
@@ -124,6 +134,7 @@ mod tag_dialogs;
 mod tag_menu;
 mod tag_notes;
 mod tag_ops;
+mod terminal;
 mod todo_editor;
 mod tree_tab;
 mod ui_chrome;
@@ -181,6 +192,8 @@ pub struct AppOptions {
     /// dialog. For the headless tests, which must not touch the user's.
     #[doc(hidden)]
     pub git_env: Vec<(String, std::ffi::OsString)>,
+    /// The programs of the desktop (file manager, terminal, ...); the default has none.
+    pub desktop: desktop::Desktop,
 }
 
 /// A modal dialog.
@@ -219,6 +232,8 @@ pub(crate) enum Action {
     Remotes(remotes_ops::RemotesCommand),
     Worktree(worktree_ops::WorktreeCommand),
     Filter(filter_ops::FilterCommand),
+    Repos(repo_ops::RepoCommand),
+    External(external_ops::ExternalCommand),
 }
 
 /// Top-level application state.
@@ -268,6 +283,10 @@ pub struct GitExtApp {
     grid_prefs: GridPrefs,
     /// The revision filters and the toolbar's filter boxes.
     filter: filter_ops::FilterState,
+    /// The favourite repositories and the dialogs about them and about new ones.
+    repo_ops: repo_ops::RepoOps,
+    /// The other programs.
+    external: external_ops::External,
 }
 
 impl Default for GitExtApp {
@@ -313,6 +332,7 @@ impl GitExtApp {
         Self::with_options(AppOptions {
             config_dir: ConfigDir::from_env(),
             scheme_reader: SchemeReader::portal(),
+            desktop: desktop::Desktop::system(),
             ..Default::default()
         })
     }
@@ -332,6 +352,9 @@ impl GitExtApp {
             .clone()
             .map(|p| (p, !options.quiet_initial));
         let filter = filter_ops::FilterState::new(options.config_dir.clone());
+        let repo_ops = repo_ops::RepoOps::new(options.config_dir.clone());
+        let external =
+            external_ops::External::new(options.desktop.clone(), options.config_dir.as_ref());
         Self {
             options,
             recent,
@@ -360,6 +383,8 @@ impl GitExtApp {
             settings: None,
             grid_prefs: grid_prefs.unwrap_or_default(),
             filter,
+            repo_ops,
+            external,
         }
     }
 
@@ -368,6 +393,7 @@ impl GitExtApp {
     pub fn install_style(&mut self, ctx: &Context) {
         if !self.styled {
             fonts::install(ctx);
+            self.options.desktop.clone().install(ctx);
             self.appearance.install(ctx);
             ctx.on_end_pass(
                 "restore_menu_focus",
@@ -477,6 +503,7 @@ impl GitExtApp {
         match discover(path) {
             Ok(info) => {
                 self.recent.push(info.root());
+                self.repo_ops.forget();
                 let wake_ctx = ctx.clone();
                 // Always the root: `request_repaint` from a thread would hit whichever window is
                 // being drawn at that moment.
@@ -545,7 +572,10 @@ impl GitExtApp {
                     self.dialog = Some(Dialog::Open(Box::new(dialog)));
                 }
                 Action::OpenPath(p) => self.open_repo(ctx, &p, true),
-                Action::CloseRepo => self.repo = None,
+                Action::CloseRepo => {
+                    self.repo = None;
+                    self.reload_lists();
+                }
                 Action::Refresh => {
                     if let Some(r) = &mut self.repo {
                         r.reload();
@@ -631,6 +661,8 @@ impl GitExtApp {
                     }
                 }
                 Action::Filter(command) => self.filter_command(ctx, command),
+                Action::Repos(command) => self.repo_command(ctx, command),
+                Action::External(command) => self.external_command(ctx, command),
                 Action::GoTo(id) => {
                     if let Some(r) = &mut self.repo
                         && !r.is_loading()
@@ -814,12 +846,17 @@ impl GitExtApp {
             || self.ops.is_active()
             || self.manage.is_active()
             || self.filter.dialog.is_some()
+            || self.repo_ops.is_active()
         {
             return;
         }
         // Escape is the revision filter's only if no drop-down or text box wants it.
         let escape = !egui::Popup::is_any_open(ctx) && !ctx.text_edit_focused();
         ctx.input_mut(|i| {
+            // Before Ctrl+O, which also matches with Shift.
+            if self.repo.is_some() {
+                external_ops::hotkeys(i, actions);
+            }
             if i.consume_key(Modifiers::COMMAND, Key::O) {
                 actions.push(Action::OpenDialog);
             }
@@ -930,6 +967,7 @@ impl GitExtApp {
             r.pump();
         }
         self.poll_manage(&ctx);
+        self.poll_external(&ctx);
         self.ops.retain(self.repo.as_ref().map(|r| r.info.root()));
         let outcome = self.ops.poll();
         self.after_operation(&ctx, outcome);
@@ -999,6 +1037,7 @@ impl GitExtApp {
             self.show_dialog(&ctx, &mut actions);
         } else {
             self.show_settings(&ctx);
+            self.show_repo_dialogs(&ctx);
             let outcome = self.branches.show(&ctx, self.repo.as_ref());
             self.after_branch_action(&ctx, outcome);
             let outcome = self.remotes.show(&ctx);

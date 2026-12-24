@@ -67,6 +67,7 @@ impl GitExtApp {
             && !self.ops.is_active()
             && !self.clone.is_active()
             && !self.windows.is_stash_busy()
+            && !self.repo_ops.is_active()
     }
 
     pub(crate) fn remotes_command(&mut self, ctx: &Context, command: RemotesCommand) {

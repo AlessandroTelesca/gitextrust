@@ -6,8 +6,8 @@ use gitext_git::GitRunner;
 
 use crate::GitExtApp;
 use crate::config::{
-    CheckoutPrefs, ClonePrefs, CommitPrefs, ConfigDir, GridPrefs, Prefs, RemotePrefs, StashPrefs,
-    ThemeChoice,
+    CheckoutPrefs, ClonePrefs, CommitPrefs, ConfigDir, GridPrefs, Prefs, RemotePrefs, ShellPrefs,
+    StashPrefs, ThemeChoice,
 };
 use crate::op_prefs::OperationPrefs;
 use crate::settings_dialog::{Answer, AppSettings, GitPage, SettingsDialog};
@@ -72,6 +72,7 @@ impl GitExtApp {
                 .config_dir
                 .as_ref()
                 .map_or_else(CommitPrefs::default, CommitPrefs::load),
+            shell: self.external.prefs().clone(),
         }
     }
 
@@ -101,6 +102,7 @@ impl GitExtApp {
         read(&dir, errors_of, |p: ClonePrefs| self.clone.set_prefs(p));
         read(&dir, errors_of, |p: OperationPrefs| self.ops.set_prefs(p));
         read(&dir, errors_of, |_: CommitPrefs| {});
+        read(&dir, errors_of, |p: ShellPrefs| self.external.set_prefs(p));
         errors
     }
 
@@ -160,6 +162,7 @@ impl GitExtApp {
         save!(clone, |p| self.clone.set_prefs(p));
         save!(operations, |p| self.ops.set_prefs(p));
         save!(commit, |_| {});
+        save!(shell, |p| self.external.set_prefs(p));
         self.windows.reload_prefs(ctx);
 
         let (written, result) = dialog.git.save();

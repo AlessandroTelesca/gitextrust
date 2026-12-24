@@ -21,6 +21,7 @@ use dashboard::dashboard_menu;
 use help::help_menu;
 use plugins::plugins_menu;
 use repository::repository_menu;
+pub(super) use start::favourites_menu;
 use start::start_menu;
 use tools::tools_menu;
 use view::view_menu;
@@ -50,14 +51,14 @@ pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Actio
             .config(MenuConfig::new().style(popup_style))
             .ui(ui, |ui| {
                 bar_menu(ui, "Start", |ui| start_menu(ui, app, actions));
-                bar_menu(ui, "Dashboard", dashboard_menu);
+                bar_menu(ui, "Dashboard", |ui| dashboard_menu(ui, actions));
                 bar_menu(ui, "Repository", |ui| {
                     repository_menu(ui, has_repo, actions);
                 });
                 bar_menu(ui, "View", |ui| view_menu(ui, app, actions));
                 bar_menu(ui, "Commands", |ui| commands_menu(ui, app, actions));
                 bar_menu(ui, "Plugins", plugins_menu);
-                bar_menu(ui, "Tools", |ui| tools_menu(ui, actions));
+                bar_menu(ui, "Tools", |ui| tools_menu(ui, app, actions));
                 bar_menu(ui, "Help", |ui| help_menu(ui, actions));
             });
     });

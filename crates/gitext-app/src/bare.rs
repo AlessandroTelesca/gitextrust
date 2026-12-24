@@ -28,6 +28,7 @@ impl Action {
         match self {
             Action::OpenCommit | Action::ResetChanges(_) | Action::Stash(_) => true,
             Action::Branch(command) => command.needs_work_tree(),
+            Action::External(command) => command.needs_work_tree(),
             Action::Remote(command) => command.needs_work_tree(),
             Action::Operation(command) => command.needs_work_tree(),
             // Tags, remotes and worktrees live in the repository itself, and the filters only
@@ -44,7 +45,8 @@ impl Action {
             | Action::ToggleLeftPanel
             | Action::GoTo(_)
             | Action::Clone
-            | Action::Theme(_) => false,
+            | Action::Theme(_)
+            | Action::Repos(_) => false,
         }
     }
 }

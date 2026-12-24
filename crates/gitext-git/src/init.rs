@@ -27,7 +27,7 @@ pub enum InitResult {
     Created {
         /// What git printed.
         output: String,
-        /// The work tree of the repository the new one is inside of, if any.
+        /// The repository the new one is inside of, if any ([`InitTarget::Free`]).
         inside: Option<PathBuf>,
     },
     /// The folder already is a repository (its work tree, or a bare repository or git
@@ -49,13 +49,27 @@ fn parsed(runner: &GitRunner, directory: &Path, what: &str) -> Result<Option<Pat
     Ok(out.success().then(|| path::from_bytes(line)))
 }
 
-/// `git init` in `directory`, which is created if missing. `directory` must be absolute. The
-/// working directory of `runner` does not matter, but must exist.
-pub fn init_repository(
-    runner: &GitRunner,
-    directory: &Path,
-    kind: RepositoryKind,
-) -> Result<InitResult> {
+/// What [`inspect_init_target`] found where a repository is to be made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InitTarget {
+    /// No repository there yet.
+    Free {
+        /// The repository the folder lies in, if any: its work tree, or its git directory for
+        /// a bare repository and for a folder within a git directory.
+        inside: Option<PathBuf>,
+    },
+    /// The folder already is a repository (its work tree, or a bare repository or git
+    /// directory).
+    AlreadyRepository {
+        /// Without a work tree.
+        bare: bool,
+    },
+}
+
+/// What is where [`init_repository`] would make a repository. Changes nothing, so a caller can
+/// say it before anything happens. `directory` must be absolute and need not exist; the working
+/// directory of `runner` does not matter, but must exist.
+pub fn inspect_init_target(runner: &GitRunner, directory: &Path) -> Result<InitTarget> {
     if !directory.is_absolute() {
         return Err(invalid("choose a directory by its full path".into()));
     }
@@ -70,9 +84,10 @@ pub fn init_repository(
     let existing = directory.ancestors().find(|a| a.is_dir());
     if let Some(existing) = existing {
         let here = existing == directory;
-        if here && parsed(runner, existing, "--git-dir")?.is_some_and(|d| d == Path::new(".")) {
+        let git_dir = parsed(runner, existing, "--git-dir")?;
+        if here && git_dir.as_deref() == Some(Path::new(".")) {
             let bare = parsed(runner, existing, "--is-bare-repository")?;
-            return Ok(InitResult::AlreadyRepository {
+            return Ok(InitTarget::AlreadyRepository {
                 bare: bare.is_some_and(|b| b == Path::new("true")),
             });
         }
@@ -83,9 +98,29 @@ pub fn init_repository(
                 .as_ref()
                 .is_some_and(|top| top.canonicalize().ok() == directory.canonicalize().ok())
         {
-            return Ok(InitResult::AlreadyRepository { bare: false });
+            return Ok(InitTarget::AlreadyRepository { bare: false });
+        }
+        // In a bare repository or a git directory there is no work tree to name.
+        if inside.is_none() && git_dir.is_some() {
+            inside = parsed(runner, existing, "--absolute-git-dir")?;
         }
     }
+    Ok(InitTarget::Free { inside })
+}
+
+/// `git init` in `directory`, which is created if missing. `directory` must be absolute. The
+/// working directory of `runner` does not matter, but must exist.
+pub fn init_repository(
+    runner: &GitRunner,
+    directory: &Path,
+    kind: RepositoryKind,
+) -> Result<InitResult> {
+    let inside = match inspect_init_target(runner, directory)? {
+        InitTarget::AlreadyRepository { bare } => {
+            return Ok(InitResult::AlreadyRepository { bare });
+        }
+        InitTarget::Free { inside } => inside,
+    };
     std::fs::create_dir_all(directory)?;
     let args: &[&str] = match kind {
         RepositoryKind::Personal => &["init"],

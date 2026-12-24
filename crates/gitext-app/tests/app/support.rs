@@ -189,6 +189,8 @@ pub(crate) fn options(config: Option<&Path>, path: Option<&Path>) -> AppOptions 
         quiet_initial: false,
         scheme_reader: Default::default(),
         git_env: Vec::new(),
+        // Nothing of the user's is started.
+        desktop: Default::default(),
     }
 }
 

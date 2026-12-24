@@ -74,7 +74,7 @@ One more Fugue icon, `eye_closed.png` (`Icon::EyeClosed`), is the port's `EyeClo
 `NOTICE.md` records as replaced by Fugue's shadowless `eye-close.png`; it has not been compared with
 the download as the 28 above were.
 
-**Modified or composite icons.** These 45 files have no pixel-identical Fugue icon: they are
+**Modified or composite icons.** These 49 files have no pixel-identical Fugue icon: they are
 recoloured, redrawn or combined versions made by the Avalonia/Git Extensions authors, and the original
 authors' `NOTICE.md` states that all shipped icons come from the sets in the table above (Fugue,
 FatCow, LED, Octicons, Boolean, Clean 3D), with the non-commercial ones replaced. Their individual source
@@ -85,6 +85,10 @@ is not recorded upstream. The branch icons (`branch*.png`) descend from the LED 
 | --- | --- |
 | `open_repo.png` | `Icon::OpenRepo` |
 | `clone_repo.png` | `Icon::CloneRepoGit` (upstream `CloneRepoGit.png`) |
+| `repo_create.png` | `Icon::RepoCreate` (upstream `RepoCreate.png`) |
+| `git_gui.png` | `Icon::GitGui` (upstream `GitGui.png`) |
+| `gitk.png` | `Icon::Gitk` (upstream `Gitk.png`) |
+| `git_command_log.png` | `Icon::GitCommandLog` (upstream `GitCommandLog.png`) |
 | `refresh.png` | `Icon::Refresh` |
 | `commit_clean.png` | `Icon::CommitClean` |
 | `commit_dirty.png` | `Icon::CommitDirty` |

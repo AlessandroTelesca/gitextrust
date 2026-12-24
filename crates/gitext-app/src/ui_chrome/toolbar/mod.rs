@@ -55,7 +55,8 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             let worktrees = worktrees.and_then(|w| app.manage.worktrees.list(w));
             worktree_menu::toolbar_button(ui, worktrees, actions);
             if let Some((short, full)) = work_dir.as_ref() {
-                work_dir_button(ui, short, full, app.recent.paths(), actions);
+                let favourites = &app.repo_ops.favourites;
+                work_dir_button(ui, short, full, app.recent.paths(), favourites, actions);
             }
             if let Some(branch) = branch.as_deref() {
                 branch_button(ui, app, branch, actions);
@@ -86,7 +87,7 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             });
         });
         widgets::toolbar_separator(ui);
-        ui.add_enabled_ui(has_repo, shell_buttons);
+        ui.add_enabled_ui(has_repo, |ui| shell_buttons(ui, app, actions));
         if widgets::toolbar_button(ui, Icon::Settings, "Settings (Ctrl+,)").clicked() {
             actions.push(Action::Settings);
         }

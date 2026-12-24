@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use super::staging::isolated;
 use super::*;
 
-use gitext_git::{InitResult, RepositoryKind, init_repository};
+use gitext_git::{InitResult, InitTarget, RepositoryKind, init_repository, inspect_init_target};
 
 fn init(at: &Path, kind: RepositoryKind) -> InitResult {
     let elsewhere = tempfile::tempdir().unwrap();
@@ -82,6 +82,32 @@ fn a_folder_inside_a_repository_gets_one_of_its_own() {
         assert_eq!(inside.map(|p| canon(&p)), Some(outer.clone()), "{name}");
         assert!(outer.join(name).join(".git").is_dir());
     }
+}
+
+#[test]
+fn looking_at_a_target_says_what_it_lies_in_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let inspect = |at: &Path| inspect_init_target(&isolated(dir.path()), at).unwrap();
+    let new = dir.path().join("new/folder");
+    assert_eq!(inspect(&new), InitTarget::Free { inside: None });
+    assert!(!new.exists() && !new.parent().unwrap().exists());
+
+    let bare = canon(dir.path()).join("bare.git");
+    init(&bare, RepositoryKind::Central);
+    // A bare repository and a git directory have no work tree to name.
+    for (at, outer) in [
+        (bare.join("sub/new"), bare.clone()),
+        (bare.join("hooks"), bare.clone()),
+    ] {
+        match inspect(&at) {
+            InitTarget::Free {
+                inside: Some(found),
+            } => assert_eq!(canon(&found), outer),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(!bare.join("sub").exists());
+    assert_eq!(inspect(&bare), InitTarget::AlreadyRepository { bare: true });
 }
 
 #[test]

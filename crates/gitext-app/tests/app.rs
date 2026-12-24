@@ -29,6 +29,10 @@ mod dialogs;
 mod diff_tree;
 #[path = "app/discard.rs"]
 mod discard;
+#[path = "app/escape.rs"]
+mod escape;
+#[path = "app/external.rs"]
+mod external;
 #[path = "app/fetch_pull.rs"]
 mod fetch_pull;
 #[path = "app/file_history.rs"]
@@ -57,6 +61,8 @@ mod rebase;
 mod rebase_interrupted;
 #[path = "app/remotes.rs"]
 mod remotes;
+#[path = "app/repositories.rs"]
+mod repositories;
 #[path = "app/reset.rs"]
 mod reset;
 #[path = "app/settings.rs"]

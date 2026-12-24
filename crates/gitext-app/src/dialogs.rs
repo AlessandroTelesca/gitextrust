@@ -15,9 +15,9 @@
 use std::path::{Path, PathBuf};
 
 use egui::{
-    Align, Align2, Color32, Context, FontId, Frame, Id, Key, Layout, Margin, Modal, Modifiers,
-    Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, StrokeKind, Ui,
-    UiBuilder, pos2, vec2,
+    Align, Align2, Color32, Context, FontId, Frame, Id, Key, LayerId, Layout, Margin, Modal,
+    Modifiers, Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Shadow, Stroke,
+    StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use gitext_git::{RepoInfo, discover};
 use gitext_ui::theme::{metrics, palette};
@@ -183,9 +183,19 @@ fn show_dialog<T>(
         });
     // Not `modal.should_close()`: a click beside the dialog would throw away what was typed.
     // Escape closes the top one only, and an open drop-down before it.
-    let escape = modal.is_top_modal
+    let mut escape = modal.is_top_modal
         && !modal.any_popup_open
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    // An open folder list of this dialog goes first: it is told to close at the next frame.
+    let layer = modal.response.layer_id;
+    if escape
+        && ctx.data(|d| d.get_temp::<u64>(list_shown(layer))) == Some(ctx.cumulative_pass_nr())
+    {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(list_close(layer), pass));
+        ctx.request_repaint();
+        escape = false;
+    }
     let close = close_button || escape || modal.response.should_close();
     let height = modal.response.rect.height();
     (modal.inner, close, height)
@@ -491,9 +501,13 @@ impl OpenDialog {
         });
         if self.browsing {
             ui.add_space(4.0);
-            if let Some(chosen) = self.folders.show(ui, &self.text, "open_dialog_list", 240.0) {
-                self.text = chosen;
-                self.error = None;
+            match self.folders.show(ui, &self.text, "open_dialog_list", 240.0) {
+                Some(Picked::Folder(chosen)) => {
+                    self.text = chosen;
+                    self.error = None;
+                }
+                Some(Picked::Close) => self.browsing = false,
+                None => {}
             }
         }
         if let Some(err) = &self.error {
@@ -595,14 +609,24 @@ impl FolderBrowser {
         self.listing.as_ref().map_or(&[], |(_, e)| e.as_slice())
     }
 
-    /// Draw the folders of the path typed so far (`text`). Returns the path of a clicked one.
+    /// Draw the folders of the path typed so far (`text`).
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         text: &str,
         id: &'static str,
         height: f32,
-    ) -> Option<String> {
+    ) -> Option<Picked> {
+        let layer = ui.layer_id();
+        let pass = ui.ctx().cumulative_pass_nr();
+        let escaped = ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<u64>(list_close(layer)));
+        if escaped.is_some_and(|at| pass <= at + 2) {
+            return Some(Picked::Close);
+        }
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(list_shown(layer), pass));
         let mut go_to: Option<String> = None;
         let (dir, _) = split_typed(text);
         let entries = self.entries(text).to_vec();
@@ -633,8 +657,26 @@ impl FolderBrowser {
                     }
                 });
             });
-        go_to
+        go_to.map(Picked::Folder)
     }
+}
+
+/// What happened to a folder list.
+pub(crate) enum Picked {
+    /// A folder was clicked: its path, ending in `/`.
+    Folder(String),
+    /// Escape was pressed: the list closes, the dialog stays.
+    Close,
+}
+
+/// The pass a folder list of the dialog on `layer` was last drawn in.
+fn list_shown(layer: LayerId) -> Id {
+    Id::unique(("folder_list_shown", layer))
+}
+
+/// The pass in which Escape was pressed for that list.
+fn list_close(layer: LayerId) -> Id {
+    Id::unique(("folder_list_close", layer))
 }
 
 fn slash(p: &Path) -> String {

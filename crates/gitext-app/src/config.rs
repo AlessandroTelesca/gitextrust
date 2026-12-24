@@ -1,5 +1,6 @@
-//! Persistent user settings: the recent repositories list, the window geometry, the settings of
-//! the revision grid, the theme and the answers of the checkout, pull, push and clone dialogs.
+//! Persistent user settings: the recent and favourite repositories, the window geometry, the
+//! settings of the revision grid, the theme, the terminal and the answers of the checkout, pull,
+//! push and clone dialogs.
 //!
 //! Files live in `$XDG_CONFIG_HOME/gitextrust/` (default `~/.config/gitextrust/`). The directory
 //! is injectable ([`ConfigDir::new`]) so tests never touch the real home.
@@ -250,6 +251,70 @@ fn only_yes(on: bool) -> Vec<String> {
     on.then(|| "yes".to_owned()).into_iter().collect()
 }
 
+/// A list kept in a file of its own, one entry per line, which every running instance adds to.
+trait Entry: Clone {
+    const FILE: &'static str;
+    /// The entry of a line, if it holds one.
+    fn parse(line: &str) -> Option<Self>;
+    /// The line of the entry, if it can be stored one per line.
+    fn line(&self) -> Option<String>;
+}
+
+fn parse_list<T: Entry>(text: &[u8]) -> Vec<T> {
+    String::from_utf8_lossy(text)
+        .lines()
+        .filter_map(T::parse)
+        .collect()
+}
+
+fn load_list<T: Entry>(dir: Option<&ConfigDir>) -> Vec<T> {
+    dir.and_then(|dir| dir.read(T::FILE).ok())
+        .map_or_else(Vec::new, |text| parse_list(&text))
+}
+
+/// `change` the list as the file has it now, not as it was read before, and write that back: what
+/// another instance saved meanwhile stays. `held` becomes the result. A file that cannot be read
+/// is not written over.
+fn change_list<T: Entry>(
+    dir: Option<&ConfigDir>,
+    held: &mut Vec<T>,
+    change: impl FnOnce(&mut Vec<T>),
+) {
+    let read = dir.map(|dir| (dir, dir.read(T::FILE)));
+    let Some((dir, Ok(text))) = read else {
+        change(held);
+        return;
+    };
+    *held = parse_list(&text);
+    change(held);
+    let text: String = held
+        .iter()
+        .filter_map(T::line)
+        .flat_map(|line| [line, "\n".to_owned()])
+        .collect();
+    // Failing to save a list must never disturb the user.
+    let _ = dir.write(T::FILE, &text);
+}
+
+/// A line of a list cannot hold a path with a line break.
+fn storable(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy().into_owned();
+    (!text.contains(['\n', '\r'])).then_some(text)
+}
+
+impl Entry for PathBuf {
+    const FILE: &'static str = "recent.txt";
+
+    fn parse(line: &str) -> Option<Self> {
+        let line = line.trim();
+        (!line.is_empty()).then(|| PathBuf::from(line))
+    }
+
+    fn line(&self) -> Option<String> {
+        storable(self)
+    }
+}
+
 /// The most recently used repositories, newest first (`recent.txt`, one path per line).
 #[derive(Clone, Debug, Default)]
 pub struct RecentRepos {
@@ -258,22 +323,10 @@ pub struct RecentRepos {
 }
 
 impl RecentRepos {
-    const FILE: &'static str = "recent.txt";
-
     /// Load the list from `dir` (missing file means empty). With `None` the list is memory only.
     pub fn load(dir: Option<ConfigDir>) -> Self {
-        let paths = dir
-            .as_ref()
-            .and_then(|d| fs::read_to_string(d.file(Self::FILE)).ok())
-            .map(|text| {
-                text.lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(PathBuf::from)
-                    .take(MAX_RECENT)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut paths = load_list::<PathBuf>(dir.as_ref());
+        paths.truncate(MAX_RECENT);
         Self { dir, paths }
     }
 
@@ -282,34 +335,183 @@ impl RecentRepos {
         &self.paths
     }
 
+    /// Read the file again: another instance may have written it.
+    pub fn reload(&mut self) {
+        if self.dir.is_some() {
+            *self = Self::load(self.dir.take());
+        }
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Vec<PathBuf>)) {
+        change_list(self.dir.as_ref(), &mut self.paths, |paths| {
+            change(paths);
+            paths.truncate(MAX_RECENT);
+        });
+    }
+
     /// Move (or add) `path` to the front and save.
     pub fn push(&mut self, path: &Path) {
-        self.paths.retain(|p| p != path);
-        self.paths.insert(0, path.to_owned());
-        self.paths.truncate(MAX_RECENT);
-        self.save();
+        self.change(|paths| {
+            paths.retain(|p| p != path);
+            paths.insert(0, path.to_owned());
+        });
+    }
+
+    /// Keep the entries that `keep` accepts and save.
+    pub fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.change(|paths| paths.retain(|p| keep(p)));
     }
 
     /// Forget every entry and save.
     pub fn clear(&mut self) {
-        self.paths.clear();
-        self.save();
+        self.change(Vec::clear);
+    }
+}
+
+/// A favourite repository: GE's `Repository` with a category.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Favourite {
+    pub path: PathBuf,
+    /// Never empty.
+    pub category: String,
+}
+
+/// `name` as a category is stored: without blanks around it and without tabs or line breaks.
+pub fn category_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    name.trim().to_owned()
+}
+
+impl Entry for Favourite {
+    const FILE: &'static str = "favourites.txt";
+
+    /// `category<TAB>path`.
+    fn parse(line: &str) -> Option<Self> {
+        let (category, path) = line.split_once('\t')?;
+        let category = category_name(category);
+        (!category.is_empty() && !path.is_empty()).then(|| Favourite {
+            path: PathBuf::from(path),
+            category,
+        })
     }
 
-    fn save(&self) {
-        if let Some(dir) = &self.dir {
-            let mut text = String::new();
-            for p in &self.paths {
-                // A path with a line break cannot be stored one per line.
-                let s = p.to_string_lossy();
-                if !s.contains('\n') {
-                    text.push_str(&s);
-                    text.push('\n');
+    fn line(&self) -> Option<String> {
+        storable(&self.path).map(|path| format!("{}\t{path}", self.category))
+    }
+}
+
+/// The favourite repositories in the order they were added (`favourites.txt`): GE's favourite
+/// history. A repository is a favourite while it has a category.
+#[derive(Clone, Debug, Default)]
+pub struct Favourites {
+    dir: Option<ConfigDir>,
+    entries: Vec<Favourite>,
+}
+
+impl Favourites {
+    /// Load the list from `dir` (missing file means empty). With `None` the list is memory only.
+    pub fn load(dir: Option<ConfigDir>) -> Self {
+        let entries = load_list(dir.as_ref());
+        Self { dir, entries }
+    }
+
+    pub fn entries(&self) -> &[Favourite] {
+        &self.entries
+    }
+
+    /// Read the file again: another instance may have written it.
+    pub fn reload(&mut self) {
+        if self.dir.is_some() {
+            *self = Self::load(self.dir.take());
+        }
+    }
+
+    /// The category of `path`, if it is a favourite.
+    pub fn category_of(&self, path: &Path) -> Option<&str> {
+        let found = self.entries.iter().find(|f| f.path == path);
+        found.map(|f| f.category.as_str())
+    }
+
+    /// The categories in use, sorted.
+    pub fn categories(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = self.entries.iter().map(|f| f.category.as_str()).collect();
+        all.sort_by_cached_key(|c| (c.to_lowercase(), (*c).to_owned()));
+        all.dedup();
+        all
+    }
+
+    /// The favourites of `category`, in the order they were added.
+    pub fn of<'a>(&'a self, category: &'a str) -> impl Iterator<Item = &'a Path> {
+        let of = self.entries.iter().filter(move |f| f.category == category);
+        of.map(|f| f.path.as_path())
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Vec<Favourite>)) {
+        change_list(self.dir.as_ref(), &mut self.entries, change);
+    }
+
+    /// Put `path` into `category`; with `None` (or a blank name) it is no favourite any more
+    /// (GE's `AssignCategoryAsync`).
+    pub fn assign(&mut self, path: &Path, category: Option<&str>) {
+        let category = category.map(category_name).filter(|c| !c.is_empty());
+        self.change(|entries| match category {
+            None => entries.retain(|f| f.path != path),
+            Some(category) => match entries.iter_mut().find(|f| f.path == path) {
+                Some(favourite) => favourite.category = category,
+                None => entries.push(Favourite {
+                    path: path.to_owned(),
+                    category,
+                }),
+            },
+        });
+    }
+
+    /// Give every favourite of the category `old` the category `new`; with `None` they are no
+    /// favourites any more.
+    pub fn rename_category(&mut self, old: &str, new: Option<&str>) {
+        let new = new.map(category_name).filter(|c| !c.is_empty());
+        self.change(|entries| match new {
+            None => entries.retain(|f| f.category != old),
+            Some(new) => {
+                for favourite in entries.iter_mut().filter(|f| f.category == old) {
+                    favourite.category.clone_from(&new);
                 }
             }
-            // Failing to save the history must never disturb the user.
-            let _ = dir.write(Self::FILE, &text);
+        });
+    }
+
+    /// Keep the entries that `keep` accepts and save.
+    pub fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.change(|entries| entries.retain(|f| keep(&f.path)));
+    }
+}
+
+/// What is remembered about other programs (`shell.txt`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShellPrefs {
+    /// The command that opens a terminal, as typed; empty finds one (see [`crate::terminal`]).
+    pub terminal: String,
+}
+
+impl Prefs for ShellPrefs {
+    const FILE: &'static str = "shell.txt";
+
+    fn parse(text: &str) -> Self {
+        let mut prefs = Self::default();
+        for line in text.lines() {
+            if let Some(("terminal", value)) = line.split_once('=') {
+                value.trim().clone_into(&mut prefs.terminal);
+            }
         }
+        prefs
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        let terminal = (!self.terminal.is_empty()).then(|| self.terminal.clone());
+        vec![("terminal", terminal.into_iter().collect())]
     }
 }
 
@@ -1058,6 +1260,77 @@ mod tests {
         let mut reloaded = reloaded;
         reloaded.clear();
         assert!(RecentRepos::load(Some(cfg)).paths().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_instances_keep_each_others_recent_entries() {
+        let dir = temp("recent-two");
+        let cfg = ConfigDir::new(&dir);
+        let mut first = RecentRepos::load(Some(cfg.clone()));
+        first.push(Path::new("/repo/old"));
+        let mut second = RecentRepos::load(Some(cfg.clone()));
+        // Each of them holds a list that does not know of the other's entry.
+        first.push(Path::new("/repo/first"));
+        second.push(Path::new("/repo/second"));
+        let paths = |r: &RecentRepos| r.paths().to_vec();
+        let expected = ["/repo/second", "/repo/first", "/repo/old"].map(PathBuf::from);
+        assert_eq!(paths(&second), expected);
+        assert_eq!(paths(&RecentRepos::load(Some(cfg.clone()))), expected);
+        // Removing one does not bring back what the other removed meanwhile.
+        second.retain(|p| p != Path::new("/repo/old"));
+        first.retain(|p| p != Path::new("/repo/second"));
+        assert_eq!(
+            paths(&RecentRepos::load(Some(cfg.clone()))),
+            [PathBuf::from("/repo/first")]
+        );
+        second.reload();
+        assert_eq!(paths(&second), [PathBuf::from("/repo/first")]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn favourites_are_kept_by_category_and_merged_with_the_file() {
+        let dir = temp("favourites");
+        let cfg = ConfigDir::new(&dir);
+        let mut first = Favourites::load(Some(cfg.clone()));
+        let mut second = Favourites::load(Some(cfg.clone()));
+        first.assign(Path::new("/a"), Some("Work"));
+        second.assign(Path::new("/b\tc"), Some(" play\n "));
+        second.assign(Path::new("/d"), Some("Work"));
+        let loaded = Favourites::load(Some(cfg.clone()));
+        assert_eq!(loaded.entries(), second.entries());
+        assert_eq!(loaded.categories(), ["play", "Work"]);
+        assert_eq!(loaded.category_of(Path::new("/b\tc")), Some("play"));
+        assert_eq!(
+            loaded.of("Work").collect::<Vec<_>>(),
+            [Path::new("/a"), Path::new("/d")]
+        );
+        first.rename_category("Work", Some("Job"));
+        assert_eq!(first.categories(), ["Job", "play"]);
+        // A blank name makes it no favourite, like GE.
+        first.assign(Path::new("/a"), Some("  "));
+        assert_eq!(first.category_of(Path::new("/a")), None);
+        first.rename_category("Job", None);
+        assert_eq!(first.categories(), ["play"]);
+        assert_eq!(
+            fs::read_to_string(dir.join("favourites.txt")).unwrap(),
+            "play\t/b\tc\n"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_terminal_is_remembered_as_typed() {
+        let dir = temp("shell");
+        let cfg = ConfigDir::new(&dir);
+        let prefs = ShellPrefs {
+            terminal: "foot -o a=b {dir}".to_owned(),
+        };
+        store(&prefs, &cfg);
+        assert_eq!(ShellPrefs::load(&cfg), prefs);
+        store(&ShellPrefs::default(), &cfg);
+        assert_eq!(fs::read_to_string(dir.join("shell.txt")).unwrap(), "");
         let _ = fs::remove_dir_all(dir);
     }
 

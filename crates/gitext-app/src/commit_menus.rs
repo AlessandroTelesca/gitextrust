@@ -7,7 +7,8 @@ use gitext_ui::{Icon, widgets};
 
 use crate::commit_templates::{COMMIT_TYPES, CONVENTIONAL_COMMITS_URL, FOOTERS, SKIP_CI};
 use crate::commit_window::{CommitWindow, Gpg, Side};
-use crate::ui_chrome::{menu_item, menu_separator, open_url, popup_style, submenu};
+use crate::desktop::open_url;
+use crate::ui_chrome::{menu_item, menu_separator, popup_style, submenu};
 
 /// Longest label of an earlier message, as GE cuts them.
 const LABEL_CHARS: usize = 72;
@@ -258,7 +259,7 @@ fn templates(ui: &mut Ui, w: &mut CommitWindow) {
         }
         menu_separator(ui);
         if menu_item(ui, None, "Documentation...", None, true).clicked() {
-            open_url(CONVENTIONAL_COMMITS_URL);
+            open_url(ui.ctx(), CONVENTIONAL_COMMITS_URL);
             ui.close();
         }
     });

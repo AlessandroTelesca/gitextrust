@@ -35,6 +35,7 @@ pub(crate) use menu_widgets::{
     context_menu, disabled_submenu, menu_item, menu_separator, popup_style, restore_menu_focus,
     submenu,
 };
+use menus::favourites_menu;
 pub(crate) use menus::menu_bar;
 pub(crate) use split_button::{SPLIT_ARROW_WIDTH, paint_split_button};
 pub(crate) use tabs::{join_tab, tab_strip};
@@ -47,12 +48,4 @@ fn ui_font() -> FontId {
 /// Tooltip of buttons that are shown but do nothing yet.
 fn not_yet(name: &str) -> String {
     format!("{name} (not implemented yet)")
-}
-
-/// Open `url` in the default browser. egui's own `open_url` needs a feature that is not enabled,
-/// so ask the desktop directly. Best effort: failures are ignored.
-pub(crate) fn open_url(url: &'static str) {
-    std::thread::spawn(move || {
-        let _ = std::process::Command::new("xdg-open").arg(url).status();
-    });
 }

@@ -6,6 +6,7 @@ use gitext_ui::Icon;
 
 use crate::Action;
 use crate::config::PullAction;
+use crate::desktop::open_url;
 use crate::remote_ops::RemoteCommand;
 use crate::remotes_ops::RemotesCommand;
 use crate::repo::RemoteNode;
@@ -73,11 +74,7 @@ pub(crate) fn node_menu(ui: &mut Ui, remote: &RemoteNode, actions: &mut Vec<Acti
     if let Some(url) = &remote.web_url {
         menu_separator(ui);
         if menu_item(ui, None, "Open remote Url", None, true).clicked() {
-            let url = url.clone();
-            // Best effort, as the links of the start page.
-            std::thread::spawn(move || {
-                let _ = std::process::Command::new("xdg-open").arg(url).status();
-            });
+            open_url(ui.ctx(), url);
             ui.close();
         }
     }

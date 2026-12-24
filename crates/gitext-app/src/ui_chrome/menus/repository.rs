@@ -3,6 +3,7 @@
 use egui::Ui;
 use gitext_ui::Icon;
 
+use crate::external_ops::ExternalCommand;
 use crate::ui_chrome::menu_widgets::{SEP, menu_item, menu_row, menu_separator, stub_entries};
 use crate::{Action, remotes_menu, worktree_menu};
 
@@ -11,13 +12,11 @@ pub(super) fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Act
         actions.push(Action::Refresh);
         ui.close();
     }
-    menu_item(
-        ui,
-        Some(Icon::FileExplorer),
-        "File Explorer",
-        Some("Ctrl+Shift+O"),
-        false,
-    );
+    let icon = Some(Icon::FileExplorer);
+    if menu_item(ui, icon, "File Explorer", Some("Ctrl+Shift+O"), has_repo).clicked() {
+        actions.push(Action::External(ExternalCommand::FileExplorer(None)));
+        ui.close();
+    }
     stub_entries(ui, &[SEP]);
     remotes_menu::repository_item(ui, has_repo, actions);
     stub_entries(

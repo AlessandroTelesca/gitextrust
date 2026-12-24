@@ -170,3 +170,8 @@ Shared dependency versions are in `[workspace.dependencies]` in the root `Cargo.
 
 A new menu entry goes into `crates/gitext-app/src/ui_chrome/menus/<menu>.rs`, a toolbar button into
 `ui_chrome/toolbar/`; the module docs of `ui_chrome/mod.rs` list the other files of the chrome.
+
+Another program (file manager, terminal, browser, ...) is started only through
+`gitext_app::desktop::Desktop`, never with `std::process::Command`: the UI tests run with a desktop
+that has no programs, or with one of their own that writes down what it was asked to start. A test
+of "Create new repository" sets a clone destination in a temporary folder first.

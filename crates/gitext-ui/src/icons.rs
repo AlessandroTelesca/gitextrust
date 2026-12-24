@@ -57,6 +57,10 @@ icons! {
     Refresh => "refresh", "Refresh / reload revisions";
     RecentRepos => "recent_repos", "Recent repositories";
     CloneRepoGit => "clone_repo", "Clone repository (start page, Start menu)";
+    RepoCreate => "repo_create", "Create new repository";
+    GitGui => "git_gui", "Git GUI";
+    Gitk => "gitk", "GitK";
+    GitCommandLog => "git_command_log", "Git command log";
     Settings => "settings", "Settings";
     CommitClean => "commit_clean", "Commit button, clean working tree";
     CommitDirty => "commit_dirty", "Commit button, unstaged changes";

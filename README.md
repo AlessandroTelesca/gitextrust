@@ -47,13 +47,26 @@ This is still not the whole of Git Extensions. The menus and toolbar follow it, 
 entries for things that do nothing yet: menu entries are greyed out, and toolbar buttons say "not
 implemented yet" in their tooltips. Still missing, among others:
 
-- creating a repository
 - the reflog window and bisect
 - submodule management
 - patches and archiving a revision
 - plugins and translations
 
 ## What works today
+
+### Repositories and other programs
+
+- **Create new repository...** (start page and Start menu): a personal or a central (bare, shared)
+  one, which is then opened. A folder that already is a repository, or lies in one, is said first.
+- **Favourite repositories** in categories, from the context menu of the start page's list; also
+  under Start > Favorite repositories and the toolbar's folder button. An entry that is no
+  repository any more is marked and offered for removal. Several running windows share the lists.
+- **File Explorer** (Ctrl+Shift+O) opens the repository folder with `xdg-open`.
+- **Git bash** (Ctrl+G) opens a terminal there: the command of Tools > Settings, else `$TERMINAL`,
+  `xdg-terminal-exec`, or the first installed of Ptyxis, Console, GNOME Terminal, Konsole, Xfce
+  Terminal, kitty, Alacritty, foot, WezTerm and xterm.
+- **Git GUI** and **GitK**, where installed.
+- **Git command log:** every git command the program ran, with duration, exit code and folder.
 
 ### Settings
 

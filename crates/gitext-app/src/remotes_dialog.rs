@@ -10,7 +10,7 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
 use crate::branch_dialogs::{combo_box, group, labeled};
-use crate::dialogs::{self, FolderBrowser};
+use crate::dialogs::{self, FolderBrowser, Picked};
 
 const WIDTH: f32 = 760.0;
 const LIST_WIDTH: f32 = 220.0;
@@ -529,16 +529,20 @@ impl RemotesDialog {
             } else {
                 std::env::var("HOME").unwrap_or_else(|_| "/".to_owned())
             };
-            if let Some(chosen) = self
+            match self
                 .folders
                 .show(ui, &start, "remote_folders", FOLDERS_HEIGHT)
             {
-                let trimmed = chosen.trim_end_matches('/');
-                *value = if trimmed.is_empty() {
-                    chosen
-                } else {
-                    trimmed.to_owned()
-                };
+                Some(Picked::Folder(chosen)) => {
+                    let trimmed = chosen.trim_end_matches('/');
+                    *value = if trimmed.is_empty() {
+                        chosen
+                    } else {
+                        trimmed.to_owned()
+                    };
+                }
+                Some(Picked::Close) => self.browsing = None,
+                None => {}
             }
         }
         enter

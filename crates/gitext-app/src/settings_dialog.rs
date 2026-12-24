@@ -19,9 +19,9 @@ use gitext_ui::{Icon, widgets};
 use crate::branch_dialogs::{DropDown, error_line, group, labeled};
 use crate::config::{
     CheckoutPrefs, ClonePrefs, CommitPrefs, GridPrefs, PullAction, RejectedAction, RemotePrefs,
-    StashPrefs, ThemeChoice,
+    ShellPrefs, StashPrefs, ThemeChoice,
 };
-use crate::dialogs::{self, FolderBrowser};
+use crate::dialogs::{self, FolderBrowser, Picked};
 use crate::op_prefs::OperationPrefs;
 
 /// Every setting of the program that the dialog shows, and what stands in the same files.
@@ -35,6 +35,7 @@ pub(crate) struct AppSettings {
     pub(crate) clone: ClonePrefs,
     pub(crate) operations: OperationPrefs,
     pub(crate) commit: CommitPrefs,
+    pub(crate) shell: ShellPrefs,
 }
 
 /// What the user asked for.
@@ -116,15 +117,6 @@ impl SettingsDialog {
         let height = (screen.height() - 130.0).clamp(200.0, 500.0);
         let title = format!("Settings - {}", Page::ALL[self.page.at()].2);
         let mut answer = Answer::Open;
-        // Escape takes what lies on top first: an open drop-down, then the folder list.
-        if self.browsing
-            && self.error.is_none()
-            && !egui::Popup::is_any_open(ctx)
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
-        {
-            self.browsing = false;
-            ctx.request_repaint();
-        }
         let ((), close) = dialogs::dialog(ctx, "settings_dialog", &title, width, |ui| {
             // Grey while the error box lies over it.
             if self.error.is_some() {
@@ -310,13 +302,17 @@ impl SettingsDialog {
                     std::env::var("HOME").unwrap_or_else(|_| "/".to_owned())
                 };
                 let folders = &mut self.folders;
-                if let Some(chosen) = folders.show(ui, &start, "settings_folders", 140.0) {
-                    let trimmed = chosen.trim_end_matches('/');
-                    folder = if trimmed.is_empty() {
-                        chosen
-                    } else {
-                        trimmed.to_owned()
-                    };
+                match folders.show(ui, &start, "settings_folders", 140.0) {
+                    Some(Picked::Folder(chosen)) => {
+                        let trimmed = chosen.trim_end_matches('/');
+                        folder = if trimmed.is_empty() {
+                            chosen
+                        } else {
+                            trimmed.to_owned()
+                        };
+                    }
+                    Some(Picked::Close) => self.browsing = false,
+                    None => {}
                 }
             }
             edit.clone.destination = Some(folder).filter(|f| !f.is_empty());
@@ -334,6 +330,24 @@ impl SettingsDialog {
                 &ACTIONS,
                 &mut edit.remote.default_pull,
             );
+        });
+        group(ui, "Terminal", |ui| {
+            labeled(ui, "Terminal command", CAPTION, |ui, label| {
+                let width = ui.available_width();
+                let field = ui
+                    .add_sized(
+                        vec2(width, metrics::TEXT_BOX_HEIGHT),
+                        widgets::text_box(&mut edit.shell.terminal)
+                            .hint_text("found automatically"),
+                    )
+                    .labelled_by(label)
+                    .on_hover_text(
+                        "What \"Git bash\" starts in the repository folder, for example \
+                         \"konsole\" or \"foot -D {dir}\". Empty: $TERMINAL, \
+                         xdg-terminal-exec or a terminal that is installed.",
+                    );
+                enter |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
         });
         enter
     }

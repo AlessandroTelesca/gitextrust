@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use gitext_app::appearance::SchemeReader;
 use gitext_app::config::ConfigDir;
+use gitext_app::desktop::Desktop;
 use gitext_app::{AppOptions, bench};
 
 const USAGE: &str = "Usage: gitextrust [PATH]\n\nOpens the git repository that contains PATH (default: the current directory, if it is\ninside a repository; otherwise the start page is shown).\n\nOptions:\n  -h, --help            Show this help\n  -V, --version         Show the version\n  --bench-load <PATH>   Load the history of a repository without a window and print timings";
@@ -53,6 +54,7 @@ fn main() -> ExitCode {
         quiet_initial: quiet,
         scheme_reader: SchemeReader::portal(),
         git_env: Vec::new(),
+        desktop: Desktop::system(),
     };
     match gitext_app::run(options) {
         Ok(()) => ExitCode::SUCCESS,

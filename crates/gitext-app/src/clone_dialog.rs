@@ -12,7 +12,7 @@ use gitext_ui::{Icon, icons};
 
 use crate::branch_dialogs::{combo_box, combo_box_with_arrow, group, labeled};
 use crate::config::strip_password;
-use crate::dialogs::{self, FolderBrowser};
+use crate::dialogs::{self, FolderBrowser, Picked};
 
 /// `FormClone.axaml`: `Width="647"`.
 const WIDTH: f32 = 647.0;
@@ -398,9 +398,13 @@ impl CloneDialog {
             std::env::var("HOME").unwrap_or_else(|_| "/".to_owned())
         };
         ui.add_space(4.0);
-        let chosen = self
+        let picked = self
             .folders
             .show(ui, &start, "clone_folders", FOLDERS_HEIGHT)?;
+        let Picked::Folder(chosen) = picked else {
+            self.browsing = None;
+            return None;
+        };
         let trimmed = chosen.trim_end_matches('/');
         Some(if trimmed.is_empty() {
             chosen

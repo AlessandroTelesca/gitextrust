@@ -1,5 +1,5 @@
-//! The Blame, File history, Commit and Stash windows (GE's `FormBlame`, `FormFileHistory`,
-//! `FormCommit` and `FormStash`).
+//! The Blame, File history, Commit, Stash and Git command log windows (GE's `FormBlame`,
+//! `FormFileHistory`, `FormCommit`, `FormStash` and `FormGitCommandLog`).
 //!
 //! Each is an egui viewport with its own state and background reads: a native window in the app,
 //! an `egui::Window` inside the main one where the backend has no viewports (the headless tests).
@@ -18,11 +18,12 @@ use egui::{
     CentralPanel, Context, IconData, Key, Modifiers, Popup, Ui, ViewportBuilder, ViewportClass,
     ViewportCommand, ViewportId,
 };
-use gitext_git::{ObjectId, RefsSnapshot, RepoInfo};
+use gitext_git::{GitRunner, ObjectId, RefsSnapshot, RepoInfo};
 use gitext_ui::widgets;
 
 use crate::blame_view::{BlameCommand, BlameKey, BlameView};
 use crate::browse::{Loaded, Loader, display};
+use crate::command_log_window::{self, LogWindow};
 use crate::commit_view;
 use crate::commit_window::{Busy, CommitWindow};
 use crate::config::ConfigDir;
@@ -77,6 +78,7 @@ enum Page {
     History(Box<HistoryWindow>),
     Commit(Box<CommitWindow>),
     Stash(Box<StashWindow>),
+    Log(Box<LogWindow>),
 }
 
 struct BlameWindow {
@@ -202,6 +204,8 @@ impl FileWindow {
         if match self.page {
             Page::Commit(_) | Page::Stash(_) => files,
             Page::Blame(_) | Page::History(_) => history,
+            // It reads the log itself.
+            Page::Log(_) => false,
         } {
             self.reload();
         }
@@ -214,14 +218,14 @@ impl FileWindow {
                 },
                 Page::Stash(s) => s.store(loaded),
                 // It reads for itself.
-                Page::Commit(_) => {}
+                Page::Commit(_) | Page::Log(_) => {}
             }
         }
         match &mut self.page {
             Page::History(h) => h.poll(),
             Page::Commit(c) => c.poll(),
             Page::Stash(s) => s.poll(),
-            Page::Blame(_) => {}
+            Page::Blame(_) | Page::Log(_) => {}
         }
     }
 
@@ -275,7 +279,7 @@ impl FileWindow {
         }
         // The commit dialog draws up to the edges of its window.
         let frame = match self.page {
-            Page::Commit(_) | Page::Stash(_) => egui::Frame::NONE,
+            Page::Commit(_) | Page::Stash(_) | Page::Log(_) => egui::Frame::NONE,
             _ => widgets::content_frame(),
         };
         CentralPanel::default()
@@ -285,13 +289,14 @@ impl FileWindow {
                 Page::History(h) => h.show(ui, &mut self.loader),
                 Page::Commit(c) => commit_view::show(ui, c, keys),
                 Page::Stash(s) => stash_view::show(ui, s, &mut self.loader, keys),
+                Page::Log(l) => l.show(ui, keys),
             });
         // Each window names what it shows, which moves across renames.
         let title = match &self.page {
             Page::Blame(b) => blame_title(&b.key.path),
             Page::History(h) => h.title(),
             Page::Commit(c) => c.title(),
-            Page::Stash(_) => self.title.clone(),
+            Page::Stash(_) | Page::Log(_) => self.title.clone(),
         };
         if title != self.title {
             if native {
@@ -339,6 +344,7 @@ impl FileWindow {
             Page::History(h) => h.reload(),
             Page::Commit(c) => c.refresh(),
             Page::Stash(s) => s.refresh(),
+            Page::Log(_) => {}
         }
     }
 }
@@ -503,6 +509,33 @@ impl Windows {
         );
     }
 
+    /// Open the Git command log, or bring the open one to the front. It belongs to no
+    /// repository.
+    pub(crate) fn open_command_log(&mut self, ctx: &Context) {
+        let open = self.open.iter().find(|(_, w)| {
+            let w = lock(w);
+            !w.closed && matches!(w.page, Page::Log(_))
+        });
+        if let Some((id, _)) = open {
+            ctx.send_viewport_cmd_to(*id, ViewportCommand::Focus);
+            ctx.request_repaint_of(*id);
+            return;
+        }
+        let viewport = self.new_viewport(ctx);
+        // It reads nothing from a repository.
+        let loader = Loader::new(GitRunner::new("/"), Arc::clone(&viewport.wake));
+        self.push(
+            ctx,
+            viewport,
+            command_log_window::TITLE.to_owned(),
+            command_log_window::SIZE,
+            MIN_SIZE,
+            loader,
+            Page::Log(Box::default()),
+            Path::new(""),
+        );
+    }
+
     /// Forget the closed windows, but keep what was typed in a Stash window.
     fn drop_closed(&mut self) {
         let drafts = &mut self.drafts;
@@ -534,7 +567,7 @@ impl Windows {
             match &mut lock(window).page {
                 Page::Stash(stash) => stash.reload_prefs(),
                 Page::Commit(commit) => commit.reload_prefs(),
-                Page::Blame(_) | Page::History(_) => continue,
+                Page::Blame(_) | Page::History(_) | Page::Log(_) => continue,
             }
             ctx.request_repaint_of(*id);
         }
