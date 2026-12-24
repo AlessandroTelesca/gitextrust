@@ -522,6 +522,13 @@ fn show_inner(
     if height < st.viewport_h - 0.5 {
         st.keep_selected = st.selected_in_view;
     }
+    // A list filtered anew shows the selection, wherever it went.
+    if st.viewport_h > 0.0
+        && view.take_reveal()
+        && let Some(row) = view.selected_row()
+    {
+        st.reveal = Some(row);
+    }
     if st.keep_selected
         && st.reveal.is_none()
         && let Some(row) = view.selected_row()
@@ -756,7 +763,10 @@ fn show_inner(
     }
 
     // Placeholder text while there is nothing to show.
-    if total == 0 || (view.is_loading() && view.graph.cached_count() == 0) {
+    // As GE, a filter that leaves nothing leaves the list empty; the toolbar tells it is there.
+    let filtered_away =
+        matches!(view.state, crate::repo::LoadState::Finished { .. }) && view.is_filtered();
+    if (total == 0 && !filtered_away) || (view.is_loading() && view.graph.cached_count() == 0) {
         let text = match &view.state {
             crate::repo::LoadState::Loading => "Loading…".to_owned(),
             crate::repo::LoadState::Finished { .. } => "No commits".to_owned(),

@@ -83,6 +83,12 @@ icons! {
     TagDelete => "tag_delete", "Delete tag";
     Stash => "stash", "Stash";
     Filter => "filter", "Filter (funnel)";
+    FunnelPencil => "funnel_pencil", "Advanced filter, nothing filtered";
+    FunnelExclamation => "funnel_exclamation", "Advanced filter, a filter is applied";
+    EditFilter => "edit_filter", "What a filter box of the toolbar offers";
+    BranchFilter => "branch_filter", "Show the current or filtered branches only";
+    Book => "book", "Show reflog";
+    ShowOnlyFirstParent => "show_only_first_parent", "Show only first parent";
     Search => "search", "Search / find (magnifier)";
     Merge => "merge", "Merge";
     Rebase => "rebase", "Rebase";

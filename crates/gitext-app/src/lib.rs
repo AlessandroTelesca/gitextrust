@@ -9,6 +9,9 @@
 //! | Module | Content |
 //! | --- | --- |
 //! | `ui_chrome` | menu bar, toolbar, tab strip, start page |
+//! | `revision_filter` | the filters of the commit list and the `git log` options they stand for |
+//! | `filter_ops` | what the toolbar's filter strip and the filter hotkeys do |
+//! | `filter_dialog` | the advanced filter |
 //! | [`grid`] | the virtualised revision grid (columns, painting, keyboard, accessibility nodes) |
 //! | `branch_menu` | the branch entries of the context menus and of the toolbar's branch button |
 //! | `branch_dialogs` | the Create, Checkout, Delete and Rename branch dialogs |
@@ -77,6 +80,8 @@ mod conflicts_dialog;
 mod copy_menu;
 pub mod dialogs;
 mod diff_tab;
+mod filter_dialog;
+mod filter_ops;
 pub mod fmt;
 pub mod graph_paint;
 pub mod grid;
@@ -99,6 +104,7 @@ mod remotes_ops;
 pub mod repo;
 mod reset_branch;
 mod reset_changes;
+mod revision_filter;
 mod sequencer_dialogs;
 mod sequencer_ops;
 mod settings_dialog;
@@ -205,6 +211,7 @@ pub(crate) enum Action {
     Operation(OpCommand),
     Remotes(remotes_ops::RemotesCommand),
     Worktree(worktree_ops::WorktreeCommand),
+    Filter(filter_ops::FilterCommand),
 }
 
 /// Top-level application state.
@@ -252,6 +259,8 @@ pub struct GitExtApp {
     settings: Option<Box<settings_dialog::SettingsDialog>>,
     /// The settings of the revision grid, for the repository shown.
     grid_prefs: GridPrefs,
+    /// The revision filters and the toolbar's filter boxes.
+    filter: filter_ops::FilterState,
 }
 
 impl Default for GitExtApp {
@@ -307,6 +316,7 @@ impl GitExtApp {
             .initial_path
             .clone()
             .map(|p| (p, !options.quiet_initial));
+        let filter = filter_ops::FilterState::new(options.config_dir.clone());
         Self {
             options,
             recent,
@@ -334,6 +344,7 @@ impl GitExtApp {
             quit: quit::Quit::default(),
             settings: None,
             grid_prefs: grid_prefs.unwrap_or_default(),
+            filter,
         }
     }
 
@@ -457,9 +468,11 @@ impl GitExtApp {
                     self.grid_prefs = GridPrefs::load(dir);
                 }
                 let prefs = self.grid_prefs;
-                self.repo = Some(RepoView::open(
+                let filtered = self.filter.repository_opened();
+                self.repo = Some(RepoView::open_filtered(
                     info,
                     prefs.show_artificial_commits,
+                    filtered,
                     move || wake_ctx.request_repaint_of(ViewportId::ROOT),
                 ));
                 self.grid = GridState::default();
@@ -596,8 +609,25 @@ impl GitExtApp {
                         self.windows.open_commit(ctx, &r.info);
                     }
                 }
+                Action::Filter(command) => self.filter_command(ctx, command),
                 Action::GoTo(id) => {
-                    if let Some(r) = &mut self.repo {
+                    if let Some(r) = &mut self.repo
+                        && !r.is_loading()
+                        && r.is_filtered()
+                        && r.index_of(&id).is_none()
+                    {
+                        // GE's `GoToRef` of a commit that the filter hides.
+                        self.dialog = Some(Dialog::Message {
+                            title: "Cannot find revision".to_owned(),
+                            text: format!(
+                                "Revision \"{}\" is not visible in the revision grid. \
+                                 Remove the revision filter.",
+                                id.short(8)
+                            ),
+                            icon: Icon::Warning,
+                        });
+                        ctx.request_repaint();
+                    } else if let Some(r) = &mut self.repo {
                         let wake_ctx = ctx.clone();
                         let row = r.index_of(&id).and_then(|_| r.graph.try_get_row_index(&id));
                         r.select(id, row, move || {
@@ -752,9 +782,12 @@ impl GitExtApp {
             || self.tags.is_active()
             || self.ops.is_active()
             || self.manage.is_active()
+            || self.filter.dialog.is_some()
         {
             return;
         }
+        // Escape is the revision filter's only if no drop-down or text box wants it.
+        let escape = !egui::Popup::is_any_open(ctx) && !ctx.text_edit_focused();
         ctx.input_mut(|i| {
             if i.consume_key(Modifiers::COMMAND, Key::O) {
                 actions.push(Action::OpenDialog);
@@ -772,6 +805,7 @@ impl GitExtApp {
                 actions.push(Action::OpenCommit);
             }
             if let Some(r) = &self.repo {
+                filter_ops::hotkeys(i, &self.filter, escape, actions);
                 // Before push and pull: their Ctrl+Up and Ctrl+Down also match with Alt.
                 stash_menu::hotkeys(i, actions);
                 tag_menu::hotkeys(i, r.selected, actions);
@@ -942,6 +976,7 @@ impl GitExtApp {
             let outcome = self.ops.show(&ctx, self.remotes.prefs.keep_dialog_open);
             self.after_operation(&ctx, outcome);
             self.show_manage(&ctx);
+            self.show_filter_dialog(&ctx);
             let outcome = self.clone.show(&ctx, self.remotes.prefs.keep_dialog_open);
             self.after_clone_action(&ctx, outcome);
             let outcome = self.stash.show(&ctx);
@@ -986,7 +1021,9 @@ impl GitExtApp {
                 request.commit = head.unwrap_or(request.commit);
             }
             if !is_artificial(request.commit) {
-                self.windows.open(&ctx, &r.info, r.refs.clone(), request);
+                let config_dir = self.options.config_dir.clone();
+                self.windows
+                    .open(&ctx, &r.info, r.refs.clone(), request, config_dir);
             }
         }
         self.windows.show(&ctx);

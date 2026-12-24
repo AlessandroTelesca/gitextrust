@@ -48,7 +48,7 @@ entries for things that do nothing yet: menu entries are greyed out, and toolbar
 implemented yet" in their tooltips. Still missing, among others:
 
 - creating a repository
-- filtering the history, the reflog and bisect
+- the reflog window and bisect
 - submodule management
 - patches and archiving a revision
 - plugins and translations
@@ -105,6 +105,16 @@ answer it is light.
 - **Opening repositories** from the command line (`gitextrust [PATH]`), the Open dialog (Ctrl+O), or
   the list of recent repositories, which you can search on the start page. F5 refreshes.
 
+### Filtering the history
+
+- The filter toolbar of Git Extensions: show the reflog, all branches, the current one or those you
+  name, search commit messages, authors, committers or changes, and follow only first parents.
+- The **advanced filter** (Ctrl+I) adds dates, paths, a commit limit, hiding merges and history
+  simplification. The graph joins each listed commit to its nearest listed ancestors.
+- Filters end when you open another repository; "current branch only" and the reflog stay until you
+  close the program. First parent, hidden merges, "simplify by decoration", the history settings and
+  the texts you searched for are remembered.
+
 ### Diff, blame and history
 
 - **Diff tab:** the files a commit changed against its first parent, with a file filter (regular
@@ -113,7 +123,7 @@ answer it is light.
 - **Blame window:** author and date beside each block of lines, and blame of an earlier revision.
 - **File history window:** the commits that touched a file, across renames, with their graph and
   with the commit, diff, contents and blame of each. As in Git Extensions by default, a change
-  whose result a merge dropped is left out. The rows appear as git finds them; the graph follows
+  whose result a merge dropped is left out; "Show full history" lists it. The rows appear as git finds them; the graph follows
   when all are read.
 
 ### Commit (Ctrl+Space)

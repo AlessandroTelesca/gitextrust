@@ -27,6 +27,8 @@ mod diff_tree;
 mod fetch_pull;
 #[path = "app/file_history.rs"]
 mod file_history;
+#[path = "app/filters.rs"]
+mod filters;
 #[path = "app/grid.rs"]
 mod grid;
 #[path = "app/left_panel.rs"]

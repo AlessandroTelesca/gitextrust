@@ -4,7 +4,7 @@ use std::path::Path;
 
 use egui::{Key, Modifiers, Role, Vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use gitext_app::GitExtApp;
 
 use crate::support::*;
@@ -53,10 +53,9 @@ fn the_overflow_button_lists_the_hidden_items_and_covers_no_button() {
             .build_eframe(|_cc| app);
         wait_until(&mut h, "the history to load", loaded);
         h.run();
-        let not_yet = |name: &str| format!("{name} (not implemented yet)");
         // The last button of each group of the filter toolbar.
-        let ends = ["Branch type", "Show only first parent"].map(|name| {
-            h.query_by_role_and_label(Role::Button, &not_yet(name))
+        let ends = ["Branch type", "Show only first parent (Ctrl+Shift+S)"].map(|name| {
+            h.query_by_role_and_label(Role::Button, name)
                 .map(|n| n.rect())
         });
         let overflow = h.query_by_role_and_label(Role::Button, "More toolbar items");
@@ -76,10 +75,12 @@ fn the_overflow_button_lists_the_hidden_items_and_covers_no_button() {
             narrowed = true;
             overflow.click();
             h.run();
-            let item = h.get_by_role_and_label(Role::MenuItem, "Revision filter");
-            assert!(item.accesskit_node().is_disabled());
+            // The hidden group only: the other box is still in the toolbar.
+            h.get_by_role_and_label(Role::TextInput, "Revision filter");
+            h.get_by_role_and_label(Role::CheckBox, "Show only first parent");
+            h.get_by_role_and_label(Role::TextInput, "Branch filter");
             assert!(
-                h.query_by_role_and_label(Role::MenuItem, "Branch filter")
+                h.query_by_role_and_label(Role::CheckBox, "Show reflog")
                     .is_none()
             );
         }

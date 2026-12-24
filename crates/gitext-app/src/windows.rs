@@ -368,6 +368,7 @@ impl Windows {
         info: &RepoInfo,
         refs: Option<Arc<RefsSnapshot>>,
         request: OpenRequest,
+        config_dir: Option<ConfigDir>,
     ) {
         let viewport = self.new_viewport(ctx);
         let wake = Arc::clone(&viewport.wake);
@@ -386,7 +387,8 @@ impl Windows {
                 })),
             ),
             WindowKind::History => {
-                let history = HistoryWindow::new(runner, &info.work_tree, refs, request, wake);
+                let history =
+                    HistoryWindow::new(runner, &info.work_tree, refs, request, config_dir, wake);
                 (
                     history.title(),
                     HISTORY_SIZE,
@@ -724,7 +726,10 @@ mod tests {
             path_kind: PathKind::File,
         };
         let windows = Mutex::new(Windows::default());
-        windows.lock().unwrap().open(&ctx, &info, None, request);
+        windows
+            .lock()
+            .unwrap()
+            .open(&ctx, &info, None, request, None);
         let id = windows.lock().unwrap().open[0].0;
         let mut output = frame(&ctx, ViewportId::ROOT, Vec::new(), false, &|ui| {
             windows.lock().unwrap().show(ui.ctx());

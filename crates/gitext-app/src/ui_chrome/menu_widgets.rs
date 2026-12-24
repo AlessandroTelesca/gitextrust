@@ -368,6 +368,25 @@ pub(super) fn stub_entries(ui: &mut Ui, entries: &[Entry]) {
 }
 
 /// A dropdown item of a choice: the chosen one has a dot in the image column.
+pub(super) fn menu_check(ui: &mut Ui, text: &str, checked: bool) -> Response {
+    let response = menu_item(ui, None, text, None, true);
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, checked, text));
+    if checked && ui.is_rect_visible(response.rect) {
+        let c = pos2(
+            response.rect.left() + MENU_ICON_X + metrics::ICON_SIZE / 2.0,
+            response.rect.center().y,
+        );
+        let points = vec![
+            c + vec2(-4.0, 0.0),
+            c + vec2(-1.0, 3.0),
+            c + vec2(4.0, -3.0),
+        ];
+        ui.painter()
+            .add(Shape::line(points, Stroke::new(1.5, palette().text)));
+    }
+    response
+}
+
 pub(super) fn menu_radio(ui: &mut Ui, text: &str, selected: bool) -> Response {
     let response = menu_item(ui, None, text, None, true);
     response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, text));

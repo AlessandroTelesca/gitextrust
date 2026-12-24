@@ -598,7 +598,7 @@ fn paint_arrow(ui: &Ui, rect: Rect) {
 
 /// The list under a combo box, as wide as `anchor`, with the item `marked` highlighted (and
 /// scrolled to if `reveal`). Returns the item that was clicked.
-fn combo_popup(
+pub(crate) fn combo_popup(
     popup: Popup<'_>,
     anchor: Rect,
     items: &[String],

@@ -74,7 +74,7 @@ One more Fugue icon, `eye_closed.png` (`Icon::EyeClosed`), is the port's `EyeClo
 `NOTICE.md` records as replaced by Fugue's shadowless `eye-close.png`; it has not been compared with
 the download as the 28 above were.
 
-**Modified or composite icons.** These 39 files have no pixel-identical Fugue icon: they are
+**Modified or composite icons.** These 45 files have no pixel-identical Fugue icon: they are
 recoloured, redrawn or combined versions made by the Avalonia/Git Extensions authors, and the original
 authors' `NOTICE.md` states that all shipped icons come from the sets in the table above (Fugue,
 FatCow, LED, Octicons, Boolean, Clean 3D), with the non-commercial ones replaced. Their individual source
@@ -122,6 +122,12 @@ is not recorded upstream. The branch icons (`branch*.png`) descend from the LED 
 | `reset_changes.png` | `Icon::ResetWorkingDirChanges` (upstream `ResetWorkingDirChanges.png`) |
 | `submodule_dirty.png` | `Icon::SubmoduleDirty` (upstream `SubmoduleDirty.png`) |
 | `submodule_revision_down.png` | `Icon::SubmoduleRevisionDown` (upstream `SubmoduleRevisionDown.png`) |
+| `funnel_pencil.png` | `Icon::FunnelPencil` (upstream `FunnelPencil.png`) |
+| `funnel_exclamation.png` | `Icon::FunnelExclamation` (upstream `FunnelExclamation.png`) |
+| `edit_filter.png` | `Icon::EditFilter` (upstream `EditFilter.png`) |
+| `branch_filter.png` | `Icon::BranchFilter` (upstream `BranchFilter.png`) |
+| `book.png` | `Icon::Book` (upstream `Book.png`) |
+| `show_only_first_parent.png` | `Icon::ShowOnlyFirstParent` (upstream `ShowOnlyFirstParent.png`) |
 
 ### Fonts
 

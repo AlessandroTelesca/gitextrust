@@ -11,10 +11,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gitext_git::{
-    CommandCache, GitRef, GitRunner, LogEvent, LogOptions, LogTask, ObjectId, OperationPaths,
-    OperationState, RefKind, RefsSnapshot, RepoInfo, Revision, Stash, StatusOptions,
-    WorkTreeStatus, disabled_remotes, list_branches, list_remotes, list_stashes, operation_paths,
-    operation_state_in, read_revision, status,
+    CommandCache, GitRef, GitRunner, LogEvent, LogFilter, LogOptions, LogTask, ObjectId,
+    OperationPaths, OperationState, RefKind, RefsSnapshot, RepoInfo, Revision, Stash,
+    StatusOptions, WorkTreeStatus, disabled_remotes, list_branches, list_remotes, list_stashes,
+    operation_paths, operation_state_in, read_revision, status,
 };
 use gitext_graph::{GraphConfig, RevisionGraph};
 use gitext_ui::theme::LANE_COLOR_COUNT;
@@ -29,6 +29,30 @@ use crate::tag_notes::TagNotes;
 pub const ROW_MARGIN: usize = 100;
 /// Most rows built in one frame when jumping far down (keeps a frame short).
 pub const ROWS_PER_FRAME: usize = 1000;
+
+/// The ancestors of HEAD and of the selection that a filtered list is asked about, to put the
+/// working directory rows and the selection next to the nearest one listed (as GE).
+#[derive(Debug, Default)]
+struct Ancestors {
+    head: Vec<ObjectId>,
+    selected: Vec<ObjectId>,
+}
+
+/// A filtered log that has arrived, waiting for the [`Ancestors`].
+struct Finishing {
+    count: usize,
+    parse_errors: usize,
+    rx: Receiver<Ancestors>,
+}
+
+/// `id` and what it descends from, nearest first. GE asks for no more than these.
+fn ancestors_of(runner: &GitRunner, id: ObjectId) -> Vec<ObjectId> {
+    let args = ["rev-list", "--max-count=50", &id.to_hex(), "--"];
+    let out = runner.run_ok(args).map(|o| o.stdout).unwrap_or_default();
+    out.split(|&b| b == b'\n')
+        .filter_map(ObjectId::from_hex)
+        .collect()
+}
 
 /// How far the log reading got.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,6 +421,10 @@ pub struct RepoView {
     pub info: RepoInfo,
     runner: GitRunner,
     task: Option<LogTask>,
+    /// What the log is read with: the revision filters and the limit.
+    options: LogOptions,
+    finishing: Option<Finishing>,
+    reveal_selection: bool,
     rx: Receiver<LogEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
     /// Refs of the last load.
@@ -455,6 +483,16 @@ impl RepoView {
         show_artificial: bool,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        Self::open_filtered(info, show_artificial, LogOptions::default(), wake)
+    }
+
+    /// [`Self::open`] with the revision filters that are already set.
+    pub(crate) fn open_filtered(
+        info: RepoInfo,
+        show_artificial: bool,
+        options: LogOptions,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let runner = info.runner();
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (_, rx) = mpsc::channel();
@@ -464,6 +502,9 @@ impl RepoView {
             info,
             runner,
             task: None,
+            options,
+            finishing: None,
+            reveal_selection: false,
             rx,
             wake,
             refs: None,
@@ -492,21 +533,10 @@ impl RepoView {
         view
     }
 
+    /// Read the commits, the upstreams and the status.
     fn start_log(&mut self) {
-        // Cancel the old reader, then use a fresh channel so stale events can never arrive.
-        if let Some(task) = self.task.take() {
-            task.cancel();
-        }
-        let (tx, rx) = mpsc::channel();
-        self.rx = rx;
-        let wake = Arc::clone(&self.wake);
-        self.task = Some(LogTask::spawn(
-            self.runner.clone(),
-            LogOptions::default(),
-            tx,
-            move || wake(),
-        ));
-        // A fresh channel again, for the same reason.
+        self.start_list();
+        // A fresh channel, so stale upstreams can never arrive.
         let (tx, rx) = mpsc::channel();
         self.upstreams_rx = rx;
         let (runner, wake) = (self.runner.clone(), Arc::clone(&self.wake));
@@ -523,9 +553,46 @@ impl RepoView {
         // A read that is under way may be older than what made the log be read again.
         self.work.rx = None;
         self.refresh_status();
+    }
+
+    /// Read the commits, with the refs, in the background.
+    fn start_list(&mut self) {
+        // Cancel the old reader, then use a fresh channel so stale events can never arrive.
+        if let Some(task) = self.task.take() {
+            task.cancel();
+        }
+        self.finishing = None;
+        let (tx, rx) = mpsc::channel();
+        self.rx = rx;
+        let wake = Arc::clone(&self.wake);
+        self.task = Some(LogTask::spawn(
+            self.runner.clone(),
+            self.options.clone(),
+            tx,
+            move || wake(),
+        ));
         self.state = LoadState::Loading;
         self.started = Instant::now();
         self.first_batch_after = None;
+    }
+
+    /// List the commits `options` asks for. The refs, the status and the selection stay.
+    pub(crate) fn set_log_options(&mut self, options: LogOptions) {
+        self.options = options;
+        self.clear_list();
+        self.reveal_selection = true;
+        self.start_list();
+    }
+
+    /// Whether commits may be missing from the list because of a filter or the limit.
+    pub fn is_filtered(&self) -> bool {
+        self.options.max_count.is_some() || self.options.filter != LogFilter::default()
+    }
+
+    /// Whether the list has just been filtered anew and its selection wants to be scrolled to.
+    /// True once, when the list is complete.
+    pub(crate) fn take_reveal(&mut self) -> bool {
+        !self.is_loading() && std::mem::take(&mut self.reveal_selection)
     }
 
     /// Read the status of the work tree again (the rows' counts, their files and patches and the
@@ -606,7 +673,8 @@ impl RepoView {
 
     /// Add one revision to the list and the graph.
     fn add(&mut self, rev: Revision) {
-        if self.graph.add(rev.id, &rev.parents, !rev.refs.is_empty()) {
+        let has_refs = !rev.refs.is_empty();
+        if self.graph.add(rev.id, rev.graph_parents(), has_refs) {
             self.selected_row_stale = true;
         }
         self.index.insert(rev.id, self.revisions.len());
@@ -621,6 +689,116 @@ impl RepoView {
         self.add(Artificial::Index.revision(head.into_iter().collect()));
     }
 
+    /// The same two rows once all commits are there and HEAD was not one of them: above the
+    /// nearest listed ancestor of HEAD, or above everything.
+    fn insert_artificial(&mut self, head: Option<ObjectId>, ancestors: &[ObjectId]) {
+        self.artificial_added = true;
+        let work_tree = Artificial::WorkTree.revision(vec![INDEX_ID]);
+        let index = Artificial::Index.revision(head.into_iter().collect());
+        let listed: Vec<ObjectId> = ancestors
+            .iter()
+            .copied()
+            .filter(|id| self.index.contains_key(id))
+            .collect();
+        let has_refs = |r: &Revision| !r.refs.is_empty();
+        if self.graph.insert(
+            (work_tree.id, has_refs(&work_tree)),
+            (index.id, has_refs(&index)),
+            &listed,
+        ) {
+            self.selected_row_stale = true;
+        }
+        for rev in [work_tree, index] {
+            self.index.insert(rev.id, self.revisions.len());
+            self.revisions.push(rev);
+        }
+    }
+
+    /// The log is complete. A filtered one may lack HEAD or the selection: their ancestors are
+    /// asked for first, so that both can be placed.
+    fn log_finished(&mut self, count: usize, parse_errors: usize) {
+        if !self.is_filtered() {
+            return self.complete(count, parse_errors, &Ancestors::default());
+        }
+        let missing = |id: &ObjectId| !is_artificial(*id) && !self.index.contains_key(id);
+        let head = self.refs.as_ref().and_then(|r| r.head.id);
+        let head = head.filter(missing);
+        let selected = self.selected.filter(missing);
+        if head.is_none() && selected.is_none() {
+            return self.complete(count, parse_errors, &Ancestors::default());
+        }
+        let (tx, rx) = mpsc::channel();
+        let (runner, wake) = (self.runner.clone(), Arc::clone(&self.wake));
+        let spawned = std::thread::Builder::new()
+            .name("git-ancestors".into())
+            .spawn(move || {
+                let of =
+                    |id: Option<ObjectId>| id.map_or_else(Vec::new, |id| ancestors_of(&runner, id));
+                let _ = tx.send(Ancestors {
+                    head: of(head),
+                    selected: of(selected),
+                });
+                wake();
+            });
+        if spawned.is_ok() {
+            self.finishing = Some(Finishing {
+                count,
+                parse_errors,
+                rx,
+            });
+        } else {
+            self.complete(count, parse_errors, &Ancestors::default());
+        }
+    }
+
+    fn complete(&mut self, count: usize, parse_errors: usize, ancestors: &Ancestors) {
+        let head = self.refs.as_ref().and_then(|r| r.head.id);
+        // An empty repository, or HEAD is not among the listed commits.
+        if self.show_artificial && !self.artificial_added {
+            self.insert_artificial(head, &ancestors.head);
+        }
+        self.graph.loading_completed();
+        self.selected_row_stale = true;
+        self.state = LoadState::Finished {
+            count,
+            parse_errors,
+        };
+        if self.is_filtered() {
+            self.keep_selection_listed(ancestors);
+        }
+    }
+
+    /// GE's selection after a filtered reload: a commit that is gone gives way to its nearest
+    /// listed ancestor, or to the first commit.
+    fn keep_selection_listed(&mut self, ancestors: &Ancestors) {
+        let listed = |id: &ObjectId| self.index.contains_key(id);
+        if self
+            .selected
+            .is_some_and(|id| listed(&id) || is_artificial(id))
+        {
+            return;
+        }
+        let near = if self.selected.is_some() {
+            ancestors.selected.iter().copied().find(listed)
+        } else {
+            // With nothing selected yet, HEAD is what would be.
+            let head = self.refs.as_ref().and_then(|r| r.head.id);
+            head.into_iter()
+                .chain(ancestors.head.iter().copied())
+                .find(listed)
+        };
+        let first = || {
+            self.revisions
+                .iter()
+                .map(|r| r.id)
+                .find(|&id| !is_artificial(id))
+        };
+        if let Some(id) = near.or_else(first) {
+            let wake = Arc::clone(&self.wake);
+            self.select(id, None, move || wake());
+        }
+    }
+
     /// Show or hide the working directory and commit index rows.
     pub(crate) fn set_show_artificial(&mut self, show: bool) {
         if self.show_artificial != show {
@@ -632,16 +810,20 @@ impl RepoView {
     /// Reload the log and refs; the selection is kept if the commit still exists.
     pub fn reload(&mut self) {
         self.browse.clear_cache();
+        self.clear_list();
+        self.refs = None;
+        self.ref_tree = RefTree::default();
+        self.start_log();
+    }
+
+    fn clear_list(&mut self) {
         self.graph.clear();
         self.revisions.clear();
         self.index.clear();
         self.artificial_added = false;
-        self.refs = None;
-        self.ref_tree = RefTree::default();
         self.built = 0;
         self.selected_row = None;
         self.selected_row_stale = self.selected.is_some();
-        self.start_log();
     }
 
     /// Reload after a commit, a checkout or another branch action. A selection on the old HEAD
@@ -745,24 +927,20 @@ impl RepoView {
                 LogEvent::Finished {
                     count,
                     parse_errors,
-                } => {
-                    // An empty repository, or HEAD is not among the listed commits.
-                    if self.show_artificial && !self.artificial_added {
-                        let head = self.refs.as_ref().and_then(|r| r.head.id);
-                        self.add_artificial(head.filter(|id| self.index.contains_key(id)));
-                    }
-                    self.graph.loading_completed();
-                    self.selected_row_stale = true;
-                    self.state = LoadState::Finished {
-                        count,
-                        parse_errors,
-                    };
-                }
+                } => self.log_finished(count, parse_errors),
                 LogEvent::Failed(err) => {
                     self.graph.loading_completed();
                     self.state = LoadState::Failed(err.to_string());
                 }
             }
+        }
+        if let Some(finishing) = &self.finishing
+            && let Ok(ancestors) = finishing.rx.try_recv()
+        {
+            let (count, parse_errors) = (finishing.count, finishing.parse_errors);
+            self.finishing = None;
+            self.complete(count, parse_errors, &ancestors);
+            changed = true;
         }
         changed
     }

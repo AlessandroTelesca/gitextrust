@@ -36,6 +36,7 @@ use regex::Regex;
 use crate::blame_view::{BlameCommand, BlameKey, BlameView};
 use crate::browse::{ListScroll, Loaded, Loader, Recent, display, note};
 use crate::commit_info::{self, full_message};
+use crate::config::{self, ConfigDir, FilterPrefs, Prefs};
 use crate::copy_menu;
 use crate::diff_tab::{DiffContent, DiffKey, filter_regex, patch_view};
 use crate::fmt;
@@ -146,6 +147,10 @@ pub(crate) struct HistoryWindow {
     work_tree: PathBuf,
     refs: Option<Arc<RefsSnapshot>>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Where "Show full history" and "Simplify merges" are remembered, and what they say
+    /// (shared with the advanced filter, as in GE).
+    config_dir: Option<ConfigDir>,
+    settings: FilterPrefs,
     /// The file as named in [`Self::from`].
     path: PathBuf,
     path_kind: PathKind,
@@ -213,9 +218,15 @@ impl HistoryWindow {
         work_tree: &Path,
         refs: Option<Arc<RefsSnapshot>>,
         request: OpenRequest,
+        config_dir: Option<ConfigDir>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let mut window = Self {
+            settings: config_dir
+                .as_ref()
+                .map(FilterPrefs::load)
+                .unwrap_or_default(),
+            config_dir,
             runner,
             work_tree: work_tree.to_path_buf(),
             refs,
@@ -270,6 +281,8 @@ impl HistoryWindow {
         let path = self.path.clone();
         let from = self.from;
         let follow_renames = self.path_kind != PathKind::Folder;
+        let full_history = self.settings.full_history;
+        let simplify_merges = full_history && self.settings.simplify_merges;
         // After F5 the selected commit is wanted again, which is in the history itself.
         let mut seek_ancestor = self.wanted == Some(from);
         let spawned = std::thread::Builder::new()
@@ -279,6 +292,8 @@ impl HistoryWindow {
                     start: history_start(&runner, from, &path),
                     follow_renames,
                     all_bodies: true,
+                    full_history,
+                    simplify_merges,
                     ..HistoryOptions::default()
                 };
                 let mut read = || {
@@ -317,7 +332,7 @@ impl HistoryWindow {
                         return Ok(());
                     }
                     let names: Vec<PathBuf> = names.into_iter().collect();
-                    let graph = HistoryGraph::read(&runner, &names, options.start, token.clone())?;
+                    let graph = HistoryGraph::read_with(&runner, &names, &options, token.clone())?;
                     let have: HashSet<ObjectId> = listed.iter().copied().collect();
                     let unlisted = graph.read_unlisted(
                         &runner,
@@ -375,6 +390,13 @@ impl HistoryWindow {
 
     /// F5: read everything again, keeping the selected commit.
     pub(crate) fn reload(&mut self) {
+        if let Some(dir) = &self.config_dir {
+            self.settings = FilterPrefs::load(dir);
+        }
+        self.read_again();
+    }
+
+    fn read_again(&mut self) {
         self.wanted = self.current().map(|e| e.revision.id).or(self.wanted);
         self.diffs.clear();
         self.files.clear();
@@ -652,11 +674,40 @@ impl HistoryWindow {
                     )
                     .on_disabled_hover_text("Not implemented yet");
                 });
+            self.full_history_button(ui);
         });
         if apply {
             self.apply_filter();
             ui.ctx().request_repaint();
         }
+    }
+
+    /// GE's "Show Full History" drop-down.
+    fn full_history_button(&mut self, ui: &mut Ui) {
+        let button = widgets::toolbar_button(ui, Icon::FileHistory, "Show Full History");
+        let mut full = self.settings.full_history;
+        let mut simplify = self.settings.simplify_merges;
+        Popup::menu(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .style(popup_style)
+            .show(|ui| {
+                ui.checkbox(&mut full, "Show full history");
+                let checkbox = egui::Checkbox::new(&mut simplify, "Simplify merges");
+                ui.add_enabled(full, checkbox);
+            });
+        let was = &self.settings;
+        if (full, simplify) == (was.full_history, was.simplify_merges) {
+            return;
+        }
+        // "Simplify merges" changes nothing while the full history is off.
+        let reread = full != was.full_history || full;
+        config::remember(&mut self.settings, self.config_dir.as_ref(), |p| {
+            (p.full_history, p.simplify_merges) = (full, simplify);
+        });
+        if reread {
+            self.read_again();
+        }
+        ui.ctx().request_repaint();
     }
 
     fn pages(&mut self, ui: &mut Ui, loader: &mut Loader) {

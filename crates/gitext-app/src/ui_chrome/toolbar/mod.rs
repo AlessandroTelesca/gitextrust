@@ -27,7 +27,7 @@ use work_dir::work_dir_button;
 
 /// The toolbar, in the order of `FormBrowse.axaml` (Refresh, layout toggles, submodules,
 /// worktrees, working directory, branch, pull, push, commit, stash, explorer, shell, settings),
-/// followed by the placeholder of the filter toolbar.
+/// followed by the filter toolbar.
 pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let has_repo = app.repo.is_some();
     let work_dir = app.repo.as_ref().map(|r| {
@@ -82,6 +82,9 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             actions.push(Action::Settings);
         }
         ui.add_space(6.0);
-        ui.add_enabled_ui(has_repo, filter_strip);
+        let refs = app.repo.as_ref().and_then(|r| r.refs.as_deref());
+        ui.add_enabled_ui(has_repo, |ui| {
+            filter_strip(ui, &mut app.filter, refs, actions);
+        });
     });
 }

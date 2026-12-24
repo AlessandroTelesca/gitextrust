@@ -448,6 +448,67 @@ impl Prefs for GridPrefs {
     }
 }
 
+/// How many texts of the filter box are remembered (GE's `MaxFilterItems`).
+pub const MAX_REVISION_FILTERS: usize = 30;
+
+/// What is remembered of the revision filters (`filter.txt`): the settings GE keeps in its
+/// settings file. The other filters start afresh with the program.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilterPrefs {
+    /// GE's `ShowOnlyFirstParent`.
+    pub first_parent: bool,
+    /// GE's `HideMergeCommits`.
+    pub hide_merge_commits: bool,
+    /// GE's `ShowSimplifyByDecoration`.
+    pub simplify_by_decoration: bool,
+    /// GE's `FullHistoryInFileHistory`, of the File history window and the advanced filter.
+    pub full_history: bool,
+    /// GE's `SimplifyMergesInFileHistory`, likewise.
+    pub simplify_merges: bool,
+    /// GE's `RevisionFilterDropdowns`: the texts the filter box was applied with, newest first.
+    pub revision_filters: Vec<String>,
+}
+
+impl Prefs for FilterPrefs {
+    const FILE: &'static str = "filter.txt";
+
+    fn parse(text: &str) -> Self {
+        let mut prefs = Self::default();
+        for line in text.lines() {
+            let (key, value) = line.split_once('=').unwrap_or((line, ""));
+            let on = value.trim() == "yes";
+            match key.trim() {
+                "first_parent" => prefs.first_parent = on,
+                "hide_merge_commits" => prefs.hide_merge_commits = on,
+                "simplify_by_decoration" => prefs.simplify_by_decoration = on,
+                "full_history" => prefs.full_history = on,
+                "simplify_merges" => prefs.simplify_merges = on,
+                "revision_filter"
+                    if !value.is_empty() && prefs.revision_filters.len() < MAX_REVISION_FILTERS =>
+                {
+                    prefs.revision_filters.push(value.to_owned());
+                }
+                _ => {}
+            }
+        }
+        prefs
+    }
+
+    fn lines(&self) -> Vec<Line> {
+        vec![
+            ("first_parent", yes_no(self.first_parent)),
+            ("hide_merge_commits", yes_no(self.hide_merge_commits)),
+            (
+                "simplify_by_decoration",
+                yes_no(self.simplify_by_decoration),
+            ),
+            ("full_history", yes_no(self.full_history)),
+            ("simplify_merges", yes_no(self.simplify_merges)),
+            ("revision_filter", self.revision_filters.clone()),
+        ]
+    }
+}
+
 /// What the toolbar's Pull button or the pull dialog does (GE's `GitPullAction`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PullAction {
@@ -986,6 +1047,7 @@ mod tests {
         let cfg = ConfigDir::new(&dir);
         check::<CheckoutPrefs>(&cfg, |p| p.pop_stash = Some(true));
         check::<StashPrefs>(&cfg, |p| p.show_count = true);
+        check::<FilterPrefs>(&cfg, |p| p.full_history = true);
         check::<GridPrefs>(&cfg, |p| p.show_artificial_commits = false);
         check::<RemotePrefs>(&cfg, |p| p.autostash = true);
         check::<ClonePrefs>(&cfg, |p| p.add_source("/a"));
