@@ -149,6 +149,10 @@ icons! {
     PatchFormat => "patch_format", "Format patch";
     PatchApply => "patch_apply", "Apply patch";
     PatchView => "patch_view", "View patch file";
+    PluginBackgroundFetch => "plugin_background_fetch", "Plugin: periodic background fetch";
+    PluginCreateLocalBranches => "plugin_create_local_branches", "Plugin: create local tracking branches";
+    PluginDeleteBranches => "plugin_delete_branches", "Plugin: delete obsolete branches";
+    PluginProxySwitcher => "plugin_proxy_switcher", "Plugin: proxy switcher";
 }
 
 impl Icon {

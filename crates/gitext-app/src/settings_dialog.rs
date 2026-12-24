@@ -23,6 +23,7 @@ use crate::config::{
 };
 use crate::dialogs::{self, FolderBrowser, Picked};
 use crate::op_prefs::OperationPrefs;
+use crate::plugins::{PLUGINS, PluginId, PluginSettings};
 use crate::submodule_ops::SubmodulePrefs;
 
 /// Every setting of the program that the dialog shows, and what stands in the same files.
@@ -38,6 +39,7 @@ pub(crate) struct AppSettings {
     pub(crate) commit: CommitPrefs,
     pub(crate) shell: ShellPrefs,
     pub(crate) submodules: SubmodulePrefs,
+    pub(crate) plugins: PluginSettings,
 }
 
 /// What the user asked for.
@@ -58,11 +60,12 @@ enum Page {
     Confirmations,
     Detailed,
     GitConfig,
+    Plugin(PluginId),
 }
 
 impl Page {
-    /// The tree: the group a page is listed under and its name.
-    const ALL: [(Page, &'static str, &'static str); 5] = [
+    /// The program's own pages and git's: the group each is listed under and its name.
+    const OWN: [(Page, &'static str, &'static str); 5] = [
         (Page::General, "Git Extensions", "General"),
         (Page::Appearance, "Git Extensions", "Appearance"),
         (Page::Confirmations, "Git Extensions", "Confirmations"),
@@ -70,14 +73,30 @@ impl Page {
         (Page::GitConfig, "Git", "Config"),
     ];
 
+    /// The tree: those, then a page for each plugin.
+    fn all() -> Vec<(Page, &'static str, &'static str)> {
+        let plugins = PLUGINS
+            .iter()
+            .map(|p| (Page::Plugin(p.id), "Plugins", p.name));
+        Self::OWN.into_iter().chain(plugins).collect()
+    }
+
     fn at(self) -> usize {
-        Self::ALL.iter().position(|p| p.0 == self).unwrap_or(0)
+        Self::all().iter().position(|p| p.0 == self).unwrap_or(0)
+    }
+
+    /// What the caption of the dialog says.
+    fn title(self) -> String {
+        match self {
+            Page::Plugin(id) => format!("Settings - Plugin: {}", id.plugin().name),
+            _ => format!("Settings - {}", Self::all()[self.at()].2),
+        }
     }
 }
 
 /// Widest the dialog gets, and the width of its tree.
 const WIDTH: f32 = 780.0;
-const TREE_WIDTH: f32 = 160.0;
+const TREE_WIDTH: f32 = 195.0;
 const TREE_ROW: f32 = 20.0;
 /// The column of the captions in front of fields.
 const CAPTION: f32 = 190.0;
@@ -118,12 +137,17 @@ impl SettingsDialog {
         self.git.source = Source::At(ConfigLevel::Local);
     }
 
+    /// The page of one plugin.
+    pub(crate) fn show_plugin(&mut self, id: PluginId) {
+        self.page = Page::Plugin(id);
+    }
+
     pub(crate) fn show(&mut self, ctx: &Context) -> Answer {
         let screen = ctx.content_rect();
         let width = (screen.width() - 40.0).min(WIDTH);
         // What the caption, the buttons and a margin leave of the window.
         let height = (screen.height() - 130.0).clamp(200.0, 500.0);
-        let title = format!("Settings - {}", Page::ALL[self.page.at()].2);
+        let title = self.page.title();
         let mut answer = Answer::Open;
         let ((), close) = dialogs::dialog(ctx, "settings_dialog", &title, width, |ui| {
             // Grey while the error box lies over it.
@@ -192,7 +216,8 @@ impl SettingsDialog {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut group = "";
         let mut chosen = None;
-        for (page, under, name) in Page::ALL {
+        let pages = Page::all();
+        for &(page, under, name) in &pages {
             if group != under {
                 group = under;
                 let font = FontId::new(metrics::UI_FONT_SIZE, gitext_ui::fonts::bold_family());
@@ -225,11 +250,11 @@ impl SettingsDialog {
                 let at = page.at();
                 let next = match (up, down) {
                     (true, _) => at.saturating_sub(1),
-                    (_, true) => (at + 1).min(Page::ALL.len() - 1),
+                    (_, true) => (at + 1).min(pages.len() - 1),
                     _ => at,
                 };
                 if next != at {
-                    chosen = Some(Page::ALL[next].0);
+                    chosen = Some(pages[next].0);
                     // It takes the keyboard when it is drawn.
                     self.focus = true;
                 }
@@ -254,6 +279,7 @@ impl SettingsDialog {
             Page::Confirmations => self.confirmations(ui),
             Page::Detailed => self.detailed(ui),
             Page::GitConfig => return self.git.show(ui),
+            Page::Plugin(id) => return (id.plugin().settings)(ui, &mut self.edit.plugins),
         }
         false
     }

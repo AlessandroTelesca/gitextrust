@@ -491,6 +491,10 @@ pub struct RepoView {
     started: Instant,
     /// Time from start until the first batch arrived.
     pub first_batch_after: Option<Duration>,
+    /// The list being read beside the one shown ([`Self::reload_quietly`]).
+    quiet: Option<Box<RepoView>>,
+    /// The list was swapped for that one: the grid keeps its place.
+    replaced: bool,
 }
 
 pub(crate) fn new_graph() -> RevisionGraph<ObjectId> {
@@ -519,13 +523,24 @@ impl RepoView {
         options: LogOptions,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        let mut view = Self::unread(info, show_artificial, options, Arc::new(wake));
+        view.start_log();
+        view
+    }
+
+    /// A view that has read nothing yet.
+    fn unread(
+        info: RepoInfo,
+        show_artificial: bool,
+        options: LogOptions,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
         let runner = info.runner();
         // The rows are about the working directory and the index.
         let show_artificial = show_artificial && !info.is_bare();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let (_, rx) = mpsc::channel();
         let browse = Browse::new(runner.clone(), Arc::clone(&wake));
-        let mut view = RepoView {
+        RepoView {
             browse,
             submodules: Submodules::default(),
             info,
@@ -557,14 +572,23 @@ impl RepoView {
             built: 0,
             started: Instant::now(),
             first_batch_after: None,
-        };
-        view.start_log();
-        view
+            quiet: None,
+            replaced: false,
+        }
     }
 
     /// Read the commits, the upstreams and the status.
     fn start_log(&mut self) {
         self.start_list();
+        self.start_upstreams();
+        self.submodules.load(&self.info, &self.runner, &self.wake);
+        // A read that is under way may be older than what made the log be read again.
+        self.work.rx = None;
+        self.refresh_status();
+    }
+
+    /// Read how far the branches are from their upstreams.
+    fn start_upstreams(&mut self) {
         // A fresh channel, so stale upstreams can never arrive.
         let (tx, rx) = mpsc::channel();
         self.upstreams_rx = rx;
@@ -579,10 +603,60 @@ impl RepoView {
                 }
             });
         drop(spawned);
-        self.submodules.load(&self.info, &self.runner, &self.wake);
-        // A read that is under way may be older than what made the log be read again.
-        self.work.rx = None;
+    }
+
+    /// Read the commits again while the list stays as it is: what a background fetch brought.
+    /// [`Self::take_quiet_reload`] shows it once it is read.
+    pub(crate) fn reload_quietly(&mut self) {
+        let mut next = Self::unread(
+            self.info.clone(),
+            self.show_artificial,
+            self.options.clone(),
+            Arc::clone(&self.wake),
+        );
+        next.selected = self.selected;
+        next.start_list();
+        self.quiet = Some(Box::new(next));
+    }
+
+    pub(crate) fn quiet_reload_ready(&self) -> bool {
+        self.quiet
+            .as_ref()
+            .is_some_and(|q| !q.is_loading() && q.finishing.is_none())
+    }
+
+    /// Put the list read quietly in the place of the one shown. The selection stays.
+    pub(crate) fn take_quiet_reload(&mut self) {
+        let Some(mut next) = self.quiet.take() else {
+            return;
+        };
+        // A read that failed leaves what there is.
+        if matches!(next.state, LoadState::Failed(_)) {
+            return;
+        }
+        std::mem::swap(&mut self.graph, &mut next.graph);
+        std::mem::swap(&mut self.revisions, &mut next.revisions);
+        std::mem::swap(&mut self.index, &mut next.index);
+        std::mem::swap(&mut self.state, &mut next.state);
+        self.refs = next.refs.take();
+        self.ref_tree = std::mem::take(&mut next.ref_tree);
+        self.artificial_added = next.artificial_added;
+        // As far down as the old rows were built, at once: the view may be there.
+        self.built = self.built.min(self.graph.count().saturating_sub(1));
+        self.graph.cache_to(self.built, self.built);
+        self.selected_row = None;
+        self.selected_row_stale = self.selected.is_some();
+        self.start_upstreams();
         self.refresh_status();
+        if self.is_filtered() {
+            self.keep_selection_listed(&Ancestors::default());
+        }
+        self.replaced = true;
+    }
+
+    /// Whether the list was just swapped by [`Self::take_quiet_reload`]. True once.
+    pub(crate) fn take_replaced(&mut self) -> bool {
+        std::mem::take(&mut self.replaced)
     }
 
     /// Read the commits, with the refs, in the background.
@@ -609,6 +683,7 @@ impl RepoView {
     /// List the commits `options` asks for. The refs, the status and the selection stay.
     pub(crate) fn set_log_options(&mut self, options: LogOptions) {
         self.options = options;
+        self.quiet = None;
         self.clear_list();
         self.reveal_selection = true;
         self.start_list();
@@ -846,6 +921,7 @@ impl RepoView {
 
     /// Reload the log and refs; the selection is kept if the commit still exists.
     pub fn reload(&mut self) {
+        self.quiet = None;
         self.browse.clear_cache();
         self.clear_list();
         self.refs = None;
@@ -934,6 +1010,15 @@ impl RepoView {
             self.upstreams = Some(upstreams);
             changed = true;
         }
+        if let Some(quiet) = &mut self.quiet {
+            changed |= quiet.pump_log();
+        }
+        changed | self.pump_log()
+    }
+
+    /// Take over the commits read so far. Returns `true` if anything changed.
+    fn pump_log(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(event) = self.rx.try_recv() {
             changed = true;
             match event {

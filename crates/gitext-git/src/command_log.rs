@@ -313,6 +313,20 @@ fn mask_word(word: &str, remote: bool) -> String {
     word.into_owned()
 }
 
+/// The value of a proxy setting with its password as `***`. Unlike a URL elsewhere it may have
+/// no `scheme://`, and whatever stands between the first `:` and the last `@` is the password.
+pub fn redact_proxy(value: &str) -> String {
+    let start = value.find("://").map_or(0, |at| at + 3);
+    let (scheme, rest) = value.split_at(start);
+    if let Some((user_info, host)) = rest.rsplit_once('@')
+        && let Some((user, password)) = user_info.split_once(':')
+        && !password.is_empty()
+    {
+        return format!("{scheme}{user}:***@{host}");
+    }
+    redact_passwords(value).into_owned()
+}
+
 /// The arguments as one line, without secrets.
 pub(crate) fn masked_line<'a>(args: impl Iterator<Item = &'a OsStr>) -> String {
     let mut line = String::new();
@@ -322,15 +336,23 @@ pub(crate) fn masked_line<'a>(args: impl Iterator<Item = &'a OsStr>) -> String {
     let mut setting = false;
     // Everything that follows is a secret: the values of a `config` key.
     let mut secret = false;
+    // Everything that follows is a proxy: the values of a `config` key such as `http.proxy`.
+    let mut proxy = false;
     for arg in args {
         let arg = arg.to_string_lossy();
         let remote = command.as_deref().is_some_and(|c| NETWORK.contains(&c));
+        let is_proxy = |key: &str| key.to_ascii_lowercase().ends_with(".proxy");
         let shown = if secret && !arg.starts_with('-') {
             "***".to_owned()
+        } else if proxy && !arg.starts_with('-') {
+            redact_proxy(&arg)
         } else if std::mem::take(&mut setting) {
             match arg.split_once('=') {
                 Some((key, value)) if !value.is_empty() && is_secret_name(key) => {
                     format!("{}=***", mask_word(key, false))
+                }
+                Some((key, value)) if is_proxy(key) => {
+                    format!("{key}={}", redact_proxy(value))
                 }
                 _ => mask_word(&arg, false),
             }
@@ -345,6 +367,7 @@ pub(crate) fn masked_line<'a>(args: impl Iterator<Item = &'a OsStr>) -> String {
             {
                 secret = true;
             }
+            proxy |= command.as_deref() == Some("config") && is_proxy(&arg);
             mask_word(&arg, remote)
         };
         if command.is_none() {
@@ -389,6 +412,27 @@ mod tests {
 
     fn masked(args: &[&str]) -> String {
         masked_line(args.iter().map(OsStr::new))
+    }
+
+    #[test]
+    fn proxy_passwords_are_masked_however_they_are_written() {
+        for (value, shown) in [
+            ("http://me:s3cret@proxy:8080", "http://me:***@proxy:8080"),
+            ("me:s3/cret@proxy:8080", "me:***@proxy:8080"),
+            ("http://me:p@ss word@proxy", "http://me:***@proxy"),
+            ("me@proxy:8080", "me@proxy:8080"),
+            ("proxy:8080", "proxy:8080"),
+        ] {
+            assert_eq!(redact_proxy(value), shown);
+        }
+        assert_eq!(
+            masked(&["config", "--global", "http.proxy", "me:s3/cret@proxy:8080"]),
+            "config --global http.proxy me:***@proxy:8080"
+        );
+        assert_eq!(
+            masked(&["-c", "http.proxy=me:s3/cret@proxy:8080", "fetch"]),
+            "-c http.proxy=me:***@proxy:8080 fetch"
+        );
     }
 
     #[test]

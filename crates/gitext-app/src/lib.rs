@@ -61,6 +61,7 @@
 //! | `submodule_tree`, `submodule_text` | the tree of projects, and a submodule in the diff views |
 //! | [`desktop`] | starting other programs |
 //! | `terminal` | which terminal that is |
+//! | `plugins` | the built-in plugins, their menu entries, settings and windows |
 //! | `upkeep` | the editors of git's files, "add to .gitignore", sparse working copy, maintenance |
 //! | `file_editor`, `ignore_dialog`, `sparse_window`, `lost_objects` | their windows |
 //! | `command_log_window` | the Git command log window |
@@ -115,6 +116,7 @@ mod manage;
 mod op_prefs;
 mod operation_notice;
 mod ops;
+mod plugins;
 mod process_dialog;
 mod process_runner;
 mod push_multiple;
@@ -251,6 +253,7 @@ pub(crate) enum Action {
     External(external_ops::ExternalCommand),
     Submodule(submodule_ops::SubmoduleCommand),
     Upkeep(upkeep::UpkeepCommand),
+    Plugin(plugins::PluginCommand),
 }
 
 /// Top-level application state.
@@ -304,6 +307,8 @@ pub struct GitExtApp {
     repo_ops: repo_ops::RepoOps,
     /// The other programs.
     external: external_ops::External,
+    /// The built-in plugins: their settings, window and background fetch.
+    plugins: plugins::Plugins,
 }
 
 impl Default for GitExtApp {
@@ -373,6 +378,7 @@ impl GitExtApp {
         let external =
             external_ops::External::new(options.desktop.clone(), options.config_dir.as_ref());
         let manage = manage::Manage::new(options.config_dir.clone());
+        let plugins = plugins::Plugins::new(options.config_dir.as_ref());
         Self {
             options,
             recent,
@@ -403,6 +409,7 @@ impl GitExtApp {
             filter,
             repo_ops,
             external,
+            plugins,
         }
     }
 
@@ -462,6 +469,7 @@ impl GitExtApp {
             .or_else(|| self.manage.remotes.runner.log())
             .or_else(|| self.manage.submodules.log())
             .or_else(|| self.manage.upkeep.log())
+            .or_else(|| self.plugins.log())
     }
 
     /// Whether a merge, cherry-pick, revert, reset or conflict command (or the reading before
@@ -493,6 +501,7 @@ impl GitExtApp {
         self.manage.remotes.runner.askpass = Some(program.clone());
         self.manage.submodules.set_askpass(program.clone());
         self.manage.upkeep.set_askpass(program.clone());
+        self.plugins.askpass = Some(program.clone());
         self.remotes.runner.askpass = Some(program);
     }
 
@@ -627,6 +636,7 @@ impl GitExtApp {
                 Action::Remotes(command) => self.remotes_command(ctx, command),
                 Action::Worktree(command) => self.worktree_command(ctx, command),
                 Action::Upkeep(command) => self.upkeep_command(ctx, command),
+                Action::Plugin(command) => self.plugin_command(ctx, command),
                 Action::Tag(command) => self.tag_command(ctx, command),
                 Action::Remote(command) => {
                     if let Some(r) = &self.repo
@@ -883,6 +893,7 @@ impl GitExtApp {
             || self.tags.is_active()
             || self.ops.is_active()
             || self.manage.is_active()
+            || self.plugins.is_active()
             || self.filter.dialog.is_some()
             || self.repo_ops.is_active()
         {
@@ -1005,6 +1016,8 @@ impl GitExtApp {
             r.pump();
         }
         self.poll_manage(&ctx);
+        self.poll_plugins(&ctx);
+        self.show_fetched(&ctx);
         self.poll_external(&ctx);
         self.ops.retain(self.repo.as_ref().map(|r| r.info.root()));
         let outcome = self.ops.poll();
@@ -1072,6 +1085,7 @@ impl GitExtApp {
             self.tags.hidden();
             self.ops.hidden();
             self.manage.hidden();
+            self.plugins.hidden();
             self.show_dialog(&ctx, &mut actions);
         } else {
             self.show_settings(&ctx);
@@ -1084,6 +1098,7 @@ impl GitExtApp {
             let outcome = self.ops.show(&ctx, keep_open, self.repo.as_ref());
             self.after_operation(&ctx, outcome);
             self.show_manage(&ctx);
+            self.show_plugins(&ctx);
             self.show_filter_dialog(&ctx);
             let outcome = self.clone.show(&ctx, self.remotes.prefs.keep_dialog_open);
             self.after_clone_action(&ctx, outcome);
@@ -1116,6 +1131,7 @@ impl GitExtApp {
         let blocked = self.quit.is_asking()
             || self.ops.is_active()
             || self.manage.is_active()
+            || self.plugins.is_active()
             || self.settings.is_some();
         self.windows.set_blocked(&ctx, blocked);
 
@@ -1182,6 +1198,11 @@ impl GitExtApp {
 }
 
 impl eframe::App for GitExtApp {
+    /// Also while the window is not drawn.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.background_tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         GitExtApp::ui(self, ui);
     }
@@ -1192,6 +1213,7 @@ impl eframe::App for GitExtApp {
         self.clone.shutdown();
         self.tags.shutdown();
         self.manage.shutdown();
+        self.plugins.shutdown();
         self.windows.save_messages();
         self.windows.shutdown();
         self.save_geometry();

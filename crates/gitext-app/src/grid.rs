@@ -72,6 +72,8 @@ pub struct GridState {
     multi: Vec<ObjectId>,
     /// Where a range picked with Shift starts.
     anchor: Option<ObjectId>,
+    /// The commit in the first row in view and how far that row is scrolled out.
+    top: Option<(ObjectId, f32)>,
 }
 
 impl Default for GridState {
@@ -92,6 +94,7 @@ impl Default for GridState {
             non_relatives_text_gray: false,
             multi: Vec::new(),
             anchor: None,
+            top: None,
         }
     }
 }
@@ -609,6 +612,18 @@ fn show_inner(
         st.reveal = Some(row);
         st.keep_selected = false;
     }
+    // A list read again quietly: what was in view stays there. At the very top, the top
+    // stays, where the new commits are.
+    let mut anchored = false;
+    if view.take_replaced()
+        && st.scroll_offset > 0.5
+        && let Some((id, into)) = st.top
+        && let Some(row) = view.graph.try_get_row_index(&id)
+    {
+        st.scroll_offset = row as f32 * row_h + into;
+        scroll = scroll.vertical_scroll_offset(st.scroll_offset);
+        anchored = true;
+    }
     if let Some(row) = st.reveal.take()
         && st.viewport_h > 0.0
     {
@@ -625,6 +640,9 @@ fn show_inner(
     }
 
     let now = fmt::now_unix();
+    let rubber_band = ui.spacing().scroll.kinetic.rubber_band;
+    // egui takes an offset beyond the old end for an overscroll and springs back from it.
+    ui.spacing_mut().scroll.kinetic.rubber_band = rubber_band && !anchored;
     let output = widgets::scroll_area_rows(ui, scroll, row_h, total, |ui, range| {
         if range.is_empty() {
             return;
@@ -844,8 +862,14 @@ fn show_inner(
         }
         // Rows below the end while the last rows are still being built are drawn empty.
     });
+    ui.spacing_mut().scroll.kinetic.rubber_band = rubber_band;
     st.scroll_offset = output.state.clamped_offset().y;
     st.viewport_h = output.inner_rect.height();
+    let first = (st.scroll_offset / row_h).floor();
+    st.top = view
+        .graph
+        .id_for_row(first as usize)
+        .map(|&id| (id, st.scroll_offset - first * row_h));
     if let Some(row) = view.selected_row() {
         let top = row as f32 * row_h;
         let end = st.scroll_offset + st.viewport_h;

@@ -615,6 +615,14 @@ impl Windows {
             .any(|(_, w)| matches!(&lock(w).page, Page::Stash(s) if s.is_busy() || s.is_reading()))
     }
 
+    /// Whether the user has a commit dialog or the Stash window open.
+    pub(crate) fn is_working(&self) -> bool {
+        self.open.iter().any(|(_, w)| {
+            let w = lock(w);
+            !w.closed && matches!(w.page, Page::Commit(_) | Page::Stash(_))
+        })
+    }
+
     /// Whether a command of a Stash window is running.
     pub(crate) fn is_stash_busy(&self) -> bool {
         self.open

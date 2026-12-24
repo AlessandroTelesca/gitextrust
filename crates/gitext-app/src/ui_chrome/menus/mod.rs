@@ -57,7 +57,7 @@ pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Actio
                 });
                 bar_menu(ui, "View", |ui| view_menu(ui, app, actions));
                 bar_menu(ui, "Commands", |ui| commands_menu(ui, app, actions));
-                bar_menu(ui, "Plugins", plugins_menu);
+                bar_menu(ui, "Plugins", |ui| plugins_menu(ui, app, actions));
                 bar_menu(ui, "Tools", |ui| tools_menu(ui, app, actions));
                 bar_menu(ui, "Help", |ui| help_menu(ui, actions));
             });

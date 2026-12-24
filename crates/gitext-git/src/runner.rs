@@ -79,6 +79,8 @@ pub struct GitRunner {
     cwd: PathBuf,
     read_only: bool,
     c_locale: bool,
+    /// Left out of the running writes even when it writes.
+    unlisted: bool,
     env: Vec<(OsString, OsString)>,
 }
 
@@ -90,6 +92,7 @@ impl GitRunner {
             cwd: cwd.into(),
             read_only: true,
             c_locale: true,
+            unlisted: false,
             env: Vec::new(),
         }
     }
@@ -111,6 +114,13 @@ impl GitRunner {
     /// `GIT_AUTHOR_DATE`). Applied last, so it also overrides the variables set by the runner.
     pub fn with_env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.env.push((key.into(), value.into()));
+        self
+    }
+
+    /// The same runner, whose commands are not [running writes](crate::running_writes): for
+    /// work in the background that may be stopped at any time.
+    pub(crate) fn unlisted(mut self) -> Self {
+        self.unlisted = true;
         self
     }
 
@@ -174,7 +184,7 @@ impl GitRunner {
     /// Lists `command` among the [running writes](crate::running_writes) while the result
     /// lives, unless this runner only reads.
     pub(crate) fn listed(&self, command: &Command) -> Option<Listed> {
-        if self.read_only {
+        if self.read_only || self.unlisted {
             return None;
         }
         running::list(command, self.cwd.clone())

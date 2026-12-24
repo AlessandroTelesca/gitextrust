@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write as _};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -51,6 +52,18 @@ impl ConfigDir {
     pub(crate) fn write(&self, name: &str, text: impl AsRef<[u8]>) -> io::Result<()> {
         fs::create_dir_all(&self.0)?;
         replace_file(&self.file(name), text.as_ref())
+    }
+
+    /// Make `name`, if it is not there yet, and let nobody but the user read it: what is
+    /// written over it keeps that.
+    fn keep_private(&self, name: &str) -> io::Result<()> {
+        fs::create_dir_all(&self.0)?;
+        let file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(self.file(name))?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
     }
 
     /// What is in `name`; nothing if there is no such file.
@@ -174,6 +187,9 @@ pub trait Prefs: Clone + Default + PartialEq {
     /// The name of the file.
     const FILE: &'static str;
 
+    /// The file holds a password: it is made for the user's eyes only.
+    const PRIVATE: bool = false;
+
     /// What the lines of the file say; anything absent or unknown keeps its default.
     fn parse(text: &str) -> Self;
 
@@ -206,6 +222,9 @@ pub trait Prefs: Clone + Default + PartialEq {
             return Ok(());
         }
         let text = edit_lines(&dir.read(Self::FILE)?, &changes);
+        if Self::PRIVATE {
+            dir.keep_private(Self::FILE)?;
+        }
         dir.write(Self::FILE, text)
     }
 

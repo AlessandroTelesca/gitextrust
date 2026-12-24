@@ -87,6 +87,12 @@ Six further icons of the Repository menu are unchanged copies of upstream Git Ex
 `delete_index_lock.png` and `edit_git_config.png` (upstream `EditGitIgnore.png`, `Maintenance.png`,
 `CompressGitDatabase.png`, `RecoverLostObjects.png`, `DeleteIndexLock.png`, `EditGitConfig.png`).
 
+Four icons of the built-in plugins are unchanged copies of those of the upstream Git Extensions
+plugins (`src/plugins/*/Resources/`) and have not been compared with the Fugue download either:
+`plugin_background_fetch.png`, `plugin_create_local_branches.png`, `plugin_delete_branches.png` and
+`plugin_proxy_switcher.png` (upstream `IconBackgroundFetch.png`, `IconCreateLocalBranches.png`,
+`IconDeleteUnusedBranches.png`, `IconProxySwitcher.png`).
+
 | File | Variant |
 | --- | --- |
 | `open_repo.png` | `Icon::OpenRepo` |

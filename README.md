@@ -47,7 +47,8 @@ This is still not the whole of Git Extensions. The menus and toolbar follow it, 
 entries for things that do nothing yet: menu entries are greyed out, and toolbar buttons say "not
 implemented yet" in their tooltips. Still missing, among others:
 
-- plugins and translations
+- the other plugins (large files, statistics, release notes, Gource, GitHub, build servers) and
+  translations
 
 ## What works today
 
@@ -289,6 +290,29 @@ All in the Repository menu; in a bare repository, those that need no working dir
   branch or save them, or prune them; delete a left-over `index.lock`, after being told how old it is
   and whether a running git may hold it; edit `.git/config`, which is only saved if git can read it.
 - **Repository settings** opens the settings on the repository's own git configuration.
+
+### Plugins
+
+Git Extensions' plugins are .NET assemblies, which this program cannot load: the ones it has are
+part of it. They are in the Plugins menu; "Plugins settings..." there opens their pages of the
+settings dialog. The settings are the same for every repository and are kept in
+`~/.config/gitextrust/plugin_*.txt`.
+
+- **Create local tracking branches:** a local branch for every branch of a remote that has none of
+  its name. What would be created is listed first; existing branches are not touched.
+- **Delete obsolete branches:** the branches merged into a branch of your choice (and, if you ask
+  for them, the unmerged ones), local or of a remote, filtered by a regular expression, those older
+  than a number of days ticked. The current branch, branches checked out in a worktree or used by a
+  rebase or bisect, and the branch compared with are never offered. You are asked first, a branch
+  that moved since it was listed is kept, a remote branch is deleted only if the remote still has it
+  where the list showed it, and the commit ids are shown afterwards so that you can restore one.
+- **Periodic background fetch:** off until you set an interval or "Fetch immediately on repository
+  opening". It never asks for a password (a fetch that needs one fails, and the menu says why),
+  waits while a dialog, a commit window or another git command is at work, pauses longer after each
+  failure, and leaves the selection and the place of the list where they are.
+- **Proxy Switcher:** sets or unsets git's `http.proxy` to the proxy of its settings, for the
+  repository or for all. The password is masked wherever it is shown, but it is stored in plain
+  text, in the plugin's settings file (readable by you only) and in git's configuration.
 
 ## Screenshots
 

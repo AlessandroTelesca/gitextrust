@@ -37,6 +37,8 @@ mod filters;
 mod history;
 #[path = "git/history_random.rs"]
 mod history_random;
+#[path = "git/housekeeping.rs"]
+mod housekeeping;
 #[path = "git/init.rs"]
 mod init;
 #[path = "git/interrupted.rs"]

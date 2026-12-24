@@ -10,12 +10,13 @@ use crate::config::{
     StashPrefs, ThemeChoice,
 };
 use crate::op_prefs::OperationPrefs;
+use crate::plugins::PluginId;
 use crate::settings_dialog::{Answer, AppSettings, GitPage, SettingsDialog};
 use crate::submodule_ops::SubmodulePrefs;
 
 /// Save what changed from `before` to `after`, and say what the settings are now. `current` is
 /// what the application holds.
-fn store<T: Prefs>(
+pub(crate) fn store<T: Prefs>(
     dir: Option<&ConfigDir>,
     current: &T,
     before: &T,
@@ -30,7 +31,7 @@ fn store<T: Prefs>(
         .map_err(|e| cannot("save", dir, T::FILE, &e))
 }
 
-fn cannot(what: &str, dir: &ConfigDir, file: &str, error: &std::io::Error) -> String {
+pub(crate) fn cannot(what: &str, dir: &ConfigDir, file: &str, error: &std::io::Error) -> String {
     let path = dir.path().join(file);
     format!("Cannot {what} {}: {error}", path.display())
 }
@@ -58,6 +59,14 @@ impl GitExtApp {
         ctx.request_repaint();
     }
 
+    /// The settings dialog on the page of a plugin.
+    pub(crate) fn open_plugin_settings(&mut self, ctx: &Context, id: PluginId) {
+        self.open_settings(ctx);
+        if let Some(dialog) = &mut self.settings {
+            dialog.show_plugin(id);
+        }
+    }
+
     fn settings_in_use(&self) -> AppSettings {
         AppSettings {
             theme: self.appearance.choice(),
@@ -76,6 +85,7 @@ impl GitExtApp {
             shell: self.external.prefs().clone(),
             // Read from its file whenever it is wanted.
             submodules: self.manage.submodules.prefs(),
+            plugins: self.plugins.settings.clone(),
         }
     }
 
@@ -107,6 +117,7 @@ impl GitExtApp {
         read(&dir, errors_of, |_: CommitPrefs| {});
         read(&dir, errors_of, |p: ShellPrefs| self.external.set_prefs(p));
         read(&dir, errors_of, |_: SubmodulePrefs| {});
+        self.plugins.settings.reload(&dir, errors_of);
         errors
     }
 
@@ -168,6 +179,12 @@ impl GitExtApp {
         save!(commit, |_| {});
         save!(shell, |p| self.external.set_prefs(p));
         save!(submodules, |_| {});
+        self.plugins.settings.save(
+            dir.as_ref(),
+            &mut dialog.before.plugins,
+            &mut dialog.edit.plugins,
+            &mut errors,
+        );
         self.windows.reload_prefs(ctx);
 
         let (written, result) = dialog.git.save();

@@ -39,6 +39,7 @@
 //! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
+//! | The built-in plugins: unused branches, tracking branches, unattended fetch | [`unused_branches`], [`create_tracking_branch`], [`run_unattended`] | `src/plugins/*` |
 //! | Stashes: list, save, apply, pop, drop, content | [`list_stashes`], [`save_stash`], [`apply_stash`], [`pop_stash`], [`drop_stash`], [`clear_stashes`], [`stash_files`] | `FormStash`, `Commands.StashSave` |
 //! | Tags: create, delete, push, read | [`create_tag`], [`delete_tags`], [`push_tag`], [`push_all_tags`], [`delete_remote_tag`], [`tag_details`] | `FormCreateTag`, `FormDeleteTag` |
 //! | Manage remotes and branch upstreams | [`configured_remotes`], [`add_remote`], [`set_remote_urls`], [`set_remote_enabled`], [`rename_remote`], [`remove_remote`], [`branch_upstreams`] | `FormRemotes`, `ConfigFileRemoteSettingsManager` |
@@ -125,6 +126,7 @@ mod error;
 mod git_config;
 mod head_log;
 mod history;
+mod housekeeping;
 mod init;
 mod interrupted;
 mod log;
@@ -187,6 +189,7 @@ pub use clone::{
     CloneBranch, CloneOptions, CloneResult, PartialClone, clone_directory_name, clone_repository,
     list_remote_branches,
 };
+pub use command_log::redact_proxy;
 pub use command_log::{
     COMMAND_LOG_CAPACITY, CommandEntry, CommandStatus, clear_command_log, command_log,
     command_log_revision,
@@ -205,6 +208,10 @@ pub use error::{GitError, Result};
 pub use git_config::{ConfigLevel, GitConfig, read_git_config, set_git_config};
 pub use history::{
     FileHistory, FileRevision, HistoryGraph, HistoryOptions, file_history, history_of,
+};
+pub use housekeeping::{
+    UnusedBranch, UnusedQuery, branches_without_local, create_tracking_branch,
+    delete_unused_branch, ref_state, run_unattended, unused_branch_changed, unused_branches,
 };
 pub use init::{InitResult, InitTarget, RepositoryKind, init_repository, inspect_init_target};
 pub use log::{
