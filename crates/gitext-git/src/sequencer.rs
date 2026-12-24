@@ -39,8 +39,8 @@ pub enum Operation {
     CherryPick,
     /// `REVERT_HEAD` or a revert sequence exists.
     Revert,
-    /// `git am` is applying patches. **Detected only**: continuing, skipping and aborting it are
-    /// not ported.
+    /// `git am` is applying patches, see [`apply_mail_patches`](crate::apply_mail_patches) and
+    /// [`am_patches`](crate::am_patches).
     Am,
 }
 
@@ -87,7 +87,12 @@ pub struct RebaseProgress {
 /// [`staged_before`](Self::staged_before): skip and abort ask first ([`StagedWork`]).
 /// [`partly_changed`](Self::partly_changed): warn that the work tree may hold half of a checkout.
 /// Skip and abort then discard the changes to tracked files.
-/// [`Operation::Am`] is only shown.
+/// [`Operation::Am`]: [`continue_operation`] commits what is staged as the current patch (it
+/// takes no [message](ContinueOptions::message), and ignores
+/// [`allow_empty`](ContinueOptions::allow_empty)), [`skip_operation`] drops the patch,
+/// [`abort_operation`] goes back to where `am` started, [`quit_operation`] forgets it and
+/// leaves everything. [`current`](Self::current) is `None`; the [`subject`](Self::subject) is
+/// the patch's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationState {
     /// Which one. A rebase wins over the merge or cherry-pick it may be in the middle of.
@@ -121,6 +126,9 @@ pub struct OperationState {
     /// `--no-commit` pick, `git add`), and they still are. git's abort and skip would throw them
     /// away, so [`abort_operation`] and [`skip_operation`] ask for [`StagedWork::Discard`];
     /// [`quit_operation`] keeps them. Only known for an operation this crate started.
+    ///
+    /// Also an `am` that applied nothing because changes were staged: continuing would commit
+    /// them as the patch and is refused, skip would throw them away, abort keeps them.
     pub staged_before: bool,
     /// Cherry-pick and revert: git refused to start the [current](Self::current) step, because
     /// files were in the way. Nothing of it was done. Move them away and continue, which runs
@@ -745,6 +753,10 @@ pub fn operation_state_in(
             onto: state_line(dir.join("onto")).and_then(|s| s.trim().parse().ok()),
         });
         state.current = state_line(dir.join("original-commit")).and_then(|s| s.trim().parse().ok());
+        if state.operation == Operation::Am {
+            state.subject = am_subject(dir);
+            state.staged_before = dir.join("dirtyindex").exists() && !index_is_clean(runner)?;
+        }
         state.autostash = dir.join("autostash").exists();
         state.unstarted = state.operation == Operation::Rebase && !dir.join("head-name").exists();
         state.partly_changed = state.unstarted && work_tree_changed(runner)?;
@@ -795,6 +807,14 @@ pub fn operation_state_in(
         state.subject = subject_of(runner, &id)?;
     }
     Ok(Some(state))
+}
+
+/// The subject of the patch `git am` is at, from what it took out of the mail.
+fn am_subject(dir: &Path) -> Option<String> {
+    let info = std::fs::read(dir.join("info")).ok()?;
+    let text = String::from_utf8_lossy(&info);
+    let line = text.lines().find_map(|l| l.strip_prefix("Subject: "))?;
+    Some(line.to_owned())
 }
 
 /// `refs/heads/topic` is `topic`; `detached HEAD` is `None`.
@@ -1203,11 +1223,6 @@ pub(crate) fn run_shown<S: AsRef<OsStr>>(
 
 /// The state, which must be of `operation`.
 fn expect(runner: &GitRunner, operation: Operation) -> Result<OperationState> {
-    if operation == Operation::Am {
-        return Err(invalid(
-            "git am is only detected, use git on the command line",
-        ));
-    }
     operation_state(runner)?
         .filter(|s| s.operation == operation)
         .ok_or_else(|| invalid(format!("no {} is in progress", operation.name())))
@@ -1339,6 +1354,18 @@ pub fn continue_operation(
     let state = expect(runner, operation)?;
     if state.unstarted {
         return Err(invalid("the rebase never started, abort it"));
+    }
+    if operation == Operation::Am {
+        if options.message.is_some() {
+            return Err(invalid("git am takes the message of the patch"));
+        }
+        if state.staged_before {
+            return Err(invalid(
+                "no patch was applied, because changes were staged: continuing would commit \
+                 them as the first patch. Abort, which keeps them",
+            ));
+        }
+        return resume_am(runner, "--continue", context, &mut on_event);
     }
     let cut = find_cut(runner, operation)?;
     in_place(runner, operation, cut.as_ref())?;
@@ -1576,6 +1603,9 @@ fn in_place(
              the {name}"
         )));
     }
+    if operation == Operation::Am {
+        return am_in_place(runner, &files);
+    }
     if operation != Operation::Rebase {
         return Ok(());
     }
@@ -1624,6 +1654,46 @@ fn in_place(
         ));
     }
     Ok(())
+}
+
+/// [`in_place`] for `git am`: the patches that are left, or the reset of an abort, would go to
+/// whatever branch was checked out since.
+fn am_in_place(runner: &GitRunner, files: &OperationPaths) -> Result<()> {
+    // Written once, when `am` starts.
+    let Ok(start) = files.rebase_apply.join("applying").metadata() else {
+        return Ok(());
+    };
+    let first = head_line(rev_id(runner, "ORIG_HEAD")?);
+    let now = match attached_to(runner)? {
+        Some(branch) => branch,
+        None => head_line(head_id(runner)?),
+    };
+    let Some(from) = head_log::switched_from(runner, start.mtime(), &first, &now)? else {
+        return Ok(());
+    };
+    Err(invalid(format!(
+        "HEAD was switched from '{from}' to '{now}' since git am stopped: the patches would go \
+         there. Check out '{from}' again (`git checkout {from}`), or quit am"
+    )))
+}
+
+/// The `git am` side of [`continue_operation`], [`skip_operation`] and [`abort_operation`], as
+/// `FormApplyPatch` runs them (`am --3way --continue|--skip|--abort`).
+fn resume_am(
+    runner: &GitRunner,
+    how: &str,
+    context: &RemoteContext,
+    on_event: &mut dyn FnMut(ProgressEvent),
+) -> Result<OperationResult> {
+    let files = markers(runner)?;
+    am_in_place(runner, &files)?;
+    let before = Before::resume(runner)?;
+    if how == "--skip" {
+        crate::patches::note_skipped(&files.rebase_apply)?;
+    }
+    let args = ["am", "--3way", how];
+    let result = run_shown(&no_editor(runner), &args, context, on_event);
+    before.finish(runner, result)
 }
 
 /// `git rebase --abort` of a detached HEAD resets whatever is checked out to where the rebase
@@ -1681,6 +1751,9 @@ pub fn skip_operation(
         return Err(invalid("the rebase never started, abort it"));
     }
     protect(&state, staged)?;
+    if operation == Operation::Am {
+        return resume_am(runner, "--skip", context, &mut on_event);
+    }
     let mut before = Before::resume(runner)?;
     before.staged &= staged == StagedWork::Protect;
     let args = [operation.name(), "--skip"];
@@ -1733,6 +1806,10 @@ pub fn abort_operation(
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<OperationResult> {
     let state = expect(runner, operation)?;
+    // With changes that were staged from the start, `am --abort` only forgets itself.
+    if operation == Operation::Am {
+        return resume_am(runner, "--abort", context, &mut on_event);
+    }
     if !state.unstarted {
         protect(&state, staged)?;
         if operation == Operation::Rebase {
@@ -1777,7 +1854,7 @@ fn left_detached(runner: &GitRunner) -> Result<Option<String>> {
     })
 }
 
-/// Ends a merge, cherry-pick or revert and leaves index, work tree and HEAD as they are
+/// Ends a merge, cherry-pick, revert or `am` and leaves index, work tree and HEAD as they are
 /// (`git <operation> --quit`): what was applied or staged stays, conflicts included, and the
 /// commits still to come are forgotten. The prepared message stays for the commit dialog, the
 /// autostash of a merge goes into the stash list.
@@ -1787,11 +1864,8 @@ pub fn quit_operation(
     context: &RemoteContext,
     mut on_event: impl FnMut(ProgressEvent),
 ) -> Result<OperationResult> {
-    if matches!(operation, Operation::Rebase | Operation::Am) {
-        return Err(invalid(format!(
-            "a {} cannot be left as it is",
-            operation.name()
-        )));
+    if operation == Operation::Rebase {
+        return Err(invalid("a rebase cannot be left as it is"));
     }
     expect(runner, operation)?;
     let mut before = Before::resume(runner)?;

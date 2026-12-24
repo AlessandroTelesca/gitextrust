@@ -473,7 +473,7 @@ fn revert_conflict_continue_skip_abort() {
 }
 
 #[test]
-fn am_is_only_detected() {
+fn a_stopped_am_takes_no_message() {
     let fx = diverged();
     let patch = fx.git(&["format-patch", "-1", "--stdout", "topic~1"]);
     let file = fx.path(".git/patch.mbox");
@@ -482,10 +482,15 @@ fn am_is_only_detected() {
     let state = fx.state().unwrap();
     assert_eq!(state.operation, Operation::Am);
     assert_eq!(state.rebase.map(|p| (p.done, p.total)), Some((1, 1)));
+    assert_eq!(state.subject.as_deref(), Some("topic f"));
+    let options = ContinueOptions {
+        message: Some("mine".into()),
+        ..ContinueOptions::default()
+    };
     refused(continue_operation(
         &fx.runner,
         Operation::Am,
-        &ContinueOptions::default(),
+        &options,
         &context(),
         |_| {},
     ));

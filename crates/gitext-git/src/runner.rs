@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use crate::cache::{CachedOutput, CommandCache};
+use crate::command_log::{self, Logged};
 use crate::error::{GitError, Result};
 use crate::running::{self, Listed};
 
@@ -162,15 +163,11 @@ impl GitRunner {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
         }
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
-        let mut shown = String::new();
         for a in args {
-            let a = a.as_ref();
-            if !shown.is_empty() {
-                shown.push(' ');
-            }
-            shown.push_str(&a.to_string_lossy());
-            cmd.arg(a);
+            cmd.arg(a.as_ref());
         }
+        // For error messages: as in the command log, without secrets.
+        let shown = command_log::masked_line(cmd.get_args().skip(1));
         (cmd, shown)
     }
 
@@ -190,6 +187,24 @@ impl GitRunner {
         }
     }
 
+    /// Starts `cmd`, a command of this runner, and waits for it; it is logged.
+    fn capture(&self, cmd: &mut Command) -> Result<Output> {
+        let mut log = Logged::start(&self.cwd, cmd.get_args());
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let child = cmd.spawn().map_err(|e| {
+            log.not_started();
+            self.spawn_error(e)
+        })?;
+        log.pid(child.id());
+        let out = child.wait_with_output()?;
+        log.exited(out.status.code());
+        Ok(Output {
+            code: out.status.code(),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        })
+    }
+
     /// Runs git to completion and captures stdout and stderr. A non-zero exit is **not** an
     /// error here, inspect [`Output::code`]; use [`run_ok`](Self::run_ok) for the checked form.
     pub fn run<I, S>(&self, args: I) -> Result<Output>
@@ -199,12 +214,7 @@ impl GitRunner {
     {
         let (mut cmd, _) = self.command(args);
         let _listed = self.listed(&cmd);
-        let out = cmd.output().map_err(|e| self.spawn_error(e))?;
-        Ok(Output {
-            code: out.status.code(),
-            stdout: out.stdout,
-            stderr: out.stderr,
-        })
+        self.capture(&mut cmd)
     }
 
     /// Like [`run`](Self::run) but turns a non-zero exit into [`GitError::Failed`].
@@ -215,12 +225,7 @@ impl GitRunner {
     {
         let (mut cmd, shown) = self.command(args);
         let _listed = self.listed(&cmd);
-        let out = cmd.output().map_err(|e| self.spawn_error(e))?;
-        let output = Output {
-            code: out.status.code(),
-            stdout: out.stdout,
-            stderr: out.stderr,
-        };
+        let output = self.capture(&mut cmd)?;
         if output.success() {
             Ok(output)
         } else {
@@ -273,12 +278,7 @@ impl GitRunner {
         let (mut cmd, _) = self.command(args);
         crate::remote::detach(&mut cmd);
         let _listed = self.listed(&cmd);
-        let out = cmd.output().map_err(|e| self.spawn_error(e))?;
-        Ok(Output {
-            code: out.status.code(),
-            stdout: out.stdout,
-            stderr: out.stderr,
-        })
+        self.capture(&mut cmd)
     }
 
     /// [`run_ok_with_input`](Self::run_ok_with_input) without a controlling terminal, as the
@@ -307,7 +307,12 @@ impl GitRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let _listed = self.listed(cmd);
-        let mut child = cmd.spawn().map_err(|e| self.spawn_error(e))?;
+        let mut log = Logged::start(&self.cwd, cmd.get_args());
+        let mut child = cmd.spawn().map_err(|e| {
+            log.not_started();
+            self.spawn_error(e)
+        })?;
+        log.pid(child.id());
         let stdin = child.stdin.take();
         // Written from a second thread: git may fill its output pipes before it read everything.
         let (written, out) = std::thread::scope(|scope| {
@@ -316,6 +321,7 @@ impl GitRunner {
             (writer.join(), out)
         });
         let out = out?;
+        log.exited(out.status.code());
         match written {
             Ok(Err(e)) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
             // BrokenPipe: git stopped reading, its exit status says why.
@@ -374,6 +380,7 @@ impl GitRunner {
         let args: Vec<S> = args.into_iter().collect();
         let key = CommandCache::key(args.iter().map(|a| a.as_ref()));
         if let Some(hit) = cache.get(&key) {
+            command_log::cached(&self.cwd, args.iter().map(|a| a.as_ref()));
             return Ok(hit);
         }
         let out = self.run_ok_with(args.iter().map(|a| a.as_ref()), token)?;
@@ -408,7 +415,12 @@ impl GitRunner {
             return Err(GitError::Cancelled);
         }
         let listed = self.listed(&cmd);
-        let mut child = cmd.spawn().map_err(|e| self.spawn_error(e))?;
+        let mut log = Logged::start(&self.cwd, cmd.get_args());
+        let mut child = cmd.spawn().map_err(|e| {
+            log.not_started();
+            self.spawn_error(e)
+        })?;
+        log.pid(child.id());
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let stderr_thread = std::thread::Builder::new()
@@ -433,6 +445,7 @@ impl GitRunner {
         token.register(&child);
         Ok(GitStream {
             _listed: listed,
+            log,
             child,
             stdout,
             stderr_thread: Some(stderr_thread),
@@ -500,6 +513,7 @@ impl CancelToken {
 /// stream kills and reaps the process, so abandoning a reader never leaks a git process.
 pub struct GitStream {
     _listed: Option<Listed>,
+    log: Logged,
     child: Arc<Mutex<Child>>,
     stdout: Option<ChildStdout>,
     stderr_thread: Option<JoinHandle<Vec<u8>>>,
@@ -537,6 +551,7 @@ impl GitStream {
     fn finish_inner(&mut self) -> Result<()> {
         self.stdout = None;
         let status = lock(&self.child).wait()?;
+        self.log.exited(status.code());
         let stderr = match self.stderr_thread.take() {
             Some(t) => t.join().unwrap_or_default(),
             None => Vec::new(),
@@ -581,8 +596,11 @@ impl Drop for GitStream {
     fn drop(&mut self) {
         if self.result.is_none() {
             let mut child = lock(&self.child);
+            // Fails if it ended by itself: its exit status is logged then.
             let _ = child.kill();
-            let _ = child.wait();
+            if let Ok(status) = child.wait() {
+                self.log.exited(status.code());
+            }
         }
     }
 }

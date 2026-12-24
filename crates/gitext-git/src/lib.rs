@@ -51,6 +51,14 @@
 //! | Create a repository | [`init_repository`] | `FormInit`, `GitModule.Init` |
 //! | Earlier commit messages | [`previous_commit_messages`] | `GitModule.GetPreviousCommitMessages` |
 //! | Clone, list a remote's branches | [`clone_repository`], [`list_remote_branches`], [`clone_directory_name`] | `FormClone`, `Commands.Clone` |
+//! | Submodules: list, tree, add, update, sync, remove, change | [`list_submodules`], [`submodule_tree`], [`superproject`], [`add_submodule`], [`update_submodules`], [`sync_submodules`], [`remove_submodule`], [`submodule_change`] | `FormSubmodules`, `FormAddSubmodule`, `SubmoduleStatusProvider` |
+//! | Bisect | [`bisect_state`], [`bisect_start`], [`bisect_mark`], [`bisect_reset`] | `FormBisect` |
+//! | Archive to zip or tar | [`archive`](fn@archive), [`suggested_archive_name`] | `FormArchive` |
+//! | Patches: write, apply, `am`, view | [`format_patch`], [`apply_diff`], [`apply_mail_patches`], [`am_patches`], [`read_patch_file`] | `FormFormatPatch`, `FormApplyPatch`, `FormViewPatch` |
+//! | Sparse working copy | [`sparse_checkout`], [`sparse_warning`], [`save_sparse_checkout`] | `FormSparseWorkingCopy` |
+//! | gc, lost objects, stale `index.lock` | [`gc`], [`lost_objects`], [`tag_lost_objects`], [`index_locks`], [`delete_index_lock`], [`repository_config_path`] | `FormVerify`, `IndexLockManager`, `FormBrowse` |
+//! | `.gitignore`, exclude, `.gitattributes`, `.mailmap` | [`git_text_file_path`], [`read_text_file`], [`save_text_file`], [`add_ignore_patterns`], [`preview_ignored`] | `FormGitIgnore`, `FormAddToGitIgnore`, `FormGitAttributes`, `FormMailMap` |
+//! | The git command log | [`command_log`](fn@command_log), [`command_log_revision`], [`CommandEntry`] | `Logging/CommandLog.cs`, `FormGitCommandLog` |
 //!
 //! Run them with a runner rooted at the work tree ([`RepoInfo::runner`]). The diff, blame,
 //! history and tree functions block: call them off the UI thread. Their results are
@@ -90,21 +98,24 @@
 //! # What is not ported (yet)
 //!
 //! Stashes as revisions, git notes, the reflog selector as a column of the commit list,
-//! `GetRevisionsFromRange/List`, `git am`
-//! (only detected), patches, bisect,
+//! `GetRevisionsFromRange/List`, tar.gz archives (GE has none), GE's ignore-pattern override
+//! file,
 //! `--boundary` and `FilterInfo.LastRevisionToDisplayHash`, the encodings other than UTF-8 for commit data and file contents, resetting selected
 //! lines of staged changes, GE's own commit templates (an
 //! application setting), `SSH_ASKPASS`/`DISPLAY`/`HOME`
-//! overrides and `TERM=msys` of `EnvironmentConfiguration` (Windows/network specific),
-//! `ExternalOperationException` logging (`CommandLog`).
+//! overrides and `TERM=msys` of `EnvironmentConfiguration` (Windows/network specific).
 
+mod archive;
 pub mod askpass;
+mod atomic_write;
+mod bisect;
 mod blame;
 mod branch;
 mod cache;
 mod cherry_pick;
 mod clean;
 mod clone;
+mod command_log;
 mod commit;
 mod conflicts;
 mod diff;
@@ -118,11 +129,13 @@ mod interrupted;
 mod log;
 mod log_filter;
 mod log_rewrite;
+mod maintenance;
 mod merge;
 mod mergetool;
 mod object_id;
 pub mod partial;
 mod patch;
+mod patches;
 mod path;
 mod progress;
 mod rebase;
@@ -137,15 +150,25 @@ mod runner;
 mod running;
 mod sequencer;
 mod settled;
+mod sparse;
 mod stash;
 mod status;
+mod submodules;
 mod tag;
+mod textfile;
 mod tree;
 mod undo;
 mod worktree;
 mod worktrees;
 
+pub use archive::{
+    ArchiveFilter, ArchiveFormat, ArchiveOptions, archive, files_changed_since,
+    suggested_archive_name,
+};
 pub use askpass::{Prompt, PromptReply};
+pub use bisect::{
+    BisectMark, BisectResult, BisectState, bisect_mark, bisect_reset, bisect_start, bisect_state,
+};
 pub use blame::{
     Blame, BlameCommit, BlameLine, BlameOptions, BlameOrigin, blame, blame_with, parse_blame,
 };
@@ -162,6 +185,10 @@ pub use clean::{CleanItem, CleanMode, CleanOptions, CleanPlan, CleanReport, clea
 pub use clone::{
     CloneBranch, CloneOptions, CloneResult, PartialClone, clone_directory_name, clone_repository,
     list_remote_branches,
+};
+pub use command_log::{
+    COMMAND_LOG_CAPACITY, CommandEntry, CommandStatus, clear_command_log, command_log,
+    command_log_revision,
 };
 pub use commit::{
     CommitOptions, CommitResult, commit, commit_template, format_commit_message,
@@ -188,6 +215,12 @@ pub use log::{
 pub use log_filter::{
     BranchFilter, Branches, DiffSearch, FilterDate, LogFilter, MergeCommits, parse_branch_filter,
 };
+pub use maintenance::{
+    GitProcess, IndexLock, LostKind, LostObject, LostObjects, LostOptions, LostState,
+    delete_index_lock, delete_lost_found_tags, gc, guess_extension, index_locks, lost_file_name,
+    lost_object_content, lost_objects, prune_lost_objects, repository_config_path, save_blob,
+    save_lost_objects, tag_lost_objects,
+};
 pub use merge::{MergeOptions, merge};
 pub use mergetool::{
     MergeTool, MergeToolConfig, MergeToolResult, list_merge_tools, merge_tool_config,
@@ -202,6 +235,11 @@ pub use patch::{
     FileDiff, FilePatch, Hunk, IgnoreWhitespace, Line, LineKind, PatchOptions, file_diff,
     parse_patch,
 };
+pub use patches::{
+    AmOptions, AmPatch, AmPatchState, PatchDocument, PatchMessage, PatchSelection, PatchedFile,
+    am_patches, apply_diff, apply_mail_patches, format_patch, is_diff_file, patch_files_in,
+    read_patch_file,
+};
 pub use progress::{ProgressEvent, ProgressParser};
 pub use rebase::{
     RebaseOptions, TodoCommand, TodoItem, TodoList, edit_todo, rebase, rebase_todo, remaining_todo,
@@ -209,6 +247,7 @@ pub use rebase::{
 };
 pub use reflog::{ReflogEntry, read_reflog, reflog_refs};
 pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
+pub use remote::RecurseSubmodules;
 pub use remote::{
     BranchPush, FetchOptions, FetchRemote, ForceMode, PullMode, PullOptions, PushOptions,
     PushResult, PushStatus, PushedRef, RejectReason, Remote, RemoteContext, RemoteHead,
@@ -238,6 +277,10 @@ pub use sequencer::{
     save_pending_autostash, skip_operation,
 };
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
+pub use sparse::{
+    SparseChange, SparseCheckout, SparseWarning, save_sparse_checkout, sparse_checkout,
+    sparse_warning,
+};
 pub use stash::{
     AppliedStash, SaveStash, SavedStash, Stash, StashFile, apply_stash, clear_stashes, drop_stash,
     list_stashes, pop_stash, save_stash, stash_files,
@@ -246,9 +289,20 @@ pub use status::{
     BranchStatus, Conflict, ConflictKind, Stage, StatusEntry, StatusOptions, SubmoduleState,
     WorkTreeStatus, parse_status, status,
 };
+pub use submodules::{
+    AddSubmodule, Submodule, SubmoduleChange, SubmoduleCommit, SubmoduleNode, SubmoduleRelation,
+    SubmoduleStatus, SubmoduleTree, SubmoduleUpdate, Superproject, add_submodule, list_submodules,
+    remove_submodule, submodule_change, submodule_head, submodule_summary, submodule_tree,
+    superproject, sync_submodules, update_submodules,
+};
 pub use tag::{
     CreateTag, TagAnnotation, TagDetails, TagKind, create_tag, delete_remote_tag, delete_tags,
     push_all_tags, push_tag, tag_details, validate_tag_name,
+};
+pub use textfile::{
+    DEFAULT_IGNORE_PATTERNS, GitTextFile, SaveOutcome, TextEncoding, TextFile, TextFormat,
+    add_ignore_patterns, git_text_file_path, missing_patterns, preview_ignored, read_text_file,
+    save_text_file,
 };
 pub use tree::{
     BINARY_PROBE_LEN, EntryKind, TreeEntry, is_binary, list_index, list_tree, parse_tree,

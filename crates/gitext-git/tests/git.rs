@@ -14,12 +14,18 @@ use gitext_git::{
     file_diff, file_history, is_binary, list_tree, read_blob, read_file, read_revision,
 };
 
+#[path = "git/archive.rs"]
+mod archive;
+#[path = "git/bisect.rs"]
+mod bisect;
 #[path = "git/branch.rs"]
 mod branch;
 #[path = "git/clean.rs"]
 mod clean;
 #[path = "git/clone.rs"]
 mod clone;
+#[path = "git/command_log.rs"]
+mod command_log;
 #[path = "git/commit.rs"]
 mod commit;
 #[path = "git/conflicts.rs"]
@@ -34,10 +40,14 @@ mod history_random;
 mod init;
 #[path = "git/interrupted.rs"]
 mod interrupted;
+#[path = "git/maintenance.rs"]
+mod maintenance;
 #[path = "git/merge.rs"]
 mod merge;
 #[path = "git/ops.rs"]
 mod ops;
+#[path = "git/patches.rs"]
+mod patches;
 #[path = "git/pick.rs"]
 mod pick;
 #[path = "git/place.rs"]
@@ -54,12 +64,18 @@ mod remote_config;
 mod reset;
 #[path = "git/reset_changes.rs"]
 mod reset_changes;
+#[path = "git/sparse.rs"]
+mod sparse;
 #[path = "git/staging.rs"]
 mod staging;
 #[path = "git/stash.rs"]
 mod stash;
+#[path = "git/submodules.rs"]
+mod submodules;
 #[path = "git/tag.rs"]
 mod tag;
+#[path = "git/textfile.rs"]
+mod textfile;
 #[path = "git/undo.rs"]
 mod undo;
 #[path = "git/worktrees.rs"]

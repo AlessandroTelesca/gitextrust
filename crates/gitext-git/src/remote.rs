@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use crate::askpass::{Listener, Prompt, UserAskpass};
 use crate::clone::url_decode;
+use crate::command_log::Logged;
 use crate::error::{GitError, Result};
 use crate::object_id::ObjectId;
 use crate::progress::{ProgressEvent, ProgressParser};
@@ -175,6 +176,19 @@ pub enum ForceMode {
     Force,
 }
 
+/// What a push does about submodules, as the push dialog offers it ("Recursive submodules").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecurseSubmodules {
+    /// No option is passed, as GE does: git's `push.recurseSubmodules` applies.
+    #[default]
+    None,
+    /// `--recurse-submodules=check`: refuse while a submodule commit that is needed is on no
+    /// remote.
+    Check,
+    /// `--recurse-submodules=on-demand`: push those submodules first.
+    OnDemand,
+}
+
 /// Options of [`push`]. With no refspecs, deletions, `all` or `tags`, git pushes what
 /// `push.default` says.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -195,6 +209,8 @@ pub struct PushOptions {
     pub all: bool,
     /// Branches to delete on the remote, by their name there (`topic`, not `origin/topic`).
     pub delete: Vec<String>,
+    /// Submodules.
+    pub recurse_submodules: RecurseSubmodules,
 }
 
 /// A finished fetch, pull or push.
@@ -470,6 +486,11 @@ fn push_args(options: &PushOptions, remote: &str) -> Result<Vec<String>> {
     if options.set_upstream {
         args.push("-u".into());
     }
+    match options.recurse_submodules {
+        RecurseSubmodules::None => {}
+        RecurseSubmodules::Check => args.push("--recurse-submodules=check".into()),
+        RecurseSubmodules::OnDemand => args.push("--recurse-submodules=on-demand".into()),
+    }
     args.push("--progress".into());
     if options.all {
         args.push("--all".into());
@@ -606,7 +627,8 @@ fn run_push(
     // `check` pushes them, and refuses while a submodule commit they need is on no remote.
     // (git cannot push those on demand here: it hands the refspecs to the submodule.)
     let configured = runner.run(["config", "--get", "push.recurseSubmodules"])?;
-    if configured.stdout_lossy().trim() == "only" {
+    let chosen = args.iter().any(|a| a.starts_with("--recurse-submodules="));
+    if !chosen && configured.stdout_lossy().trim() == "only" {
         let at = args.iter().position(|a| a == "push").map_or(0, |at| at + 1);
         args.insert(at, "--recurse-submodules=check".into());
     }
@@ -1000,6 +1022,14 @@ impl Secrets {
         }
     }
 
+    /// These and those of `urls`, which need not be remotes' (submodules).
+    pub(crate) fn with_urls<'a>(mut self, urls: impl IntoIterator<Item = &'a str>) -> Self {
+        for url in urls {
+            self.add(url);
+        }
+        self.sorted()
+    }
+
     /// A password that begins with another one must be replaced first.
     fn sorted(mut self) -> Self {
         self.0
@@ -1234,7 +1264,12 @@ pub(crate) fn run(
     detach(&mut command);
     // Until git is gone, which `group` sees to.
     let _listed = runner.listed(&command);
-    let child = command.spawn().map_err(|e| runner.spawn_error(e))?;
+    let mut logged = Logged::start(runner.cwd(), command.get_args());
+    let child = command.spawn().map_err(|e| {
+        logged.not_started();
+        runner.spawn_error(e)
+    })?;
+    logged.pid(child.id());
     let mut group = Group {
         child,
         reaped: false,
@@ -1300,6 +1335,7 @@ pub(crate) fn run(
             if status.is_some() {
                 group.reaped = true;
                 exited = Some(Instant::now());
+                logged.exited(status.and_then(|s| s.code()));
             }
         }
         if let Some(exited) = exited
@@ -1343,7 +1379,7 @@ mod tests {
         }
     }
 
-    // `CommandsTests.PushCmd` (submodule recursion is not ported).
+    // `CommandsTests.PushCmd`.
     #[test]
     fn ge_push_cmd() {
         let plain = PushOptions {
@@ -1384,6 +1420,26 @@ mod tests {
             push_line(head),
             "push --progress remote HEAD:refs/heads/to-branch"
         );
+    }
+
+    #[test]
+    fn ge_push_cmd_recurse_submodules() {
+        for (recurse_submodules, option) in [
+            (RecurseSubmodules::Check, "--recurse-submodules=check"),
+            (
+                RecurseSubmodules::OnDemand,
+                "--recurse-submodules=on-demand",
+            ),
+        ] {
+            let options = PushOptions {
+                recurse_submodules,
+                ..to_remote()
+            };
+            assert_eq!(
+                push_line(options),
+                format!("push {option} --progress remote from-branch:refs/heads/to-branch")
+            );
+        }
     }
 
     #[test]
