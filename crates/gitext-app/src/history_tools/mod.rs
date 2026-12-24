@@ -13,10 +13,10 @@ mod archive;
 mod bisect;
 mod commit_list;
 mod format;
-mod path_field;
+pub(crate) mod path_field;
 mod prefs;
 mod reflog;
-mod table;
+pub(crate) mod table;
 pub(crate) mod view_patch;
 
 use std::path::{Path, PathBuf};

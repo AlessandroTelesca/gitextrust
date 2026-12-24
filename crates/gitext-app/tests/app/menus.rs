@@ -380,6 +380,7 @@ fn no_menu_or_toolbar_entry_says_it_is_not_implemented() {
         "Navigate",
         "View",
         "Commands",
+        "GitHub",
         "Plugins",
         "Tools",
         "Help",

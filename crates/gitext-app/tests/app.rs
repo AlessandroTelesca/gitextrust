@@ -39,6 +39,8 @@ mod fetch_pull;
 mod file_history;
 #[path = "app/filters.rs"]
 mod filters;
+#[path = "app/github.rs"]
+mod github;
 #[path = "app/grid.rs"]
 mod grid;
 #[path = "app/help.rs"]

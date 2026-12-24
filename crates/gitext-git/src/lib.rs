@@ -39,6 +39,7 @@
 //! | Remotes: list, fetch, pull, push, delete a remote branch | [`list_remotes`], [`fetch`], [`pull`], [`push`], [`delete_remote_branch`], [`ProgressEvent`] | `FormPull`, `FormPush`, `FormRemoteProcess` |
 //! | Commits ahead and behind | [`ahead_behind`] | `FormPush`, the left panel |
 //! | Passwords for git and ssh | [`askpass`] | `EnvironmentConfiguration` (`SSH_ASKPASS`) |
+//! | Tokens kept by git's credential helpers | [`credential_fill`], [`credential_approve`], [`credential_reject`], [`credential_helper_configured`] | |
 //! | The built-in plugins: unused branches, tracking branches, unattended fetch | [`unused_branches`], [`create_tracking_branch`], [`run_unattended`] | `src/plugins/*` |
 //! | The plugins' counts: large files in the history, commits per author, the committed files, changed lines per commit | [`find_large_files`], [`commits_by_author`], [`committed_files`], [`read_blobs`], [`read_impact`] | `src/plugins/FindLargeFiles`, `Statistics` |
 //! | Stashes: list, save, apply, pop, drop, content | [`list_stashes`], [`save_stash`], [`apply_stash`], [`pop_stash`], [`drop_stash`], [`clear_stashes`], [`stash_files`] | `FormStash`, `Commands.StashSave` |
@@ -121,6 +122,7 @@ mod clone;
 mod command_log;
 mod commit;
 mod conflicts;
+mod credential;
 mod diff;
 mod discover;
 mod error;
@@ -205,6 +207,10 @@ pub use commit::{
 pub use conflicts::{
     ConflictedFile, Resolution, Side, SideLabels, list_conflicts, mark_resolved, resolve,
     side_labels, write_conflict_stage,
+};
+pub use credential::{
+    Credential, credential_approve, credential_fill, credential_helper_configured,
+    credential_reject,
 };
 pub use diff::{ChangeStatus, ChangedFile, DiffBase, DiffSpec, changed_files, parse_changed_files};
 pub use discover::{RepoInfo, discover};

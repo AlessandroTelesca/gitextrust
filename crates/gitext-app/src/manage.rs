@@ -77,7 +77,11 @@ impl GitExtApp {
                 | Action::Tag(_)
                 | Action::Clone
         ) || matches!(action, Action::Stash(c) if !matches!(c, StashCommand::Window(_)));
-        changes && (self.manage.is_active() || self.plugins.is_active() || self.settings.is_some())
+        changes
+            && (self.manage.is_active()
+                || self.plugins.is_active()
+                || self.github.is_active()
+                || self.settings.is_some())
     }
 
     /// Whether nothing else is in progress.
@@ -95,6 +99,7 @@ impl GitExtApp {
             && !self.windows.is_stash_busy()
             && !self.repo_ops.is_active()
             && !self.plugins.is_active()
+            && !self.github.is_active()
     }
 
     pub(crate) fn remotes_command(&mut self, ctx: &Context, command: RemotesCommand) {

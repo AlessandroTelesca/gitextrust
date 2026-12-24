@@ -62,6 +62,7 @@
 //! | [`desktop`] | starting other programs |
 //! | `terminal` | which terminal that is |
 //! | `plugins` | the built-in plugins, their menu entries, settings and windows |
+//! | `github` | GitHub: the fork and clone window, access tokens, the REST API |
 //! | `upkeep` | the editors of git's files, "add to .gitignore", sparse working copy, maintenance |
 //! | `file_editor`, `ignore_dialog`, `sparse_window`, `lost_objects` | their windows |
 //! | `command_log_window` | the Git command log window |
@@ -109,6 +110,7 @@ mod file_editor;
 mod filter_dialog;
 mod filter_ops;
 pub mod fmt;
+mod github;
 pub mod graph_paint;
 pub mod grid;
 mod history_tools;
@@ -271,6 +273,7 @@ pub(crate) enum Action {
     Submodule(submodule_ops::SubmoduleCommand),
     Upkeep(upkeep::UpkeepCommand),
     Plugin(plugins::PluginCommand),
+    GitHub(github::Command),
 }
 
 /// Top-level application state.
@@ -329,6 +332,7 @@ pub struct GitExtApp {
     external: external_ops::External,
     /// The built-in plugins: their settings, window and background fetch.
     plugins: plugins::Plugins,
+    github: github::GitHub,
 }
 
 impl Default for GitExtApp {
@@ -438,6 +442,7 @@ impl GitExtApp {
             repo_ops,
             external,
             plugins,
+            github: github::GitHub::default(),
         }
     }
 
@@ -498,6 +503,7 @@ impl GitExtApp {
             .or_else(|| self.manage.submodules.log())
             .or_else(|| self.manage.upkeep.log())
             .or_else(|| self.plugins.log())
+            .or_else(|| self.github.log())
     }
 
     /// Whether a merge, cherry-pick, revert, reset or conflict command (or the reading before
@@ -530,6 +536,7 @@ impl GitExtApp {
         self.manage.submodules.set_askpass(program.clone());
         self.manage.upkeep.set_askpass(program.clone());
         self.plugins.askpass = Some(program.clone());
+        self.github.askpass = Some(program.clone());
         self.remotes.runner.askpass = Some(program);
     }
 
@@ -674,6 +681,7 @@ impl GitExtApp {
                 Action::Worktree(command) => self.worktree_command(ctx, command),
                 Action::Upkeep(command) => self.upkeep_command(ctx, command),
                 Action::Plugin(command) => self.plugin_command(ctx, command),
+                Action::GitHub(command) => self.github_command(ctx, command),
                 Action::Tag(command) => self.tag_command(ctx, command),
                 Action::Remote(command) => {
                     if let Some(r) = &self.repo
@@ -936,6 +944,7 @@ impl GitExtApp {
             || self.ops.is_active()
             || self.manage.is_active()
             || self.plugins.is_active()
+            || self.github.is_active()
             || self.filter.dialog.is_some()
             || self.repo_ops.is_active()
             || self.nav.is_active()
@@ -1153,6 +1162,7 @@ impl GitExtApp {
             self.after_operation(&ctx, outcome);
             self.show_manage(&ctx);
             self.show_plugins(&ctx);
+            self.show_github(&ctx);
             self.show_filter_dialog(&ctx);
             let outcome = self.clone.show(&ctx, self.remotes.prefs.keep_dialog_open);
             self.after_clone_action(&ctx, outcome);
@@ -1187,6 +1197,7 @@ impl GitExtApp {
             || self.ops.is_active()
             || self.manage.is_active()
             || self.plugins.is_active()
+            || self.github.is_active()
             || self.settings.is_some();
         self.windows.set_blocked(&ctx, blocked);
 
@@ -1269,6 +1280,7 @@ impl eframe::App for GitExtApp {
         self.tags.shutdown();
         self.manage.shutdown();
         self.plugins.shutdown();
+        self.github.shutdown();
         self.windows.save_messages();
         self.windows.shutdown();
         self.save_geometry();

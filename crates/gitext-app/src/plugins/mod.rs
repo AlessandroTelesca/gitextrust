@@ -29,6 +29,7 @@ use gitext_ui::Icon;
 
 use crate::config::{ConfigDir, Prefs};
 use crate::desktop::Launch;
+use crate::github::settings::{self as github, GitHubPrefs};
 use crate::settings_ops::{cannot, store};
 use crate::{Dialog, GitExtApp};
 
@@ -50,6 +51,7 @@ pub(crate) enum PluginId {
     Impact,
     ReleaseNotes,
     Statistics,
+    GitHub,
 }
 
 /// One built-in plugin.
@@ -66,7 +68,7 @@ pub(crate) struct Plugin {
 }
 
 /// Every plugin, by name as GE's menu and settings tree list them.
-pub(crate) static PLUGINS: [Plugin; 9] = [
+pub(crate) static PLUGINS: [Plugin; 10] = [
     Plugin {
         id: PluginId::CreateLocalBranches,
         name: "Create local tracking branches",
@@ -90,6 +92,14 @@ pub(crate) static PLUGINS: [Plugin; 9] = [
         needs_repository: true,
         run: find_large_files::run,
         settings: find_large_files::settings,
+    },
+    Plugin {
+        id: PluginId::GitHub,
+        name: "GitHub",
+        icon: Icon::Remote,
+        needs_repository: false,
+        run: GitExtApp::open_github_settings,
+        settings: github::page,
     },
     Plugin {
         id: PluginId::Gource,
@@ -183,7 +193,8 @@ impl PluginCommand {
                 | PluginId::FindLargeFiles
                 | PluginId::Impact
                 | PluginId::ReleaseNotes
-                | PluginId::Statistics,
+                | PluginId::Statistics
+                | PluginId::GitHub,
             )
             | Self::Settings(_) => false,
         }
@@ -199,6 +210,7 @@ pub(crate) struct PluginSettings {
     pub(crate) large_files: LargeFilesPrefs,
     pub(crate) gource: GourcePrefs,
     pub(crate) statistics: StatisticsPrefs,
+    pub(crate) github: GitHubPrefs,
 }
 
 impl PluginSettings {
@@ -224,6 +236,7 @@ impl PluginSettings {
         read(dir, errors, &mut self.large_files);
         read(dir, errors, &mut self.gource);
         read(dir, errors, &mut self.statistics);
+        read(dir, errors, &mut self.github);
     }
 
     /// Save what the settings dialog changed from `before` to `edit` and take it over; both
@@ -294,6 +307,13 @@ impl PluginSettings {
             &mut self.statistics,
             &mut before.statistics,
             &mut edit.statistics,
+            errors,
+        );
+        one(
+            dir,
+            &mut self.github,
+            &mut before.github,
+            &mut edit.github,
             errors,
         );
     }

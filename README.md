@@ -46,8 +46,9 @@ This is an independent project. It is not affiliated with or endorsed by the Git
 This is still not the whole of Git Extensions. The menus and toolbar follow it. Still missing, among
 others:
 
-- the other plugins (GitHub, build servers) and translations
-- pull requests, fork and clone, and the build status of commits
+- the other plugins (build servers) and translations
+- pull requests, "Add upstream remote" for a repository that is already there, and the build status
+  of commits
 
 ## What works today
 
@@ -353,6 +354,18 @@ settings dialog. The settings are the same for every repository and are kept in
 - **Gource:** starts [Gource](https://github.com/acaudwell/Gource) if it is installed or its path
   is set. Nothing is downloaded, neither the program nor avatars; a folder of your own pictures
   can stand in for them.
+
+### GitHub
+
+**Fork/Clone repository...** in the GitHub menu lists your repositories, searches GitHub or lists
+those of a user, forks one, and clones it over ssh or https, adding the repository it was forked from
+as a second remote. It works with github.com and with the GitHub Enterprise hosts named on the
+plugin's page of the settings. Nothing is asked of GitHub before you open the window.
+
+The access token comes from git's credential helpers (`git credential fill`); the program stores
+none itself. A token you type in is handed to the helper if you say so, and is otherwise kept only
+until the program ends. With the GitHub CLI, `gh auth login` and `gh auth setup-git` are all that is
+needed. A classic token needs the scope `public_repo`, or `repo` for private repositories too.
 
 ## Screenshots
 

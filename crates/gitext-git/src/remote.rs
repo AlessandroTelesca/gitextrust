@@ -1213,9 +1213,9 @@ fn read_pipe(
 }
 
 /// The child and the process group it leads. Kills the group unless git was waited for.
-struct Group {
-    child: Child,
-    reaped: bool,
+pub(crate) struct Group {
+    pub(crate) child: Child,
+    pub(crate) reaped: bool,
 }
 
 impl Group {
