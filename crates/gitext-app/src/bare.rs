@@ -35,6 +35,7 @@ impl Action {
             Action::External(command) => command.needs_work_tree(),
             Action::Remote(command) => command.needs_work_tree(),
             Action::Operation(command) => command.needs_work_tree(),
+            Action::Upkeep(command) => command.needs_work_tree(),
             // Tags, remotes and worktrees live in the repository itself, and the filters only
             // say what of it is listed.
             Action::Tag(_) | Action::Remotes(_) | Action::Worktree(_) | Action::Filter(_) => false,

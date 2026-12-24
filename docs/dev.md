@@ -7,7 +7,8 @@
 - C code (build scripts, `-sys` crates) is compiled and linked with **zig 0.17.1**
   (`~/.local/opt/zig/zig`). `~/.cargo/config.toml` points the host linker and `CC`/`CXX`/`AR` at the
   wrappers `~/.local/opt/zig/bin/{zigcc,zigc++,zigar}`, which run `zig cc -target
-  x86_64-linux-gnu.2.28`. So even debug builds link against a glibc 2.28 floor.
+  x86_64-linux-gnu.2.28`. So even debug builds link against a glibc 2.28 floor. It also sets
+  `incremental = false` and line-tables-only debug info, to keep the shared target directory small.
 - `cargo-zigbuild` 0.25.1 builds the release binary. With target == host it sets
   `target-applies-to-host=false`, and build scripts then call a literal `cc`, so
   `~/.local/opt/zig/bin` (which has `cc` and `c++` symlinks) must be on `PATH`. `scripts/cargo.sh`
@@ -151,6 +152,11 @@ ref_label(&h, "main");  // h.get_by_role_and_label(Role::Label, "main")
 ```
 
 Query traits come from `egui_kittest::kittest::Queryable`.
+
+The tests never see the developer's home. Before `main`, `tests/app/support.rs` points `HOME` and the
+XDG directories of the test process at an empty temporary folder (with a `.gitconfig` that only names
+an author) and makes it the current directory, so the application, git and every other child get
+those. A dialog that proposes a folder therefore proposes one of the tests'.
 
 Each integration-test file is its own binary, and the debug test binaries are ~270 MB each, so a
 new UI test goes into the module of its area in `tests/app/` (a new area: a new file there, declared

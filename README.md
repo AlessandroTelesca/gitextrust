@@ -275,6 +275,21 @@ answer it is light.
 - After a checkout or a pull you are asked whether to update the submodules; the answer can be
   remembered, and changed in the settings.
 
+### Git's files, sparse checkout and maintenance
+
+All in the Repository menu; in a bare repository, those that need no working directory.
+
+- Editors for `.gitignore`, `.git/info/exclude`, `.gitattributes` and `.mailmap`. Nothing is written
+  until you save, a file that changed meanwhile is not overwritten unasked, and a link that leads
+  out of the repository is shown and followed only if you say so.
+- **Add file to .gitignore** (or to `.git/info/exclude`) from the unstaged files of the commit window
+  and of the working directory's diff, with a preview of what the pattern matches.
+- **Sparse Working Copy**: turn sparse checkout on and off and edit its rules.
+- **Git maintenance**: compress the database (`git gc`); find lost commits and files, view them, tag,
+  branch or save them, or prune them; delete a left-over `index.lock`, after being told how old it is
+  and whether a running git may hold it; edit `.git/config`, which is only saved if git can read it.
+- **Repository settings** opens the settings on the repository's own git configuration.
+
 ## Screenshots
 
 gitextrust browsing its own repository. The diff view and the commit, branch and remote dialogs are

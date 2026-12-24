@@ -112,6 +112,12 @@ impl SettingsDialog {
         }
     }
 
+    /// "Repository settings": the part of git's configuration that is this repository's own.
+    pub(crate) fn show_repository(&mut self) {
+        self.page = Page::GitConfig;
+        self.git.source = Source::At(ConfigLevel::Local);
+    }
+
     pub(crate) fn show(&mut self, ctx: &Context) -> Answer {
         let screen = ctx.content_rect();
         let width = (screen.width() - 40.0).min(WIDTH);

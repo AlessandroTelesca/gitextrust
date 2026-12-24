@@ -20,6 +20,71 @@ pub(crate) const WINDOW: Vec2 = Vec2::new(923.0, 640.0);
 /// answers meanwhile, or a list that scrolls, adds more, depending on how busy the machine is.
 pub(crate) const MAX_STEPS: u64 = 64;
 
+// The tests never see the developer's home: before `main`, while the process has one thread,
+// `HOME` and the XDG directories are pointed at an empty folder of this run, and it becomes the
+// current directory. The application, git and every other child inherit that, so nothing a dialog
+// proposes as a start folder, and no `~/.gitconfig`, is the developer's.
+#[used]
+// SAFETY: glibc calls the functions listed here once, before `main`.
+#[unsafe(link_section = ".init_array")]
+static ISOLATE: extern "C" fn() = isolate;
+#[used]
+// SAFETY: as above, after `main`.
+#[unsafe(link_section = ".fini_array")]
+static REMOVE_HOME: extern "C" fn() = remove_home;
+
+static TEST_HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The home folder of this test run.
+pub(crate) fn test_home() -> &'static Path {
+    TEST_HOME.get().expect("set before main")
+}
+
+extern "C" fn isolate() {
+    let name = format!("gitextrust-app-home-{}", std::process::id());
+    let home = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_dir_all(&home);
+    let made = std::fs::create_dir_all(&home).and_then(|()| {
+        // An identity for the commits the application makes; nothing else.
+        let config = "[user]\n\tname = Test Home\n\temail = home@example.com\n";
+        std::fs::write(home.join(".gitconfig"), config)
+    });
+    // Without it the tests would run in the developer's home.
+    if made.is_err() || std::env::set_current_dir(&home).is_err() {
+        std::process::abort();
+    }
+    let folders = [
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_DATA_HOME", ".local/share"),
+        ("XDG_STATE_HOME", ".local/state"),
+        ("XDG_CACHE_HOME", ".cache"),
+    ];
+    // SAFETY: no other thread exists yet, so nothing reads the environment meanwhile.
+    unsafe {
+        std::env::set_var("HOME", &home);
+        for (variable, folder) in folders {
+            std::env::set_var(variable, home.join(folder));
+        }
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        for variable in [
+            "XDG_RUNTIME_DIR",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+        ] {
+            std::env::remove_var(variable);
+        }
+    }
+    let _ = TEST_HOME.set(home);
+}
+
+extern "C" fn remove_home() {
+    if let Some(home) = TEST_HOME.get() {
+        let _ = std::fs::remove_dir_all(home);
+    }
+}
+
 thread_local! {
     static SHA256: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -380,8 +445,8 @@ pub(crate) fn staged_names(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// One commit with `a.txt`, `gone.txt` and `noeol.txt`. The app's git reads the user's
-/// configuration, so what matters is set in the repository.
+/// One commit with `a.txt`, `gone.txt` and `noeol.txt`. The app's git reads the configuration of
+/// the test home; what matters is set in the repository.
 pub(crate) fn make_commit_repo(name: &str) -> PathBuf {
     let dir = temp_dir(name);
     run(&dir, &["init", "-q", "-b", "main"]);

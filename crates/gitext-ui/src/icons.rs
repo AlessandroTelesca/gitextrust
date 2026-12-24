@@ -62,6 +62,12 @@ icons! {
     Gitk => "gitk", "GitK";
     GitCommandLog => "git_command_log", "Git command log";
     Settings => "settings", "Settings";
+    EditGitIgnore => "edit_git_ignore", "Edit .gitignore";
+    Maintenance => "maintenance", "Git maintenance";
+    CompressGitDatabase => "compress_git_database", "Compress git database";
+    RecoverLostObjects => "recover_lost_objects", "Recover lost objects";
+    DeleteIndexLock => "delete_index_lock", "Delete index.lock";
+    EditGitConfig => "edit_git_config", "Edit .git/config";
     CommitClean => "commit_clean", "Commit button, clean working tree";
     CommitDirty => "commit_dirty", "Commit button, unstaged changes";
     CommitStaged => "commit_staged", "Commit button, staged changes";

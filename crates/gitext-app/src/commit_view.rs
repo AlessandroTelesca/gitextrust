@@ -9,7 +9,7 @@ use egui::{
     Align, CentralPanel, Context, EventFilter, FontId, Frame, Key, Layout, Margin, Modifiers,
     Panel, Rect, RichText, Role, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2, vec2,
 };
-use gitext_git::ResetScope;
+use gitext_git::{GitTextFile, ResetScope};
 use gitext_ui::diff_view::{DiffView, show_message};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, fonts, icons, widgets};
@@ -18,7 +18,7 @@ use crate::browse::{display, note};
 use crate::commit_menus;
 use crate::commit_window::{Busy, CommitWindow, Content, Focus, Prompt, Side};
 use crate::dialogs;
-use crate::diff_tab::{FileRow, ROW_HEIGHT, file_row};
+use crate::diff_tab::{FileRow, IGNORE_ENTRIES, ROW_HEIGHT, file_row};
 use crate::discard_ops::DiscardCommand;
 use crate::submodule_ops::SubmoduleCommand;
 use crate::ui_chrome::{context_menu, menu_item, menu_separator};
@@ -49,6 +49,7 @@ enum ListCommand {
     Move,
     Reset,
     CopyPaths,
+    Ignore(GitTextFile),
 }
 
 /// Draw the dialog. `keys` is set while its window has the keyboard.
@@ -291,6 +292,8 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
     }
 
     let active = w.current == side;
+    // GE: not for a submodule that is selected alone.
+    let offer_ignore = !matches!(w.selected(side)[..], [one] if one.submodule.is_some());
     let mut clicked: Option<(PathBuf, bool)> = None;
     let mut double = None;
     let mut submodule = None;
@@ -335,6 +338,14 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
                         submodule_menu(ui, w, &entry.path, idle, &mut submodule);
                     }
                     menu_separator(ui);
+                    if side == Side::Unstaged && offer_ignore {
+                        for (file, text) in IGNORE_ENTRIES {
+                            if menu_item(ui, None, text, None, idle).clicked() {
+                                command = Some(ListCommand::Ignore(file));
+                            }
+                        }
+                        menu_separator(ui);
+                    }
                     if menu_item(ui, None, "Copy path", None, true).clicked() {
                         command = Some(ListCommand::CopyPaths);
                     }
@@ -365,6 +376,7 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
     match command {
         Some(ListCommand::Move) => w.move_selected(side),
         Some(ListCommand::Reset) => w.ask_reset_files(side),
+        Some(ListCommand::Ignore(file)) => w.ask_ignore(file),
         Some(ListCommand::CopyPaths) => {
             let paths: Vec<String> = w
                 .selected(side)

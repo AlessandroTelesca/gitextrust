@@ -12,8 +12,9 @@ use egui::{
     pos2, vec2,
 };
 use gitext_git::{
-    ChangeStatus, ChangedFile, CommandCache, DiffSpec, FileDiff, GitRunner, LineKind, ObjectId,
-    PatchOptions, StatusOptions, changed_files, file_diff, staged_diff, status, unstaged_diff,
+    ChangeStatus, ChangedFile, CommandCache, DiffSpec, FileDiff, GitRunner, GitTextFile, LineKind,
+    ObjectId, PatchOptions, StatusOptions, changed_files, file_diff, staged_diff, status,
+    unstaged_diff,
 };
 use gitext_ui::diff_view::{
     DiffBuilder, DiffDocument, DiffLineKind, DiffView, DiffViewState, ViewMessage, show_message,
@@ -74,6 +75,8 @@ pub(crate) struct DiffTab {
     shown: Option<(ObjectId, PathBuf)>,
     /// A submodule to open: its path and the commit to show there.
     pub(crate) open_submodule: Option<(PathBuf, Option<ObjectId>)>,
+    /// "Add file to .gitignore" (or the exclude file) was asked for; the application takes it.
+    pub(crate) ignore: Option<(GitTextFile, PathBuf)>,
 }
 
 impl Default for DiffTab {
@@ -89,6 +92,7 @@ impl Default for DiffTab {
             scroll: ListScroll::default(),
             shown: None,
             open_submodule: None,
+            ignore: None,
         }
     }
 }
@@ -370,6 +374,8 @@ fn file_list(
     }
     let mut clicked = None;
     let mut submodule = None;
+    let mut ignore = None;
+    let of_work_tree = Artificial::of(commit) == Some(Artificial::WorkTree);
     tab.scroll.show(
         ui,
         "diff_file_scroll",
@@ -419,6 +425,15 @@ fn file_list(
                         open = open_request(WindowKind::Blame, commit, file);
                     }
                     menu_separator(ui);
+                    if of_work_tree && !file.is_submodule {
+                        for (target, text) in IGNORE_ENTRIES {
+                            if menu_item(ui, None, text, None, true).clicked() {
+                                ignore = Some((target, file.path.clone()));
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        menu_separator(ui);
+                    }
                     copy_menu::paths_submenu(ui, work_tree, &file.path);
                 });
             }
@@ -435,8 +450,15 @@ fn file_list(
         let commit = file.new_id.filter(|_| !is_artificial(commit));
         tab.open_submodule = Some((file.path.clone(), commit));
     }
+    tab.ignore = ignore.or(tab.ignore.take());
     open
 }
+
+/// The entries of the file lists' context menus that add a file to an ignore file.
+pub(crate) const IGNORE_ENTRIES: [(GitTextFile, &str); 2] = [
+    (GitTextFile::GitIgnore, "Add file to .gitignore"),
+    (GitTextFile::InfoExclude, "Add file to .git/info/exclude"),
+];
 
 /// What a row of a file list shows.
 pub(crate) struct FileRow<'a> {

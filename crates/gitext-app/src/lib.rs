@@ -61,6 +61,8 @@
 //! | `submodule_tree`, `submodule_text` | the tree of projects, and a submodule in the diff views |
 //! | [`desktop`] | starting other programs |
 //! | `terminal` | which terminal that is |
+//! | `upkeep` | the editors of git's files, "add to .gitignore", sparse working copy, maintenance |
+//! | `file_editor`, `ignore_dialog`, `sparse_window`, `lost_objects` | their windows |
 //! | `command_log_window` | the Git command log window |
 //! | [`bench`] | headless load benchmark (`gitextrust --bench-load PATH`) |
 //!
@@ -98,6 +100,7 @@ pub mod dialogs;
 mod diff_tab;
 mod discard_ops;
 mod external_ops;
+mod file_editor;
 mod filter_dialog;
 mod filter_ops;
 pub mod fmt;
@@ -105,7 +108,9 @@ pub mod graph_paint;
 pub mod grid;
 mod history_tools;
 mod history_window;
+mod ignore_dialog;
 pub mod left_panel;
+mod lost_objects;
 mod manage;
 mod op_prefs;
 mod operation_notice;
@@ -130,6 +135,7 @@ mod sequencer_dialogs;
 mod sequencer_ops;
 mod settings_dialog;
 mod settings_ops;
+mod sparse_window;
 mod stash_menu;
 mod stash_ops;
 mod stash_view;
@@ -146,6 +152,7 @@ mod terminal;
 mod todo_editor;
 mod tree_tab;
 mod ui_chrome;
+mod upkeep;
 mod windows;
 mod worktree_dialogs;
 mod worktree_menu;
@@ -243,6 +250,7 @@ pub(crate) enum Action {
     Repos(repo_ops::RepoCommand),
     External(external_ops::ExternalCommand),
     Submodule(submodule_ops::SubmoduleCommand),
+    Upkeep(upkeep::UpkeepCommand),
 }
 
 /// Top-level application state.
@@ -453,6 +461,7 @@ impl GitExtApp {
             .or_else(|| self.tags.runner.log())
             .or_else(|| self.manage.remotes.runner.log())
             .or_else(|| self.manage.submodules.log())
+            .or_else(|| self.manage.upkeep.log())
     }
 
     /// Whether a merge, cherry-pick, revert, reset or conflict command (or the reading before
@@ -483,6 +492,7 @@ impl GitExtApp {
         self.windows.set_askpass(program.clone());
         self.manage.remotes.runner.askpass = Some(program.clone());
         self.manage.submodules.set_askpass(program.clone());
+        self.manage.upkeep.set_askpass(program.clone());
         self.remotes.runner.askpass = Some(program);
     }
 
@@ -616,6 +626,7 @@ impl GitExtApp {
                 Action::Stash(command) => self.stash_command(ctx, command),
                 Action::Remotes(command) => self.remotes_command(ctx, command),
                 Action::Worktree(command) => self.worktree_command(ctx, command),
+                Action::Upkeep(command) => self.upkeep_command(ctx, command),
                 Action::Tag(command) => self.tag_command(ctx, command),
                 Action::Remote(command) => {
                     if let Some(r) = &self.repo

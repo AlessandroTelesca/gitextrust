@@ -81,6 +81,12 @@ FatCow, LED, Octicons, Boolean, Clean 3D), with the non-commercial ones replaced
 is not recorded upstream. The branch icons (`branch*.png`) descend from the LED set's branch icon
 (`branch-led-orig.png` upstream); the submodule icon is built on the FatCow "yellow submarine".
 
+Six further icons of the Repository menu are unchanged copies of upstream Git Extensions'
+`src/app/GitUI/Resources/Icons/` and have not been compared with the Fugue download:
+`edit_git_ignore.png`, `maintenance.png`, `compress_git_database.png`, `recover_lost_objects.png`,
+`delete_index_lock.png` and `edit_git_config.png` (upstream `EditGitIgnore.png`, `Maintenance.png`,
+`CompressGitDatabase.png`, `RecoverLostObjects.png`, `DeleteIndexLock.png`, `EditGitConfig.png`).
+
 | File | Variant |
 | --- | --- |
 | `open_repo.png` | `Icon::OpenRepo` |

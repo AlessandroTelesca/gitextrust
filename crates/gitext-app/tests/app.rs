@@ -85,5 +85,7 @@ mod tags;
 mod theme;
 #[path = "app/toolbar.rs"]
 mod toolbar;
+#[path = "app/upkeep.rs"]
+mod upkeep;
 #[path = "app/worktrees.rs"]
 mod worktrees;

@@ -1,4 +1,4 @@
-//! What ties "Remote repositories", the worktree actions and the submodule actions into the main
+//! What ties "Remote repositories", the worktree and submodule actions and `upkeep` into the main
 //! window: when they may start, what they keep from starting, and what follows them.
 
 use std::path::Path;
@@ -13,6 +13,7 @@ use crate::ops::Target;
 use crate::remotes_ops::{self, RemotesCommand, RemotesOps};
 use crate::stash_ops::StashCommand;
 use crate::submodule_ops::{self, Ask, SubmoduleCommand, SubmoduleOps};
+use crate::upkeep::{Upkeep, UpkeepCommand};
 use crate::worktree_ops::{self, WorktreeCommand, WorktreeOps};
 use crate::{Action, Dialog, GitExtApp};
 
@@ -20,6 +21,7 @@ pub(crate) struct Manage {
     pub(crate) remotes: RemotesOps,
     pub(crate) worktrees: WorktreeOps,
     pub(crate) submodules: SubmoduleOps,
+    pub(crate) upkeep: Upkeep,
 }
 
 impl Manage {
@@ -28,33 +30,40 @@ impl Manage {
             remotes: RemotesOps::default(),
             worktrees: WorktreeOps::default(),
             submodules: SubmoduleOps::new(config_dir),
+            upkeep: Upkeep::default(),
         }
     }
 
     /// Whether a dialog, a question or a command of these is in the way of everything else.
     pub(crate) fn is_active(&self) -> bool {
-        self.remotes.is_active() || self.worktrees.is_active() || self.submodules.is_active()
+        self.remotes.is_active()
+            || self.worktrees.is_active()
+            || self.submodules.is_active()
+            || self.upkeep.is_active()
     }
 
     /// Stop every running command and wait for it.
     pub(crate) fn shutdown(&mut self) {
         self.remotes.shutdown();
         self.submodules.shutdown();
+        self.upkeep.shutdown();
     }
 
     /// Something else lies over the windows: they appear anew afterwards.
     pub(crate) fn hidden(&mut self) {
         self.remotes.hidden();
         self.submodules.hidden();
+        self.upkeep.hidden();
     }
 }
 
 impl GitExtApp {
-    /// Whether a command of the remotes, worktree or submodule dialogs is running.
+    /// Whether a command of the remotes, worktree, submodule or maintenance dialogs is running.
     pub fn is_manage_busy(&self) -> bool {
         self.manage.remotes.is_busy()
             || self.manage.worktrees.is_busy()
             || self.manage.submodules.is_busy()
+            || self.manage.upkeep.is_busy()
     }
 
     /// Whether `action` has to wait for the remotes or worktree action in progress.
@@ -212,6 +221,7 @@ impl GitExtApp {
         self.manage.remotes.retain(work_tree);
         self.manage.worktrees.retain(work_tree);
         self.manage.submodules.retain(work_tree);
+        self.manage.upkeep.retain(work_tree);
         let outcome = self.manage.remotes.poll();
         self.after_remotes(ctx, outcome);
         let outcome = self.manage.worktrees.poll();
@@ -238,6 +248,16 @@ impl GitExtApp {
                 }
             }
         }
+        let outcome = self.manage.upkeep.poll();
+        self.after_upkeep(ctx, outcome);
+        // The tag or branch dialog opened from the lost objects is done with.
+        if !self.tags.is_active() && !self.branches.is_active() && self.dialog.is_none() {
+            self.manage.upkeep.take_back();
+        }
+        // "Add file to .gitignore" of the Diff tab.
+        if let Some((file, path)) = self.repo.as_mut().and_then(|r| r.browse.diff.ignore.take()) {
+            self.upkeep_command(ctx, UpkeepCommand::AddToIgnore(file, path));
+        }
     }
 
     /// Draw their dialogs.
@@ -262,6 +282,12 @@ impl GitExtApp {
             self.remotes.set_keep_dialog_open(keep);
         }
         self.after_submodules(ctx, outcome);
+        let keep_open = self.remotes.prefs.keep_dialog_open;
+        let (outcome, keep) = self.manage.upkeep.show(ctx, keep_open);
+        if let Some(keep) = keep {
+            self.remotes.set_keep_dialog_open(keep);
+        }
+        self.after_upkeep(ctx, outcome);
     }
 
     /// Branches, remotes or their refs changed.

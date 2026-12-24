@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::Context;
-use gitext_git::{GpgSign, previous_commit_messages, stage_paths, submodule_changes_message};
+use gitext_git::{
+    GitTextFile, GpgSign, previous_commit_messages, stage_paths, submodule_changes_message,
+};
 use gitext_ui::Icon;
 
 use super::{CommitWindow, Event, Focus, Prompt, Side};
@@ -16,6 +18,7 @@ use crate::branch_ops::{self, BranchCommand, BranchOps};
 use crate::commit_templates::{self, TemplateDialog};
 use crate::config::{CommitPrefs, ConfigDir, Prefs, remember};
 use crate::discard_ops::{self, DiscardCommand, DiscardOps};
+use crate::ignore_dialog::{IgnoreDialog, ignore_patterns};
 use crate::ops::Target;
 use crate::remote_ops::{self, RemoteCommand, RemoteOps};
 use crate::submodule_ops::{self, Ask, SubmoduleCommand, SubmoduleOps, SubmodulePrefs};
@@ -74,6 +77,8 @@ pub(super) struct Sessions {
     stage_in_superproject: bool,
     /// For what goes on after the window is closed; set once it was drawn.
     ctx: Option<Context>,
+    /// "Add file to .gitignore".
+    ignore: Option<Box<IgnoreDialog>>,
 }
 
 impl Sessions {
@@ -92,6 +97,7 @@ impl Sessions {
             stage_in_superproject: submodules.prefs().stage_in_superproject,
             submodules,
             ctx: None,
+            ignore: None,
         }
     }
 }
@@ -113,6 +119,7 @@ impl CommitWindow {
             || sessions.discard.is_active()
             || sessions.submodules.is_active()
             || sessions.templates.is_some()
+            || sessions.ignore.is_some()
     }
 
     /// Whether such a command is running, which closing the window would stop halfway.
@@ -135,6 +142,22 @@ impl CommitWindow {
             runner: self.runner.clone(),
             work_tree: self.work_tree.clone(),
             wake: Arc::clone(&self.wake),
+        }
+    }
+
+    /// Ask to add the selected files of the work tree to an ignore file.
+    pub(crate) fn ask_ignore(&mut self, file: GitTextFile) {
+        let paths: Vec<PathBuf> = self
+            .selected(Side::Unstaged)
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        match ignore_patterns(&paths) {
+            Ok(patterns) => {
+                let dialog = IgnoreDialog::new(self.runner.clone(), file, patterns);
+                self.sessions.ignore = Some(Box::new(dialog));
+            }
+            Err(e) => self.say("Error", e, Icon::Warning),
         }
     }
 
@@ -461,6 +484,16 @@ impl CommitWindow {
                     p.templates.clone_from(&saved.templates);
                     p.validation.clone_from(&saved.validation);
                 });
+            }
+            ctx.request_repaint();
+        }
+        if let Some(dialog) = &mut self.sessions.ignore
+            && let Some(added) = dialog.show(ctx)
+        {
+            self.sessions.ignore = None;
+            if added {
+                self.refresh();
+                (self.committed)(false);
             }
             ctx.request_repaint();
         }
