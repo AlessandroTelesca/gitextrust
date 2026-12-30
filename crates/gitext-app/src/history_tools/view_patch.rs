@@ -1,6 +1,7 @@
 //! GE's `FormViewPatch`: the files of a patch file and the diff of the chosen one, in a window of
 //! its own.
 
+use gitext_i18n::{tr, trf};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,11 +31,11 @@ impl Entry {
     fn new(file: PatchedFile) -> Self {
         let patch = &file.patch;
         let change = match (&patch.old_path, &patch.new_path) {
-            (None, _) => "Added",
-            (_, None) => "Deleted",
-            (Some(old), Some(new)) if old != new && patch.is_copy => "Copied",
-            (Some(old), Some(new)) if old != new => "Renamed",
-            _ => "Changed",
+            (None, _) => tr("Added"),
+            (_, None) => tr("Deleted"),
+            (Some(old), Some(new)) if old != new && patch.is_copy => tr("Copied"),
+            (Some(old), Some(new)) if old != new => tr("Renamed"),
+            _ => tr("Changed"),
         };
         let name = patch.path().map(browse::display).unwrap_or_default();
         let binary = patch.is_binary;
@@ -48,7 +49,7 @@ impl Entry {
         Self {
             name,
             change,
-            kind: if binary { "Binary" } else { "Text" },
+            kind: if binary { tr("Binary") } else { tr("Text") },
             document,
         }
     }
@@ -82,9 +83,9 @@ impl PatchFiles {
     /// list among others.
     pub(crate) fn show(&mut self, ui: &mut Ui, id: &'static str, height: f32) {
         let columns = [
-            column("Filename", 0.0),
-            column("Change", 90.0),
-            column("Type", 70.0),
+            column(tr("Filename"), 0.0),
+            column(tr("Change"), 90.0),
+            column(tr("Type"), 70.0),
         ];
         let entries = &self.entries;
         let selected = self.selected;
@@ -125,7 +126,7 @@ impl PatchFiles {
                 let builder = UiBuilder::new()
                     .id_salt((id, "diff_area"))
                     .accessibility_role(Role::Group)
-                    .accessibility_label("Selected diff");
+                    .accessibility_label(tr("Selected diff"));
                 ui.scope_builder(builder, |ui| {
                     DiffView::new(document).id_salt(diff_id).show(ui, diff);
                 });
@@ -188,7 +189,7 @@ impl PatchView {
             });
         match spawned {
             Ok(_) => self.reading = Some(rx),
-            Err(e) => self.error = Some(format!("Cannot start a thread: {e}")),
+            Err(e) => self.error = Some(trf("Cannot start a thread: {0}", &[&e])),
         }
     }
 
@@ -213,12 +214,12 @@ impl PatchView {
         let base = self.base.clone();
         let changed = self.field.show(
             ui,
-            "Patch",
+            tr("Patch"),
             40.0,
             Kind::File,
             "view_patch_files",
             &base,
-            "Browse for a patch file",
+            tr("Browse for a patch file"),
         );
         // Picked from the list, Enter, or a whole path typed.
         if let Some(path) = self.field.path(&base)
@@ -235,11 +236,11 @@ impl PatchView {
         self.files.show(ui, "patch_files", height);
         if self.files.is_empty() {
             if self.reading.is_some() {
-                note(ui, "Loading…");
+                note(ui, tr("Loading…"));
             } else if self.path.is_some() && self.error.is_none() {
-                note(ui, "There is no change of a file in this patch.");
+                note(ui, tr("There is no change of a file in this patch."));
             } else {
-                note(ui, "Choose a patch file.");
+                note(ui, tr("Choose a patch file."));
             }
         }
     }

@@ -8,6 +8,7 @@ use gitext_git::{
     CancelToken, Credential, GitRunner, credential_approve, credential_fill_at,
     credential_helper_configured, credential_reject,
 };
+use gitext_i18n::tr;
 
 use super::client::Login;
 use super::settings::{self, BuildSettings, ServerKind};
@@ -124,7 +125,7 @@ fn credential(place: &Place, login: &Login) -> Option<Credential> {
 /// Hand `login` to the helpers. `Ok(false)` if none is configured, so that it is not kept.
 pub(crate) fn store(git: &GitRunner, place: &Place, login: &Login) -> Result<bool, String> {
     let Some(credential) = credential(place, login) else {
-        return Err("The login cannot be stored: it holds a line break.".to_owned());
+        return Err(tr("The login cannot be stored: it holds a line break.").to_owned());
     };
     if !credential_helper_configured(git, &place.host).map_err(|e| e.to_string())? {
         return Ok(false);

@@ -2,6 +2,7 @@
 //! "Remotes" node and remote nodes.
 
 use egui::Ui;
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 
 use crate::Action;
@@ -25,7 +26,7 @@ fn manage(remote: Option<String>) -> Action {
 
 /// "Remote repositories..." of the Repository menu.
 pub(crate) fn repository_item(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
-    let text = "Remote repositories...";
+    let text = tr("Remote repositories...");
     if menu_item(ui, Some(Icon::Remotes), text, None, has_repo).clicked() {
         actions.push(manage(None));
         ui.close();
@@ -35,12 +36,18 @@ pub(crate) fn repository_item(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Act
 /// The menu of the "Remotes" node.
 pub(crate) fn root_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
     let icon = Some(Icon::Remotes);
-    entry(ui, icon, "Manage...", actions, manage(None));
+    entry(ui, icon, tr("Manage..."), actions, manage(None));
     let fetch = |action| Action::Remote(RemoteCommand::Pull(action));
     let all = fetch(PullAction::FetchAll);
-    entry(ui, Some(Icon::FetchAll), "Fetch all remotes", actions, all);
+    entry(
+        ui,
+        Some(Icon::FetchAll),
+        tr("Fetch all remotes"),
+        actions,
+        all,
+    );
     let prune = fetch(PullAction::FetchPruneAll);
-    let text = "Fetch and prune all remotes";
+    let text = tr("Fetch and prune all remotes");
     entry(ui, None, text, actions, prune);
 }
 
@@ -48,7 +55,7 @@ pub(crate) fn root_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
 pub(crate) fn node_menu(ui: &mut Ui, remote: &RemoteNode, actions: &mut Vec<Action>) {
     let name = || remote.name.clone();
     let icon = Some(Icon::Remotes);
-    entry(ui, icon, "Manage...", actions, manage(Some(name())));
+    entry(ui, icon, tr("Manage..."), actions, manage(Some(name())));
     let set = |enabled, fetch| {
         Action::Remotes(RemotesCommand::SetEnabled {
             remote: name(),
@@ -57,11 +64,11 @@ pub(crate) fn node_menu(ui: &mut Ui, remote: &RemoteNode, actions: &mut Vec<Acti
         })
     };
     if remote.disabled {
-        entry(ui, None, "Activate", actions, set(true, false));
-        entry(ui, None, "Activate and fetch", actions, set(true, true));
+        entry(ui, None, tr("Activate"), actions, set(true, false));
+        entry(ui, None, tr("Activate and fetch"), actions, set(true, true));
         return;
     }
-    entry(ui, None, "Deactivate", actions, set(false, false));
+    entry(ui, None, tr("Deactivate"), actions, set(false, false));
     menu_separator(ui);
     let fetch = |prune| {
         Action::Remotes(RemotesCommand::Fetch {
@@ -69,11 +76,11 @@ pub(crate) fn node_menu(ui: &mut Ui, remote: &RemoteNode, actions: &mut Vec<Acti
             prune,
         })
     };
-    entry(ui, Some(Icon::Pull), "Fetch", actions, fetch(false));
-    entry(ui, None, "Fetch and prune", actions, fetch(true));
+    entry(ui, Some(Icon::Pull), tr("Fetch"), actions, fetch(false));
+    entry(ui, None, tr("Fetch and prune"), actions, fetch(true));
     if let Some(url) = &remote.web_url {
         menu_separator(ui);
-        if menu_item(ui, None, "Open remote Url", None, true).clicked() {
+        if menu_item(ui, None, tr("Open remote Url"), None, true).clicked() {
             open_url(ui.ctx(), url);
             ui.close();
         }

@@ -1,6 +1,7 @@
 //! The start page shown while no repository is open (GE's Dashboard): the Start links, and the
 //! recent repositories and the favourite ones in their groups (`UserRepositoriesList`).
 
+use gitext_i18n::{tr, trf};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -122,7 +123,9 @@ struct Group {
 
 impl Group {
     fn title(&self) -> &str {
-        self.category.as_deref().unwrap_or("Recent repositories")
+        self.category
+            .as_deref()
+            .unwrap_or(tr("Recent repositories"))
     }
 }
 
@@ -157,17 +160,17 @@ fn group_header(ui: &mut Ui, group: &Group, open: bool, actions: &mut Vec<Action
     let p = palette();
     let title = group.title();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-    let link = ui
-        .painter()
-        .layout_no_wrap("Actions".to_owned(), ui_font(), Color32::PLACEHOLDER);
+    let link =
+        ui.painter()
+            .layout_no_wrap(tr("Actions").to_owned(), ui_font(), Color32::PLACEHOLDER);
     let width = link.size().x + 8.0;
     let (name_rect, link_rect) = rect.split_left_right_at_x(rect.right() - width);
     let id = Id::unique(("dashboard_group", &group.category));
     let name = ui.interact(name_rect, id, Sense::click());
-    let accessible = format!("Group {title}");
+    let accessible = trf("Group {0}", &[&title]);
     name.widget_info(|| WidgetInfo::labeled(Role::Button, true, &accessible));
     let actions_of = ui.interact(link_rect, id.with("actions"), Sense::click());
-    let accessible = format!("Actions of {title}");
+    let accessible = trf("Actions of {0}", &[&title]);
     actions_of.widget_info(|| WidgetInfo::labeled(Role::Button, true, &accessible));
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -216,14 +219,14 @@ fn group_header(ui: &mut Ui, group: &Group, open: bool, actions: &mut Vec<Action
         match &group.category {
             None => entry(
                 ui,
-                "Clear all recent repositories",
+                tr("Clear all recent repositories"),
                 RepoCommand::ClearRecent,
             ),
             Some(category) => {
                 let rename = RepoCommand::RenameCategory(category.clone());
-                entry(ui, "Rename category", rename);
+                entry(ui, tr("Rename category"), rename);
                 let delete = RepoCommand::DeleteCategory(category.clone());
-                entry(ui, "Delete category", delete);
+                entry(ui, tr("Delete category"), delete);
             }
         }
     });
@@ -240,10 +243,10 @@ fn row_menu(ui: &mut Ui, app: &GitExtApp, group: &Group, path: &Path, actions: &
     };
     let favourites = &app.repo_ops.favourites;
     let show = ExternalCommand::FileExplorer(Some(path.to_owned()));
-    entry(ui, "Show in folder", true, Action::External(show));
+    entry(ui, tr("Show in folder"), true, Action::External(show));
     menu_separator(ui);
     let current = favourites.category_of(path);
-    submenu(ui, Some(Icon::Star), "Categories", |ui| {
+    submenu(ui, Some(Icon::Star), tr("Categories"), |ui| {
         let assign = |category: Option<&str>| {
             let category = category.map(str::to_owned);
             Action::Repos(RepoCommand::Assign(path.to_owned(), category))
@@ -255,7 +258,7 @@ fn row_menu(ui: &mut Ui, app: &GitExtApp, group: &Group, path: &Path, actions: &
         }
         menu_separator(ui);
         let new = RepoCommand::NewCategory(path.to_owned());
-        entry(ui, "Add new...", true, Action::Repos(new));
+        entry(ui, tr("Add new..."), true, Action::Repos(new));
     });
     menu_separator(ui);
     let remove = if group.category.is_some() {
@@ -263,10 +266,10 @@ fn row_menu(ui: &mut Ui, app: &GitExtApp, group: &Group, path: &Path, actions: &
     } else {
         RepoCommand::RemoveRecent(path.to_owned())
     };
-    let text = "Remove project from the list";
+    let text = tr("Remove project from the list");
     entry(ui, text, true, Action::Repos(remove));
     if !app.missing_repositories().is_empty() {
-        let text = "Remove missing projects from the list";
+        let text = tr("Remove missing projects from the list");
         entry(ui, text, true, Action::Repos(RepoCommand::RemoveMissing));
     }
 }
@@ -352,13 +355,20 @@ pub(super) fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
             .layout(Layout::top_down(Align::Min)),
         |ui| {
             let icon = Some(Icon::RepoCreate);
-            if dashboard_link(ui, icon, "Create new repository...", true).clicked() {
+            if dashboard_link(ui, icon, tr("Create new repository..."), true).clicked() {
                 actions.push(Action::Repos(RepoCommand::Create));
             }
-            if dashboard_link(ui, Some(Icon::OpenRepo), "Open repository...", true).clicked() {
+            if dashboard_link(ui, Some(Icon::OpenRepo), tr("Open repository..."), true).clicked() {
                 actions.push(Action::OpenDialog);
             }
-            if dashboard_link(ui, Some(Icon::CloneRepoGit), "Clone repository...", true).clicked() {
+            if dashboard_link(
+                ui,
+                Some(Icon::CloneRepoGit),
+                tr("Clone repository..."),
+                true,
+            )
+            .clicked()
+            {
                 actions.push(Action::Clone);
             }
         },
@@ -372,18 +382,18 @@ pub(super) fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
             ))
             .layout(Layout::top_down(Align::Min)),
         |ui| {
-            ui.label(RichText::new("Contribute").color(palette().dash_caption));
+            ui.label(RichText::new(tr("Contribute")).color(palette().dash_caption));
             ui.add_space(8.0);
-            if dashboard_link(ui, Some(Icon::Branch), "Develop", true).clicked() {
+            if dashboard_link(ui, Some(Icon::Branch), tr("Develop"), true).clicked() {
                 open_url(ui.ctx(), REPOSITORY_URL);
             }
-            if dashboard_link(ui, None, "Donate", true).clicked() {
+            if dashboard_link(ui, None, tr("Donate"), true).clicked() {
                 open_url(ui.ctx(), DONATE_URL);
             }
-            if dashboard_link(ui, None, "Translate", true).clicked() {
+            if dashboard_link(ui, None, tr("Translate"), true).clicked() {
                 open_url(ui.ctx(), TRANSLATE_URL);
             }
-            if dashboard_link(ui, Some(Icon::Warning), "Issues", true).clicked() {
+            if dashboard_link(ui, Some(Icon::Warning), tr("Issues"), true).clicked() {
                 open_url(ui.ctx(), ISSUES_URL);
             }
         },
@@ -402,7 +412,7 @@ pub(super) fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
             .layout(Layout::left_to_right(Align::Max)),
         |ui| {
             ui.label(
-                RichText::new("Recent repositories")
+                RichText::new(tr("Recent repositories"))
                     .size(22.0)
                     .color(palette().dash_heading),
             );
@@ -426,10 +436,12 @@ pub(super) fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
     // A native cue banner, hidden while the box has focus (`UserRepositoriesList.axaml.cs:165-167`).
     // egui paints hint text in the muted `GrayText` colour.
     if !ui.memory(|m| m.has_focus(search_id)) {
-        edit = edit.hint_text("Search repositories...");
+        edit = edit.hint_text(tr("Search repositories..."));
     }
     let mut search_ui = ui.new_child(UiBuilder::new().max_rect(search_rect));
-    let resp = search_ui.add(edit).accessible_name("Search repositories");
+    let resp = search_ui
+        .add(edit)
+        .accessible_name(tr("Search repositories"));
     for (rect, rim) in [
         (search_rect, p.dash_search_rim),
         (search_rect.shrink(1.0), p.dash_search_inner_rim),
@@ -464,9 +476,9 @@ pub(super) fn start_page(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
             let none =
                 app.recent.paths().is_empty() && app.repo_ops.favourites.entries().is_empty();
             let empty = if none {
-                Some("No recent repositories")
+                Some(tr("No recent repositories"))
             } else if shown.is_empty() {
-                Some("No matching repositories")
+                Some(tr("No matching repositories"))
             } else {
                 None
             };

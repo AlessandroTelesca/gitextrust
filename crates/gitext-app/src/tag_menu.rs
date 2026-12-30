@@ -3,6 +3,7 @@
 
 use egui::{Context, InputState, Key, Modifiers, Ui};
 use gitext_git::{GitRef, ObjectId};
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 
 use crate::artificial::is_artificial;
@@ -38,7 +39,7 @@ pub(crate) fn commands_items(
     let create = menu_item(
         ui,
         Some(Icon::TagCreate),
-        "Create tag...",
+        tr("Create tag..."),
         Some("Ctrl+T"),
         has_repo,
     );
@@ -46,7 +47,13 @@ pub(crate) fn commands_items(
         actions.push(Action::Tag(TagCommand::Create { target: selected }));
         ui.close();
     }
-    let delete = menu_item(ui, Some(Icon::TagDelete), "Delete tag...", None, has_repo);
+    let delete = menu_item(
+        ui,
+        Some(Icon::TagDelete),
+        tr("Delete tag..."),
+        None,
+        has_repo,
+    );
     if delete.clicked() {
         actions.push(Action::Tag(TagCommand::Delete { names: Vec::new() }));
         ui.close();
@@ -66,7 +73,7 @@ pub(crate) fn create_here(ui: &mut Ui, commit: ObjectId, actions: &mut Vec<Actio
     let action = Action::Tag(TagCommand::Create {
         target: Some(commit),
     });
-    let text = "Create new tag here...";
+    let text = tr("Create new tag here...");
     entry(
         ui,
         Some(Icon::TagCreate),
@@ -82,7 +89,7 @@ pub(crate) fn delete_submenu(ui: &mut Ui, names: &[&str], actions: &mut Vec<Acti
     if names.is_empty() {
         return;
     }
-    submenu(ui, Some(Icon::TagDelete), "Delete tag...", |ui| {
+    submenu(ui, Some(Icon::TagDelete), tr("Delete tag..."), |ui| {
         for name in names {
             let action = Action::Tag(TagCommand::Delete {
                 names: vec![(*name).to_owned()],
@@ -99,7 +106,7 @@ pub(crate) fn node_menu(ui: &mut Ui, tag: &GitRef, actions: &mut Vec<Action>) {
     let checkout = Action::Branch(BranchCommand::CheckoutRevision {
         rev: Some(tag.target),
     });
-    let text = "Checkout tag revision...";
+    let text = tr("Checkout tag revision...");
     entry(
         ui,
         Some(Icon::BranchCheckout),
@@ -111,31 +118,31 @@ pub(crate) fn node_menu(ui: &mut Ui, tag: &GitRef, actions: &mut Vec<Action>) {
     let merge = OpCommand::Merge {
         branch: Some(name.clone()),
     };
-    let text = "Merge into current branch...";
+    let text = tr("Merge into current branch...");
     ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, Some(merge));
-    let rebase = "Rebase current branch on this tag revision...";
+    let rebase = tr("Rebase current branch on this tag revision...");
     let onto = rebase_dialog::dialog_on(name.clone(), tag.target);
     ops::menu_entry(ui, Some(Icon::Rebase), rebase, None, actions, Some(onto));
     let branch = Action::Branch(BranchCommand::Create {
         start: Some(tag.target),
     });
-    let text = "Create branch...";
+    let text = tr("Create branch...");
     entry(ui, Some(Icon::BranchCreate), text, None, branch, actions);
     let reset = OpCommand::ResetCurrent { commit: tag.target };
-    let text = "Reset current branch to here...";
+    let text = tr("Reset current branch to here...");
     ops::menu_entry(ui, None, text, None, actions, Some(reset));
     menu_separator(ui);
     let push = Action::Tag(TagCommand::Push { name: name.clone() });
-    entry(ui, Some(Icon::Push), "Push tag...", None, push, actions);
+    entry(ui, Some(Icon::Push), tr("Push tag..."), None, push, actions);
     let details = Action::Tag(TagCommand::Details { name: name.clone() });
-    let text = "Show tag details...";
+    let text = tr("Show tag details...");
     entry(ui, Some(Icon::Information), text, None, details, actions);
     menu_separator(ui);
     let delete = Action::Tag(TagCommand::Delete { names: vec![name] });
     entry(
         ui,
         Some(Icon::TagDelete),
-        "Delete tag...",
+        tr("Delete tag..."),
         None,
         delete,
         actions,

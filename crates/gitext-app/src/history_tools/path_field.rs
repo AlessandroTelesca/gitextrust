@@ -1,6 +1,7 @@
 //! A path text box with a "Browse" button and, below it, the list of folders or files: what this
 //! program has in place of the desktop's file chooser (as the Open and Clone dialogs).
 
+use gitext_i18n::tr;
 use std::path::{Path, PathBuf};
 
 use egui::{Align, Align2, FontId, Frame, Layout, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
@@ -96,8 +97,10 @@ impl PathField {
                 .labelled_by(caption.id);
             out.changed = field.changed();
             out.picked = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let button =
-                egui::Button::image_and_text(icons::image(ui.ctx(), Icon::FileExplorer), "Browse");
+            let button = egui::Button::image_and_text(
+                icons::image(ui.ctx(), Icon::FileExplorer),
+                tr("Browse"),
+            );
             let button = ui.add_sized(vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT), button);
             button.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), browse_name)

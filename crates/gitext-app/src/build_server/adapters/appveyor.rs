@@ -1,5 +1,6 @@
 //! AppVeyor: the build history of one or more projects.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
@@ -62,7 +63,7 @@ impl AppVeyor {
             .collect();
         if projects.is_empty() && (account.is_empty() || token.is_none()) {
             return Err(Fail::Other(
-                "name the projects (account/project), or an account and its token".to_owned(),
+                tr("name the projects (account/project), or an account and its token").to_owned(),
             ));
         }
         Ok(Self {
@@ -253,8 +254,9 @@ impl Adapter for AppVeyor {
             {
                 Ok(found) => builds.extend(found),
                 Err(Fail::NotFound(_)) => {
-                    failed = Some(Fail::NotFound(format!(
-                        "there is no project \"{project}\" (404)"
+                    failed = Some(Fail::NotFound(trf(
+                        "there is no project \"{0}\" (404)",
+                        &[&project],
                     )));
                 }
                 Err(fail) => return Err(fail),

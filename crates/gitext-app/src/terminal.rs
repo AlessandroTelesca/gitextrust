@@ -5,6 +5,7 @@
 //! name. A terminal starts in the repository folder; those that hand their window to a process
 //! that already runs are told the folder by their own option.
 
+use gitext_i18n::{tr, trf};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
@@ -132,7 +133,7 @@ pub(crate) fn all(desktop: &Desktop, setting: &str) -> Vec<Terminal> {
         .and_then(OsStr::to_str)
         .and_then(|line| of_command(desktop, line)));
     add(desktop.find(XDG).map(|program| Terminal {
-        name: format!("the default terminal ({XDG})"),
+        name: trf("the default terminal ({0})", &[&XDG]),
         program,
         args: Vec::new(),
     }));
@@ -152,13 +153,17 @@ pub(crate) fn preferred(desktop: &Desktop, setting: &str) -> Result<Terminal, St
     const WHERE: &str = "Tools > Settings..., page General, \"Terminal\"";
     if !setting.trim().is_empty() {
         return of_command(desktop, setting).ok_or_else(|| {
-            format!(
-                "The terminal of the settings was not found:\n{setting}\n\nChange it in {WHERE}."
+            trf(
+                "The terminal of the settings was not found:\n{0}\n\nChange it in {1}.",
+                &[&setting, &tr(WHERE)],
             )
         });
     }
     all(desktop, "").into_iter().next().ok_or_else(|| {
-        format!("No terminal was found.\n\nSet the command that opens yours in {WHERE}.")
+        trf(
+            "No terminal was found.\n\nSet the command that opens yours in {0}.",
+            &[&tr(WHERE)],
+        )
     })
 }
 

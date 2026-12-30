@@ -7,6 +7,7 @@
 //! work would be lost (changes, stashes, something in progress, linked worktrees, a shallow
 //! clone), save all refs to a bundle first, move the tags too, and take each path literally.
 
+use gitext_i18n::{tr, trf};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
@@ -75,8 +76,8 @@ impl Prefs for LargeFilesPrefs {
 
 pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
     let mut enter = false;
-    group(ui, "Find large files", |ui| {
-        labeled(ui, CAPTION, 230.0, |ui, label| {
+    group(ui, tr("Find large files"), |ui| {
+        labeled(ui, tr(CAPTION), 230.0, |ui, label| {
             let size = vec2(90.0, metrics::TEXT_BOX_HEIGHT);
             let field = ui
                 .add_sized(size, widgets::text_box(&mut settings.large_files.megabytes))
@@ -174,7 +175,10 @@ struct LargeWindow {
 
 /// `Size`, as GE writes it.
 fn megabytes(bytes: u64) -> String {
-    format!("{:.2} Mb", bytes as f64 / (1024.0 * 1024.0))
+    trf(
+        "{0} Mb",
+        &[&format!("{:.2}", bytes as f64 / (1024.0 * 1024.0))],
+    )
 }
 
 /// `text` as one word of a POSIX shell.
@@ -334,7 +338,7 @@ impl LargeWindow {
         ui.horizontal(|ui| {
             for (column, name, width) in COLUMNS {
                 cell(ui, width, |ui| {
-                    let mut text = name.to_owned();
+                    let mut text = tr(name).to_owned();
                     if self.sort.0 == column {
                         text += if self.sort.1 { " ^" } else { " v" };
                     }
@@ -398,23 +402,25 @@ impl LargeWindow {
         let (Some(root), Some(backup), false) = (self.root.to_str(), backup.to_str(), unreadable)
         else {
             self.error = Some(
-                "A path is not valid UTF-8 and cannot be written into a command. Nothing was \
-                 copied."
-                    .to_owned(),
+                tr(
+                    "A path is not valid UTF-8 and cannot be written into a command. Nothing was \
+                 copied.",
+                )
+                .to_owned(),
             );
             return;
         };
         ctx.copy_text(rewrite_command(root, self.bare, &paths, backup));
         let count = paths.len();
         let plural = if count == 1 { "" } else { "s" };
-        self.report = Some(format!(
-            "Copied the commands that remove {count} path{plural}, every version of them, from \
+        self.report = Some(trf(
+            "Copied the commands that remove {0} path{1}, every version of them, from \
              the whole history. Nothing was changed. Read them before you run them in a \
              terminal.\n\nAll commit ids change from the first commit that had these files. What \
              was pushed must be force-pushed, and every other clone must be made anew.\n\nAll \
-             refs are saved first, to:\n{backup}\nThis gets the old history back:\ngit clone \
-             --mirror {} restored.git",
-            quoted(backup)
+             refs are saved first, to:\n{2}\nThis gets the old history back:\ngit clone \
+             --mirror {3} restored.git",
+            &[&count, &plural, &backup, &quoted(backup)],
         ));
         self.report_seen = false;
     }
@@ -431,7 +437,7 @@ fn draw(ui: &mut Ui, row: &mut Row, column: Column, ready: bool) {
         Column::Delete => {
             let tick = egui::Checkbox::without_text(&mut row.ticked);
             let response = ui.add_enabled(ready, tick);
-            let label = format!("Delete {}", row.path());
+            let label = trf("Delete {0}", &[&row.path()]);
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_label(label));
             return;
@@ -487,18 +493,18 @@ impl PluginWindow for LargeWindow {
 
     fn show(&mut self, ctx: &Context, _keep_open: bool) -> Outcome {
         let mut outcome = Outcome::default();
-        let title = PluginId::FindLargeFiles.plugin().name;
+        let title = tr(PluginId::FindLargeFiles.plugin().name);
         let width = (ctx.content_rect().width() - 40.0).min(800.0);
         let height = (ctx.content_rect().height() - 290.0).clamp(80.0, 320.0);
         let scanning = self.is_scanning();
         let mut copy = false;
         let ((), close) = dialogs::dialog(ctx, "find_large_files", title, width, |ui| {
-            ui.label(format!(
-                "Files of at least {} in the history of HEAD. Tick files and press 'Copy \
+            ui.label(trf(
+                "Files of at least {0} in the history of HEAD. Tick files and press 'Copy \
                  command' to get the commands that remove them. This program does not run them: \
                  they rewrite the history, so all commit ids change and every clone must be made \
                  anew.",
-                megabytes(self.min_size)
+                &[&megabytes(self.min_size)],
             ));
             if let Some(error) = &self.error {
                 error_line(ui, error);
@@ -513,40 +519,43 @@ impl PluginWindow for LargeWindow {
                     let part = self.done as f32 / self.total.max(1) as f32;
                     ui.add(ProgressBar::new(part).desired_width(200.0));
                     ui.label(if self.total == 0 {
-                        "Reading the objects...".to_owned()
+                        tr("Reading the objects...").to_owned()
                     } else {
-                        format!("{} of {} commits", self.done, self.total)
+                        trf("{0} of {1} commits", &[&self.done, &self.total])
                     });
-                    if ui.button("Stop").clicked() {
+                    if ui.button(tr("Stop")).clicked() {
                         self.stopped = true;
                         if let Some(job) = &self.job {
                             job.cancel();
                         }
                     }
                 } else if self.stopped {
-                    ui.label(format!(
-                        "Stopped after {} of {} commits: the list and its counts are of those.",
-                        self.done, self.total
+                    ui.label(trf(
+                        "Stopped after {0} of {1} commits: the list and its counts are of those.",
+                        &[&self.done, &self.total],
                     ));
                 } else if self.error.is_none() {
                     let count = self.rows.len();
                     let plural = if count == 1 { "" } else { "s" };
-                    ui.label(format!("{count} large file{plural} found."));
+                    ui.label(trf("{0} large file{1} found.", &[&count, &plural]));
                 }
             });
             ui.horizontal(|ui| {
                 let size = vec2(110.0, metrics::DIALOG_BUTTON_HEIGHT);
                 if ui
-                    .add(egui::Button::new("Settings").min_size(size))
+                    .add(egui::Button::new(tr("Settings")).min_size(size))
                     .clicked()
                 {
                     outcome.close = true;
                     outcome.then = Some(PluginCommand::Settings(Some(PluginId::FindLargeFiles)));
                 }
                 let ticked = self.rows.iter().any(|r| r.ticked);
-                let button = egui::Button::new("Copy command").min_size(size);
+                let button = egui::Button::new(tr("Copy command")).min_size(size);
                 copy = ui.add_enabled(!scanning && ticked, button).clicked();
-                if ui.add(egui::Button::new("Close").min_size(size)).clicked() {
+                if ui
+                    .add(egui::Button::new(tr("Close")).min_size(size))
+                    .clicked()
+                {
                     outcome.close = true;
                 }
             });

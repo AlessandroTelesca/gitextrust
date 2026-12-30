@@ -4,6 +4,7 @@
 //! folder of their own first, and moved once nothing is in the way or the user agreed to replace
 //! what is. GE's "send by mail" needs the mail account's password and is left out.
 
+use gitext_i18n::{tr, trf};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -157,8 +158,8 @@ impl FormatDialog {
             Ok(made) if made.taken().is_empty() => self.write(&made),
             Ok(made) => self.confirm = Some(made),
             Err(e) => {
-                let text = format!("Unable to create patch file(s)\n\n{e}");
-                self.message = Some(("Patch error", text, Icon::Warning));
+                let text = trf("Unable to create patch file(s)\n\n{0}", &[&e]);
+                self.message = Some((tr("Patch error"), text, Icon::Warning));
             }
         }
     }
@@ -167,27 +168,27 @@ impl FormatDialog {
         match made.keep() {
             Ok(files) => {
                 let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
-                let text = format!("Created:\n{}", list.join("\n"));
-                self.message = Some(("Patch result", text, Icon::Information));
+                let text = trf("Created:\n{0}", &[&list.join("\n")]);
+                self.message = Some((tr("Patch result"), text, Icon::Information));
                 self.done = true;
             }
             Err(e) => {
-                let text = format!("Unable to create patch file(s)\n\n{e}");
-                self.message = Some(("Patch error", text, Icon::Warning));
+                let text = trf("Unable to create patch file(s)\n\n{0}", &[&e]);
+                self.message = Some((tr("Patch error"), text, Icon::Warning));
             }
         }
     }
 
     fn create(&mut self, repo: &RepoView) {
         let Some(folder) = self.field.path(&self.target.work_tree) else {
-            let text = "You need to enter an output path.".to_owned();
-            self.message = Some(("Patch error", text, Icon::Warning));
+            let text = tr("You need to enter an output path.").to_owned();
+            self.message = Some((tr("Patch error"), text, Icon::Warning));
             return;
         };
         let ids = self.commits.oldest_first(repo);
         if ids.is_empty() {
-            let text = "You need to select at least one revision".to_owned();
-            self.message = Some(("Patch error", text, Icon::Warning));
+            let text = tr("You need to select at least one revision").to_owned();
+            self.message = Some((tr("Patch error"), text, Icon::Warning));
             return;
         }
         let typed = self.field.text.trim().to_owned();
@@ -202,7 +203,7 @@ impl FormatDialog {
             .spawn(tx, move |runner| Made::new(runner, &selection, folder))
         {
             Ok(()) => self.making = Some(rx),
-            Err(e) => self.message = Some(("Patch error", e, Icon::Warning)),
+            Err(e) => self.message = Some((tr("Patch error"), e, Icon::Warning)),
         }
     }
 
@@ -210,16 +211,20 @@ impl FormatDialog {
         let busy = self.making.is_some();
         let base = self.target.work_tree.clone();
         let mut create = false;
-        let ((), close) =
-            dialogs::dialog(ctx, "format_patch_dialog", "Format patch", WIDTH, |ui| {
+        let ((), close) = dialogs::dialog(
+            ctx,
+            "format_patch_dialog",
+            tr("Format patch"),
+            WIDTH,
+            |ui| {
                 self.field.show(
                     ui,
-                    "Patch:",
+                    tr("Patch:"),
                     50.0,
                     Kind::Folder,
                     "patch_folders",
                     &base,
-                    "Browse for the folder",
+                    tr("Browse for the folder"),
                 );
                 ui.add_space(4.0);
                 self.commits.show(ui, repo, "format_commits", true, 300.0);
@@ -227,43 +232,48 @@ impl FormatDialog {
                     .refs
                     .as_ref()
                     .and_then(|r| r.head.branch_short_name())
-                    .unwrap_or("(no branch)");
-                ui.label(format!("Current branch: {branch}"));
+                    .unwrap_or(tr("(no branch)"));
+                ui.label(trf("Current branch: {0}", &[&branch]));
                 let count = self.commits.selected.len();
                 ui.label(match count {
-                    2 => "2 revisions selected: the patches of both and of everything between them"
-                        .to_owned(),
-                    1 => "1 revision selected".to_owned(),
-                    n => format!("{n} revisions selected (Ctrl or Shift click selects more)"),
+                    2 => tr(
+                        "2 revisions selected: the patches of both and of everything between them",
+                    )
+                    .to_owned(),
+                    1 => tr("1 revision selected").to_owned(),
+                    n => trf(
+                        "{0} revisions selected (Ctrl or Shift click selects more)",
+                        &[&n],
+                    ),
                 });
                 button_row(ui, |ui| {
-                    if button(ui, "Close", !busy).clicked() {
+                    if button(ui, tr("Close"), !busy).clicked() {
                         asked.close = true;
                     }
-                    create = button(ui, "Create patch(es)", !busy).clicked();
+                    create = button(ui, tr("Create patch(es)"), !busy).clicked();
                     if busy {
                         ui.spinner();
                     }
                 });
-            });
+            },
+        );
         if create {
             self.create(repo);
             ctx.request_repaint();
         }
         if let Some(made) = &self.confirm {
             let taken = made.taken();
-            let text = format!(
-                "{} already has:\n{}\n\nReplace?",
-                made.folder.display(),
-                taken.join("\n")
+            let text = trf(
+                "{0} already has:\n{1}\n\nReplace?",
+                &[&made.folder.display(), &taken.join("\n")],
             );
             let answer = dialogs::choose(
                 ctx,
-                "Format patch",
+                tr("Format patch"),
                 &text,
                 Icon::Warning,
                 None,
-                &[("Replace", true), ("Cancel", true)],
+                &[(tr("Replace"), true), (tr("Cancel"), true)],
                 1,
             );
             if let Some(answer) = answer {

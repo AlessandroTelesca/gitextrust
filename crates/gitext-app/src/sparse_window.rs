@@ -7,6 +7,7 @@ use gitext_git::{
     GitRunner, SparseChange, SparseCheckout, SparseWarning, TextFormat, read_text_file,
     sparse_checkout, sparse_warning,
 };
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
@@ -139,35 +140,39 @@ impl SparseWindow {
         let covered = self.ask.is_some() || self.error.is_some();
         let mut save = false;
         let mut cancel = false;
-        let ((), closed) = dialogs::dialog(ctx, "sparse_window", TITLE, width, |ui| {
+        let ((), closed) = dialogs::dialog(ctx, "sparse_window", tr(TITLE), width, |ui| {
             if covered {
                 ui.disable();
             }
-            ui.label(egui::RichText::new(HEADER));
+            ui.label(egui::RichText::new(tr(HEADER)));
             ui.separator();
             self.on_off(ui);
             if self.enabled {
                 ui.separator();
-                ui.label(RULES);
+                ui.label(tr(RULES));
                 ui.add(egui::Label::new(
-                    egui::RichText::new(RULES_HINT).color(palette().text_muted),
+                    egui::RichText::new(tr(RULES_HINT)).color(palette().text_muted),
                 ));
                 self.editor(ui, height);
             }
             ui.separator();
             ui.checkbox(
                 &mut self.refresh,
-                "Refresh working copy using the current settings and rules",
+                tr("Refresh working copy using the current settings and rules"),
             )
-            .on_hover_text(
+            .on_hover_text(tr(
                 "Checks files out and removes them as the rules say (git sparse-checkout reapply).",
-            );
+            ));
             ui.horizontal(|ui| {
                 let size = vec2(84.0, metrics::DIALOG_BUTTON_HEIGHT);
                 let room = 2.0 * (size.x + ui.spacing().item_spacing.x);
                 ui.add_space((ui.available_width() - room).max(0.0));
-                save = ui.add(egui::Button::new("Save").min_size(size)).clicked();
-                cancel = ui.add(egui::Button::new("Cancel").min_size(size)).clicked();
+                save = ui
+                    .add(egui::Button::new(tr("Save")).min_size(size))
+                    .clicked();
+                cancel = ui
+                    .add(egui::Button::new(tr("Cancel")).min_size(size))
+                    .clicked();
             });
         });
         if !covered {
@@ -191,10 +196,12 @@ impl SparseWindow {
     fn on_off(&mut self, ui: &mut Ui) {
         if self.enabled {
             ui.horizontal(|ui| {
-                ui.label("Git Sparse feature is currently enabled.");
+                ui.label(tr("Git Sparse feature is currently enabled."));
                 if ui
-                    .link("Disable for this repository")
-                    .on_hover_text("Sets \u{201c}core.sparsecheckout\u{201d} to False here.")
+                    .link(tr("Disable for this repository"))
+                    .on_hover_text(tr(
+                        "Sets \u{201c}core.sparsecheckout\u{201d} to False here.",
+                    ))
                     .clicked()
                 {
                     self.enabled = false;
@@ -203,10 +210,12 @@ impl SparseWindow {
         } else {
             ui.horizontal(|ui| {
                 ui.add(icons::image(ui.ctx(), Icon::Information));
-                ui.label("Git Sparse feature has not been enabled for this repository.");
+                ui.label(tr(
+                    "Git Sparse feature has not been enabled for this repository.",
+                ));
                 if ui
-                    .button("Enable")
-                    .on_hover_text("Sets \u{201c}core.sparsecheckout\u{201d} to True here.")
+                    .button(tr("Enable"))
+                    .on_hover_text(tr("Sets \u{201c}core.sparsecheckout\u{201d} to True here."))
                     .clicked()
                 {
                     self.enabled = true;
@@ -230,14 +239,14 @@ impl SparseWindow {
                         .frame(egui::Frame::NONE)
                         .desired_rows((height / 16.0) as usize)
                         .desired_width(f32::INFINITY);
-                    ui.add(field).accessible_name("Sparse rules");
+                    ui.add(field).accessible_name(tr("Sparse rules"));
                 });
             });
     }
 
     fn questions(&mut self, ctx: &Context) -> SparseOutcome {
         if let Some(error) = &self.error {
-            if dialogs::message(ctx, TITLE, error, Icon::Warning) {
+            if dialogs::message(ctx, tr(TITLE), error, Icon::Warning) {
                 self.error = None;
                 ctx.request_repaint();
             }
@@ -246,47 +255,55 @@ impl SparseWindow {
         let Some(ask) = &self.ask else {
             return SparseOutcome::Open;
         };
-        let yes_no = [("Yes", true), ("No", true)];
+        let yes_no = [(tr("Yes"), true), (tr("No"), true)];
         let (title, text, icon, buttons, default): (_, _, _, &[(&str, bool)], _) = match ask {
             Ask::Unsaved => (
-                "Sparse Working Copy \u{2013} Cancel",
-                "You have made changes to settings or rules.\nWould you like to save them?"
+                tr("Sparse Working Copy \u{2013} Cancel"),
+                tr("You have made changes to settings or rules.\nWould you like to save them?")
                     .to_owned(),
                 Icon::Information,
-                &[("Yes", true), ("No", true), ("Cancel", true)],
+                &[(tr("Yes"), true), (tr("No"), true), (tr("Cancel"), true)],
                 0,
             ),
             Ask::Changed => (
-                "File changed on disk",
-                "info/sparse-checkout was changed on disk since it was opened.\n\nOverwrite it \
-                 with your rules, or reload it and lose your changes?"
-                    .to_owned(),
+                tr("File changed on disk"),
+                tr(
+                    "info/sparse-checkout was changed on disk since it was opened.\n\nOverwrite it \
+                 with your rules, or reload it and lose your changes?",
+                )
+                .to_owned(),
                 Icon::Warning,
-                &[("Overwrite", true), ("Reload", true), ("Cancel", true)],
+                &[
+                    (tr("Overwrite"), true),
+                    (tr("Reload"), true),
+                    (tr("Cancel"), true),
+                ],
                 2,
             ),
             Ask::LeftOut { empty } => (
-                "Disable Git Sparse",
-                format!(
-                    "You are about to disable Git Sparse feature for this repository, {}.\nGit \
+                tr("Disable Git Sparse"),
+                trf(
+                    "You are about to disable Git Sparse feature for this repository, {0}.\nGit \
                      won't be able to restore the working copy to its full content this \
                      way.\n\nWould you like to have the filter modified so that it allowed for \
                      the full working copy?",
-                    if *empty {
+                    &[&if *empty {
                         "with the sparse pass-filter empty or missing"
                     } else {
                         "with some rules still in the sparse pass-filter"
-                    }
+                    }],
                 ),
                 Icon::Warning,
                 &yes_no,
                 0,
             ),
             Ask::RemovesEverything => (
-                TITLE,
-                "There is no active rule: refreshing the working copy removes every file that \
-                 has no changes.\n\nDo you want to continue?"
-                    .to_owned(),
+                tr(TITLE),
+                tr(
+                    "There is no active rule: refreshing the working copy removes every file that \
+                 has no changes.\n\nDo you want to continue?",
+                )
+                .to_owned(),
                 Icon::Warning,
                 &yes_no,
                 1,

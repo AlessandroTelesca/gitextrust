@@ -1,5 +1,6 @@
 //! A build of a commit, as every build server's answers are turned into (GE's `BuildInfo`).
 
+use gitext_i18n::tr;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -32,12 +33,12 @@ impl BuildStatus {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Success => "Success",
-            Self::Failure => "Failure",
-            Self::InProgress => "In progress",
-            Self::Stopped => "Stopped",
-            Self::Unstable => "Unstable",
-            Self::Unknown => "Unknown",
+            Self::Success => tr("Success"),
+            Self::Failure => tr("Failure"),
+            Self::InProgress => tr("In progress"),
+            Self::Stopped => tr("Stopped"),
+            Self::Unstable => tr("Unstable"),
+            Self::Unknown => tr("Unknown"),
         }
     }
 }
@@ -71,7 +72,7 @@ impl BuildInfo {
         };
         let duration = format_duration(self.duration);
         if !duration.is_empty() && !text.contains(&duration) {
-            text.push_str("\nDuration: ");
+            text.push_str(tr("\nDuration: "));
             text.push_str(&duration);
         }
         text

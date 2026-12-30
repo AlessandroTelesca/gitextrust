@@ -1,6 +1,7 @@
 //! Where work trees are reached from: the toolbar's split button with the list to switch with,
 //! and the Repository menu.
 
+use gitext_i18n::{tr, trf};
 use std::path::Path;
 
 use egui::{Popup, Rect, Role, Sense, Ui, WidgetInfo, vec2};
@@ -29,7 +30,7 @@ fn entry(
 
 /// "Manage worktrees..." of the Repository menu.
 pub(crate) fn repository_item(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
-    let text = "Manage worktrees...";
+    let text = tr("Manage worktrees...");
     if menu_item(ui, Some(Icon::Worktree), text, None, has_repo).clicked() {
         actions.push(Action::Worktree(WorktreeCommand::Manage));
         ui.close();
@@ -47,7 +48,7 @@ fn display_name(worktree: &Worktree) -> String {
     }
     match (&worktree.branch, worktree.head) {
         (Some(branch), _) => format!("{name} ({branch})"),
-        (None, Some(head)) => format!("{name} (detached at {})", head.short(7)),
+        (None, Some(head)) => trf("{0} (detached at {1})", &[&name, &head.short(7)]),
         (None, None) => name,
     }
 }
@@ -57,7 +58,7 @@ type Listed<'a> = Option<&'a Result<Vec<Worktree>, String>>;
 fn dropdown(ui: &mut Ui, list: Listed, actions: &mut Vec<Action>) {
     match list {
         None => {
-            menu_item(ui, None, "Reading…", None, false);
+            menu_item(ui, None, tr("Reading…"), None, false);
         }
         Some(Err(e)) => {
             menu_item(ui, Some(Icon::Warning), e.trim(), None, false);
@@ -71,17 +72,23 @@ fn dropdown(ui: &mut Ui, list: Listed, actions: &mut Vec<Action>) {
     menu_separator(ui);
     let icon = Some(Icon::Worktree);
     let create = WorktreeCommand::Create;
-    entry(ui, icon, "Create worktree...", create, actions);
-    entry(ui, None, "Prune worktrees", WorktreeCommand::Prune, actions);
+    entry(ui, icon, tr("Create worktree..."), create, actions);
+    entry(
+        ui,
+        None,
+        tr("Prune worktrees"),
+        WorktreeCommand::Prune,
+        actions,
+    );
     let manage = WorktreeCommand::Manage;
-    entry(ui, icon, "Manage worktrees...", manage, actions);
+    entry(ui, icon, tr("Manage worktrees..."), manage, actions);
 }
 
 /// One work tree of the list: the open one is marked, one that is gone cannot be picked.
 fn worktree_item(ui: &mut Ui, worktree: &Worktree, actions: &mut Vec<Action>) {
     let mut text = display_name(worktree);
     if worktree.current {
-        text += " — open";
+        text += tr(" — open");
     }
     let enabled = !worktree.current && worktree.prunable.is_none();
     let icon = (!worktree.current).then_some(Icon::Worktree);
@@ -105,15 +112,15 @@ pub(crate) fn toolbar_button(ui: &mut Ui, list: Listed, actions: &mut Vec<Action
     );
     let (main_rect, arrow_rect) = rect.split_left_right_at_x(rect.right() - SPLIT_ARROW_WIDTH);
     let id = ui.scope_id().with("worktree_button");
-    let tooltip = "Worktrees";
+    let tooltip = tr("Worktrees");
     let main = ui
         .interact(main_rect, id, Sense::click())
         .on_hover_text(tooltip);
     main.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tooltip));
     let arrow = ui
         .interact(arrow_rect, id.with("arrow"), Sense::click())
-        .on_hover_text("Worktree list");
-    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Worktree list"));
+        .on_hover_text(tr("Worktree list"));
+    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr("Worktree list")));
     let shown = if arrow.hovered() || arrow.is_pointer_button_down_on() {
         &arrow
     } else {

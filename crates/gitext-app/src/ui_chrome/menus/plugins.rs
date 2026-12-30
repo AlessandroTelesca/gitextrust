@@ -2,6 +2,7 @@
 //! with, and the settings of them all.
 
 use egui::Ui;
+use gitext_i18n::{tr, trf};
 use gitext_ui::Icon;
 
 use crate::bare;
@@ -20,7 +21,7 @@ pub(super) fn plugins_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Actio
         let response = bare::menu_item(
             ui,
             Some(plugin.icon),
-            plugin.name,
+            tr(plugin.name),
             None,
             why.is_none(),
             command.needs_work_tree(),
@@ -38,12 +39,20 @@ pub(super) fn plugins_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Actio
             if shown != error {
                 shown.push('…');
             }
-            let text = format!("Last fetch failed: {shown}");
+            let text = trf("Last fetch failed: {0}", &[&shown]);
             menu_item(ui, Some(Icon::Warning), &text, None, false).on_hover_text(error);
         }
     }
     menu_separator(ui);
-    if menu_item(ui, Some(Icon::Settings), "Plugins settings...", None, true).clicked() {
+    if menu_item(
+        ui,
+        Some(Icon::Settings),
+        tr("Plugins settings..."),
+        None,
+        true,
+    )
+    .clicked()
+    {
         actions.push(Action::Plugin(PluginCommand::Settings(None)));
     }
 }

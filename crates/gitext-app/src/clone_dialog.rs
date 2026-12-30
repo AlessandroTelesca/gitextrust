@@ -2,6 +2,7 @@
 //!
 //! Labels, sizes and defaults follow `CommandsDialogs/FormClone.axaml` of the C# port.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use egui::{Align, Context, Frame, Key, Layout, Margin, RichText, Ui, vec2};
@@ -84,7 +85,7 @@ impl CloneDialog {
             destination_history,
             submodules,
             full_history: true,
-            branch: DEFAULT_BRANCH.to_owned(),
+            branch: tr(DEFAULT_BRANCH).to_owned(),
             ..Self::default()
         }
     }
@@ -117,7 +118,7 @@ impl CloneDialog {
         if self.branches_of.as_ref().is_some_and(|s| *s != self.source) {
             // A branch picked from the other repository's list means nothing here.
             if self.branches.contains(&self.branch) {
-                DEFAULT_BRANCH.clone_into(&mut self.branch);
+                tr(DEFAULT_BRANCH).clone_into(&mut self.branch);
             }
             self.branches.clear();
             self.branches_of = None;
@@ -142,24 +143,26 @@ impl CloneDialog {
     /// What the Clone button asks git to do, or why it cannot.
     pub(crate) fn options(&self) -> Result<CloneOptions, String> {
         if self.destination.trim().is_empty() {
-            return Err("You need to specify destination folder.".to_owned());
+            return Err(tr("You need to specify destination folder.").to_owned());
         }
         if !Path::new(&self.destination).is_absolute() {
-            return Err("Destination folder must be an absolute path.".to_owned());
+            return Err(tr("Destination folder must be an absolute path.").to_owned());
         }
         if self.source.trim().is_empty() {
-            return Err("You need to specify the repository to clone.".to_owned());
+            return Err(tr("You need to specify the repository to clone.").to_owned());
         }
         let destination = self.target();
         if taken(&destination).is_some() {
-            return Err(format!(
-                "\"{}\" already exists and is not an empty directory.",
-                destination.display()
+            return Err(trf(
+                "\"{0}\" already exists and is not an empty directory.",
+                &[&destination.display()],
             ));
         }
+        // The box shows the two entries translated.
+        let is = |entry: &str| self.branch == entry || self.branch == tr(entry);
         let branch = match self.branch.as_str() {
-            NO_CHECKOUT => CloneBranch::NoCheckout,
-            DEFAULT_BRANCH => CloneBranch::Default,
+            _ if is(NO_CHECKOUT) => CloneBranch::NoCheckout,
+            _ if is(DEFAULT_BRANCH) => CloneBranch::Default,
             name if name.trim().is_empty() => CloneBranch::Default,
             name => CloneBranch::Named(name.trim().to_owned()),
         };
@@ -186,29 +189,32 @@ impl CloneDialog {
             }
         };
         let path = Path::new(&or(&self.destination, "Destination:"))
-            .join(or(&self.subdirectory, "Subdirectory to create:"));
-        let location = format!(
-            "The repository will be cloned to a new directory located here:\n{}",
-            path.display()
+            .join(or(&self.subdirectory, tr("Subdirectory to create:")));
+        let location = trf(
+            "The repository will be cloned to a new directory located here:\n{0}",
+            &[&path.display()],
         );
         if self.destination.is_empty() || self.subdirectory.is_empty() {
             (location, true)
         } else if !Path::new(&self.destination).is_absolute() {
             (
-                format!("{location}\nDestination folder must be an absolute path."),
+                trf(
+                    "{0}\nDestination folder must be an absolute path.",
+                    &[&location],
+                ),
                 true,
             )
         } else {
             match taken(&self.target()) {
                 Some(why) => (format!("{location} {why}"), true),
-                None => (format!("{location} (New directory)"), false),
+                None => (trf("{0} (New directory)", &[&location]), false),
             }
         }
     }
 
     /// Draw the dialog. A dialog that is `covered` by another window takes no input.
     pub(crate) fn show(&mut self, ctx: &Context, covered: bool) -> DialogAction {
-        let (action, close) = dialogs::dialog(ctx, "clone_dialog", "Clone", WIDTH, |ui| {
+        let (action, close) = dialogs::dialog(ctx, "clone_dialog", tr("Clone"), WIDTH, |ui| {
             if covered {
                 ui.disable();
             }
@@ -231,13 +237,13 @@ impl CloneDialog {
             field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
         };
 
-        let browse = labeled(ui, "Repository to clone:", LABEL_WIDTH, |ui, label| {
+        let browse = labeled(ui, tr("Repository to clone:"), LABEL_WIDTH, |ui, label| {
             let width = field_width(ui);
             let field = combo_box(
                 ui,
                 &mut self.source,
                 "clone_source",
-                "Repository history",
+                tr("Repository history"),
                 label,
                 width,
                 &self.source_history,
@@ -259,13 +265,13 @@ impl CloneDialog {
             self.set_source(chosen);
         }
 
-        let browse = labeled(ui, "Destination:", LABEL_WIDTH, |ui, label| {
+        let browse = labeled(ui, tr("Destination:"), LABEL_WIDTH, |ui, label| {
             let width = field_width(ui);
             let field = combo_box(
                 ui,
                 &mut self.destination,
                 "clone_destination",
-                "Destination history",
+                tr("Destination history"),
                 label,
                 width,
                 &self.destination_history,
@@ -282,24 +288,29 @@ impl CloneDialog {
             self.destination = chosen;
         }
 
-        labeled(ui, "Subdirectory to create:", LABEL_WIDTH, |ui, label| {
-            let width = field_width(ui);
-            let field = ui
-                .add_sized(
-                    vec2(width, metrics::TEXT_BOX_HEIGHT),
-                    gitext_ui::widgets::text_box(&mut self.subdirectory)
-                        .id(egui::Id::unique("clone_subdirectory")),
-                )
-                .labelled_by(label);
-            enter |= entered(ui, &field);
-            if field.changed() {
-                self.subdirectory_edited = !self.subdirectory.is_empty();
-            }
-        });
+        labeled(
+            ui,
+            tr("Subdirectory to create:"),
+            LABEL_WIDTH,
+            |ui, label| {
+                let width = field_width(ui);
+                let field = ui
+                    .add_sized(
+                        vec2(width, metrics::TEXT_BOX_HEIGHT),
+                        gitext_ui::widgets::text_box(&mut self.subdirectory)
+                            .id(egui::Id::unique("clone_subdirectory")),
+                    )
+                    .labelled_by(label);
+                enter |= entered(ui, &field);
+                if field.changed() {
+                    self.subdirectory_edited = !self.subdirectory.is_empty();
+                }
+            },
+        );
 
-        labeled(ui, "Branch:", LABEL_WIDTH, |ui, label| {
+        labeled(ui, tr("Branch:"), LABEL_WIDTH, |ui, label| {
             let width = field_width(ui);
-            let items: Vec<String> = [DEFAULT_BRANCH, NO_CHECKOUT]
+            let items: Vec<String> = [tr(DEFAULT_BRANCH), tr(NO_CHECKOUT)]
                 .into_iter()
                 .map(str::to_owned)
                 .chain(self.branches.iter().cloned())
@@ -308,7 +319,7 @@ impl CloneDialog {
                 ui,
                 &mut self.branch,
                 "clone_branch",
-                "Branches",
+                tr("Branches"),
                 label,
                 width,
                 &items,
@@ -323,7 +334,7 @@ impl CloneDialog {
             }
             if self.loading {
                 ui.spinner();
-                ui.label("Loading…");
+                ui.label(tr("Loading…"));
             }
         });
 
@@ -349,21 +360,21 @@ impl CloneDialog {
             crate::branch_dialogs::error_line(ui, note);
         }
 
-        group(ui, "Repository type", |ui| {
-            widgets::radio_value(ui, &mut self.bare, false, "Personal repository");
+        group(ui, tr("Repository type"), |ui| {
+            widgets::radio_value(ui, &mut self.bare, false, tr("Personal repository"));
             widgets::radio_value(
                 ui,
                 &mut self.bare,
                 true,
-                "Public repository, no working directory  (--bare)",
+                tr("Public repository, no working directory  (--bare)"),
             );
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.submodules, "Initialize all submodules");
+            ui.checkbox(&mut self.submodules, tr("Initialize all submodules"));
             ui.add_space(16.0);
-            ui.checkbox(&mut self.full_history, "Download full history")
-                .on_hover_text(FULL_HISTORY_HINT);
+            ui.checkbox(&mut self.full_history, tr("Download full history"))
+                .on_hover_text(tr(FULL_HISTORY_HINT));
         });
 
         ui.add_space(8.0);
@@ -372,7 +383,7 @@ impl CloneDialog {
         let clone = ui
             .allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
                 let size = vec2(CLONE_BUTTON_WIDTH, metrics::DIALOG_BUTTON_HEIGHT);
-                let clone = ui.add(egui::Button::new("Clone").min_size(size));
+                let clone = ui.add(egui::Button::new(tr("Clone")).min_size(size));
                 dialogs::default_focus(ui, &clone, "clone_dialog");
                 clone.clicked()
             })
@@ -420,8 +431,8 @@ fn taken(path: &Path) -> Option<&'static str> {
         Ok(mut entries) => entries
             .next()
             .is_some()
-            .then_some("(Directory already exists)"),
-        Err(_) if path.exists() => Some("(Something of that name is in the way)"),
+            .then_some(tr("(Directory already exists)")),
+        Err(_) if path.exists() => Some(tr("(Something of that name is in the way)")),
         Err(_) => None,
     }
 }
@@ -432,7 +443,8 @@ fn field_width(ui: &Ui) -> f32 {
 }
 
 fn browse_button(ui: &mut Ui) -> bool {
-    let button = egui::Button::image_and_text(icons::image(ui.ctx(), Icon::FileExplorer), "Browse");
+    let button =
+        egui::Button::image_and_text(icons::image(ui.ctx(), Icon::FileExplorer), tr("Browse"));
     ui.add_sized(vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT), button)
         .clicked()
 }

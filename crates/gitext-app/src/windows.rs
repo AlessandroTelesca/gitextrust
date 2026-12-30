@@ -10,6 +10,7 @@
 //! A window closes itself from its own frames (see `release`): a main window that it covers
 //! completely gets no frames to drop it with.
 
+use gitext_i18n::{tr, trf};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,7 +146,7 @@ fn release(ctx: &Context) {
 }
 
 fn blame_title(path: &Path) -> String {
-    format!("Blame ({})", display(path))
+    trf("Blame ({0})", &[&display(path)])
 }
 
 /// Set by a command of another window: what this one shows is out of date. It reads again in its
@@ -325,11 +326,11 @@ impl FileWindow {
             Page::Blame(b) => blame_title(&b.key.path),
             Page::History(h) => h.title(),
             Page::Commit(c) => c.title(),
-            Page::Stash(_)
-            | Page::Log(_)
-            | Page::Patch(_)
-            | Page::Statistics(_)
-            | Page::Impact(_) => self.title.clone(),
+            Page::Stash(_) => tr("Stash").to_owned(),
+            Page::Log(_) => tr(command_log_window::TITLE).to_owned(),
+            Page::Patch(_) => tr(PATCH_TITLE).to_owned(),
+            Page::Statistics(_) => tr("Statistics").to_owned(),
+            Page::Impact(_) => tr("Impact").to_owned(),
         };
         if title != self.title {
             if native {
@@ -462,7 +463,7 @@ impl Windows {
         let loader = Loader::new(info.runner(), Arc::clone(&wake));
         let tree = info.root();
         let page = Page::Patch(Box::new(PatchView::new(tree, file, wake)));
-        let title = PATCH_TITLE.to_owned();
+        let title = tr(PATCH_TITLE).to_owned();
         self.push(
             ctx, viewport, title, PATCH_SIZE, MIN_SIZE, loader, page, tree,
         );
@@ -556,7 +557,7 @@ impl Windows {
         self.push(
             ctx,
             viewport,
-            "Stash".to_owned(),
+            tr("Stash").to_owned(),
             STASH_SIZE,
             STASH_MIN_SIZE,
             loader,
@@ -583,7 +584,7 @@ impl Windows {
         self.push(
             ctx,
             viewport,
-            command_log_window::TITLE.to_owned(),
+            tr(command_log_window::TITLE).to_owned(),
             command_log_window::SIZE,
             MIN_SIZE,
             loader,
@@ -628,7 +629,7 @@ impl Windows {
         self.push(
             ctx,
             viewport,
-            "Statistics".to_owned(),
+            tr("Statistics").to_owned(),
             STATISTICS_SIZE,
             STATISTICS_MIN_SIZE,
             loader,
@@ -654,7 +655,7 @@ impl Windows {
         self.push(
             ctx,
             viewport,
-            "Impact".to_owned(),
+            tr("Impact").to_owned(),
             IMPACT_SIZE,
             MIN_SIZE,
             loader,

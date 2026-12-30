@@ -1,6 +1,7 @@
 //! Work of a plugin on a thread of its own, which reports as it goes and stops when its window
 //! is closed.
 
+use gitext_i18n::trf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -44,7 +45,7 @@ impl<T: Send + 'static> Job<T> {
                 drop(tx);
                 wake();
             })
-            .map_err(|e| format!("Cannot start a thread: {e}"))?;
+            .map_err(|e| trf("Cannot start a thread: {0}", &[&e]))?;
         Ok(Self {
             reports,
             cancel,

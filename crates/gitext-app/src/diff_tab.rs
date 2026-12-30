@@ -1,6 +1,7 @@
 //! The "Diff" tab: the files the selected commit changed (against its first parent) and the patch
 //! of one of them, like GE's `RevisionDiffControl` with its `FileStatusList`.
 
+use gitext_i18n::tr;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -153,7 +154,7 @@ pub(crate) fn show(
     work_tree: Option<&Path>,
 ) {
     let Some(commit) = commit else {
-        note(ui, "No revision selected");
+        note(ui, tr("No revision selected"));
         return;
     };
     let artificial = Artificial::of(commit);
@@ -292,18 +293,18 @@ fn file_list(
     ui.add_sized(
         vec2(ui.available_width(), FILTER_HEIGHT),
         widgets::text_box(&mut tab.filter).hint_text(
-            RichText::new("Filter files using a regular expression...")
+            RichText::new(tr("Filter files using a regular expression..."))
                 .family(fonts::bold_family()),
         ),
     )
-    .accessible_name("Filter files");
+    .accessible_name(tr("Filter files"));
     let files = match files {
         Some(Ok(files)) if !files.is_empty() => files,
         other => {
             let text = match other {
-                None => "Loading…",
+                None => tr("Loading…"),
                 Some(Err(e)) => e,
-                Some(Ok(_)) => "No changes",
+                Some(Ok(_)) => tr("No changes"),
             };
             note(ui, text);
             return None;
@@ -403,7 +404,7 @@ fn file_list(
                 }
                 context_menu(&response, |ui| {
                     if file.is_submodule {
-                        let text = "Open submodule";
+                        let text = tr("Open submodule");
                         if menu_item(ui, Some(Icon::Submodules), text, None, true).clicked() {
                             submodule = Some(i);
                         }
@@ -412,7 +413,7 @@ fn file_list(
                     let history = menu_item(
                         ui,
                         Some(Icon::FileHistory),
-                        "File history",
+                        tr("File history"),
                         Some("H"),
                         has_history(commit, file),
                     );
@@ -420,13 +421,14 @@ fn file_list(
                         open = open_request(WindowKind::History, commit, file);
                     }
                     let can_blame = can_blame(commit, file);
-                    let blame = menu_item(ui, Some(Icon::Blame), "Blame", Some("B"), can_blame);
+                    let blame = menu_item(ui, Some(Icon::Blame), tr("Blame"), Some("B"), can_blame);
                     if blame.clicked() {
                         open = open_request(WindowKind::Blame, commit, file);
                     }
                     menu_separator(ui);
                     if of_work_tree && !file.is_submodule {
                         for (target, text) in IGNORE_ENTRIES {
+                            let text = tr(text);
                             if menu_item(ui, None, text, None, true).clicked() {
                                 ignore = Some((target, file.path.clone()));
                                 ui.ctx().request_repaint();
@@ -600,7 +602,7 @@ pub(crate) fn patch_view(
                 show_message(ui, message).clicked() && matches!(message, ViewMessage::TooLarge(_));
         }
         None => {
-            note(ui, "Loading…");
+            note(ui, tr("Loading…"));
             let force = forced.contains(&key);
             loader.request(Slot::Diff, move |runner, cache| {
                 let content = load_diff(runner, cache, &key, force);

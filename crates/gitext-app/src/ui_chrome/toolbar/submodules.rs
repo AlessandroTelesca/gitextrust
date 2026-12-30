@@ -2,6 +2,7 @@
 //! superproject, and its drop-down lists the submodules of the project shown, those of the top
 //! project and the superprojects (`FormBrowse.PopulateToolbar`).
 
+use gitext_i18n::tr;
 use std::path::Path;
 
 use egui::{Popup, Rect, Role, Sense, Ui, WidgetInfo, vec2};
@@ -44,7 +45,7 @@ fn list(ui: &mut Ui, nodes: &[SubmoduleNode], actions: &mut Vec<Action>) {
         let name = path.display().to_string();
         let mut text = label(&name, node.initialised, node.branch.as_deref());
         if node.current {
-            text += " — open";
+            text += tr(" — open");
         }
         let icon = Some(Icon::FolderSubmodule);
         let row = menu_item(ui, icon, &text, None, !node.current)
@@ -63,7 +64,7 @@ fn project(ui: &mut Ui, what: &str, work_tree: &Path, actions: &mut Vec<Action>)
 
 fn dropdown(ui: &mut Ui, submodules: &Submodules, actions: &mut Vec<Action>) {
     let none = |ui: &mut Ui| {
-        menu_item(ui, None, "No submodules", None, false);
+        menu_item(ui, None, tr("No submodules"), None, false);
     };
     let loaded: Option<&Loaded> = match submodules.get() {
         Some(Ok(loaded)) => Some(loaded),
@@ -73,7 +74,7 @@ fn dropdown(ui: &mut Ui, submodules: &Submodules, actions: &mut Vec<Action>) {
         }
         None => {
             if submodules.is_loading() {
-                menu_item(ui, None, "Loading…", None, false);
+                menu_item(ui, None, tr("Loading…"), None, false);
             } else {
                 none(ui);
             }
@@ -96,22 +97,22 @@ fn dropdown(ui: &mut Ui, submodules: &Submodules, actions: &mut Vec<Action>) {
         if let Some(superproject) = superproject {
             menu_separator(ui);
             if tree.top != superproject.work_tree {
-                project(ui, "Top project", &tree.top, actions);
+                project(ui, tr("Top project"), &tree.top, actions);
             }
-            project(ui, "Superproject", &superproject.work_tree, actions);
+            project(ui, tr("Superproject"), &superproject.work_tree, actions);
             list(ui, &tree.submodules, actions);
         }
     }
     menu_separator(ui);
     let icon = Some(Icon::SubmodulesUpdate);
     let all = SubmoduleCommand::UpdateAll;
-    entry(ui, icon, "Update all submodules", all, actions);
+    entry(ui, icon, tr("Update all submodules"), all, actions);
     if let Some(superproject) = superproject {
         let current = SubmoduleCommand::Update {
             superproject: superproject.work_tree.clone(),
             path: superproject.path.clone(),
         };
-        entry(ui, icon, "Update current submodule", current, actions);
+        entry(ui, icon, tr("Update current submodule"), current, actions);
     }
 }
 
@@ -145,18 +146,18 @@ pub(super) fn submodules_button(
         Sense::hover()
     };
     let tooltip = match superproject {
-        Some(_) => "Go to superproject",
-        None => "Submodules",
+        Some(_) => tr("Go to superproject"),
+        None => tr("Submodules"),
     };
     let mut main = ui.interact(main_rect, id, sense).on_hover_text(tooltip);
     main.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tooltip));
     let mut arrow = ui
         .interact(arrow_rect, id.with("arrow"), sense)
-        .on_hover_text("Submodule list");
-    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Submodule list"));
+        .on_hover_text(tr("Submodule list"));
+    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr("Submodule list")));
     if blocked {
-        main = main.on_hover_text(bare::REASON);
-        arrow = arrow.on_hover_text(bare::REASON);
+        main = main.on_hover_text(tr(bare::REASON));
+        arrow = arrow.on_hover_text(tr(bare::REASON));
     }
     let shown = if arrow.hovered() || arrow.is_pointer_button_down_on() {
         &arrow

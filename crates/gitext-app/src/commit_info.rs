@@ -19,6 +19,7 @@
 
 use egui::{Color32, FontId, Frame, Margin, RichText, Sense, Ui, vec2};
 use gitext_git::{ObjectId, Revision};
+use gitext_i18n::tr;
 use gitext_ui::theme::{metrics, palette};
 
 use crate::artificial::{Artificial, is_artificial};
@@ -42,7 +43,10 @@ const HEADER_MARGIN: Margin = Margin {
 const MESSAGE_PADDING: i8 = 8;
 /// The captions that decide the width of the caption column (`TabbedHeaderRenderStyleProvider`
 /// measures every caption, with the plural "Children"/"Parents" as the longest forms).
-const CAPTIONS: [&str; 7] = [
+const CAPTIONS: [&str; 10] = [
+    "Date:",
+    "Child:",
+    "Parent:",
     "Author:",
     "Author date:",
     "Committer:",
@@ -68,7 +72,7 @@ fn person(name: &str, email: &str) -> String {
     format!("{name} <{email}>")
 }
 
-/// Width of the caption column: the widest caption plus two spaces.
+/// Width of the caption column: the widest caption, as shown, plus two spaces.
 fn caption_width(ui: &Ui) -> f32 {
     let font = FontId::proportional(metrics::UI_FONT_SIZE);
     let measure = |text: &str| {
@@ -77,7 +81,7 @@ fn caption_width(ui: &Ui) -> f32 {
             .size()
             .x
     };
-    let widest = CAPTIONS.iter().map(|c| measure(c)).fold(0.0, f32::max);
+    let widest = CAPTIONS.iter().map(|c| measure(tr(c))).fold(0.0, f32::max);
     (widest + measure("  ")).ceil()
 }
 
@@ -152,7 +156,7 @@ pub fn show(ui: &mut Ui, view: &RepoView) -> Option<ObjectId> {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(RichText::new("No revision selected").color(palette().text_muted));
+            ui.label(RichText::new(tr("No revision selected")).color(palette().text_muted));
         });
         return None;
     };
@@ -244,37 +248,41 @@ fn show_with_tags(
     gitext_ui::widgets::scroll_area(ui, area, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         Frame::NONE.inner_margin(HEADER_MARGIN).show(ui, |ui| {
-            header_row(ui, value_x, "Author:", |ui| {
+            header_row(ui, value_x, tr("Author:"), |ui| {
                 text_value(ui, person(&rev.author, &rev.author_email));
             });
             if real {
                 header_row(
                     ui,
                     value_x,
-                    if same_date { "Date:" } else { "Author date:" },
+                    if same_date {
+                        tr("Date:")
+                    } else {
+                        tr("Author date:")
+                    },
                     |ui| text_value(ui, fmt::relative_and_full(now, rev.author_time)),
                 );
             }
             if !same_author {
-                header_row(ui, value_x, "Committer:", |ui| {
+                header_row(ui, value_x, tr("Committer:"), |ui| {
                     text_value(ui, person(&rev.committer, &rev.committer_email));
                 });
             }
             if !same_date {
-                header_row(ui, value_x, "Commit date:", |ui| {
+                header_row(ui, value_x, tr("Commit date:"), |ui| {
                     text_value(ui, fmt::relative_and_full(now, rev.commit_time));
                 });
             }
             if real {
-                header_row(ui, value_x, "Commit hash:", |ui| {
+                header_row(ui, value_x, tr("Commit hash:"), |ui| {
                     text_value(ui, rev.id.to_hex());
                 });
             }
             if !children.is_empty() {
                 let caption = if children.len() == 1 {
-                    "Child:"
+                    tr("Child:")
                 } else {
-                    "Children:"
+                    tr("Children:")
                 };
                 header_row(ui, value_x, caption, |ui| {
                     id_links(ui, children, &mut goto);
@@ -282,9 +290,9 @@ fn show_with_tags(
             }
             if !rev.parents.is_empty() {
                 let caption = if rev.parents.len() == 1 {
-                    "Parent:"
+                    tr("Parent:")
                 } else {
-                    "Parents:"
+                    tr("Parents:")
                 };
                 header_row(ui, value_x, caption, |ui| {
                     id_links(ui, &rev.parents, &mut goto);

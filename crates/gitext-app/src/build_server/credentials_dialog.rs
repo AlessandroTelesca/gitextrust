@@ -1,6 +1,7 @@
 //! GE's "Enter credentials" dialog for a build server.
 
 use egui::{Context, Id, Key, Ui};
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
 
@@ -92,30 +93,30 @@ impl LoginDialog {
         let ((), close) = dialogs::dialog(
             ctx,
             "build_server_login",
-            "Enter credentials",
+            tr("Enter credentials"),
             width,
             |ui| {
-                ui.label(format!(
-                    "Please enter the credentials for the build server at {}.",
-                    self.place.server
+                ui.label(trf(
+                    "Please enter the credentials for the build server at {0}.",
+                    &[&self.place.server],
                 ));
-                widgets::radio_value(ui, &mut self.choice, Choice::Guest, "Guest access");
-                widgets::radio_value(ui, &mut self.choice, Choice::User, "Authenticated user");
-                widgets::radio_value(ui, &mut self.choice, Choice::Token, "Bearer token");
+                widgets::radio_value(ui, &mut self.choice, Choice::Guest, tr("Guest access"));
+                widgets::radio_value(ui, &mut self.choice, Choice::User, tr("Authenticated user"));
+                widgets::radio_value(ui, &mut self.choice, Choice::Token, tr("Bearer token"));
                 let mut enter = false;
                 let entered = |ui: &Ui, field: &egui::Response| {
                     field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
                 };
                 let user = self.choice == Choice::User;
                 ui.add_enabled_ui(user, |ui| {
-                    labeled(ui, "Username:", CAPTION, |ui, label| {
+                    labeled(ui, tr("Username:"), CAPTION, |ui, label| {
                         let size = egui::vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
                         let field = ui
                             .add_sized(size, widgets::text_box(&mut self.user))
                             .labelled_by(label);
                         enter |= entered(ui, &field);
                     });
-                    labeled(ui, "Password:", CAPTION, |ui, label| {
+                    labeled(ui, tr("Password:"), CAPTION, |ui, label| {
                         let width = ui.available_width();
                         let field = secret_field(ui, &mut self.password, label, width);
                         fields.push(field.id);
@@ -123,7 +124,7 @@ impl LoginDialog {
                     });
                 });
                 ui.add_enabled_ui(self.choice == Choice::Token, |ui| {
-                    labeled(ui, "Bearer token:", CAPTION, |ui, label| {
+                    labeled(ui, tr("Bearer token:"), CAPTION, |ui, label| {
                         let width = ui.available_width();
                         let field = secret_field(ui, &mut self.token, label, width);
                         fields.push(field.id);
@@ -138,8 +139,11 @@ impl LoginDialog {
                     );
                     let login = self.login();
                     let ok =
-                        ui.add_enabled(login.is_some(), egui::Button::new("OK").min_size(size));
-                    if ui.add(egui::Button::new("Cancel").min_size(size)).clicked() {
+                        ui.add_enabled(login.is_some(), egui::Button::new(tr("OK")).min_size(size));
+                    if ui
+                        .add(egui::Button::new(tr("Cancel")).min_size(size))
+                        .clicked()
+                    {
                         answer = Answer::Cancel;
                     } else if (ok.clicked() || enter)
                         && let Some(login) = login

@@ -5,6 +5,7 @@
 //! twice at once, and stops with the repository it was started for. A list that wants to be read
 //! again is read beside the one shown and then put in its place (`RepoView::reload_quietly`).
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
@@ -103,11 +104,11 @@ pub(super) fn run(app: &mut GitExtApp, ctx: &Context) {
 pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
     let prefs = &mut settings.background_fetch;
     let mut enter = false;
-    group(ui, "Periodic background fetch", |ui| {
+    group(ui, tr("Periodic background fetch"), |ui| {
         let caption = 250.0;
         labeled(
             ui,
-            "Arguments of git command to run",
+            tr("Arguments of git command to run"),
             caption,
             |ui, label| {
                 let size = egui::vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
@@ -119,25 +120,26 @@ pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
         );
         labeled(
             ui,
-            "Fetch every (seconds) - set to 0 to disable",
+            tr("Fetch every (seconds) - set to 0 to disable"),
             caption,
             |ui, label| {
                 enter |= super::number(ui, &mut prefs.interval, label);
             },
         );
-        ui.checkbox(&mut prefs.refresh, "Refresh view after fetch");
-        ui.checkbox(&mut prefs.submodules, "Fetch all submodules");
+        ui.checkbox(&mut prefs.refresh, tr("Refresh view after fetch"));
+        ui.checkbox(&mut prefs.submodules, tr("Fetch all submodules"));
         ui.checkbox(
             &mut prefs.on_open,
-            "Fetch immediately on repository opening",
+            tr("Fetch immediately on repository opening"),
         );
     });
-    ui.label(format!(
-        "The shortest interval is {MIN_INTERVAL} seconds. The fetch never asks for a password: \
-         one that needs it fails, and the Plugins menu says so."
+    ui.label(trf(
+        "The shortest interval is {0} seconds. The fetch never asks for a password: \
+         one that needs it fails, and the Plugins menu says so.",
+        &[&MIN_INTERVAL],
     ));
     ui.add_space(6.0);
-    ui.label(WARNING);
+    ui.label(tr(WARNING));
     enter
 }
 
@@ -371,7 +373,7 @@ impl BackgroundFetch {
                 self.threads.push((cancel.clone(), thread));
                 self.running = Some((cancel, rx));
             }
-            Err(e) => self.error = Some(format!("Cannot start a thread: {e}")),
+            Err(e) => self.error = Some(trf("Cannot start a thread: {0}", &[&e])),
         }
     }
 }

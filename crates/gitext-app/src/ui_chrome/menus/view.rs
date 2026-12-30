@@ -3,6 +3,7 @@
 
 use egui::{Role, Ui};
 use gitext_git::SortOrder;
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 
 use crate::config::ThemeChoice;
@@ -35,15 +36,15 @@ fn filter_entries(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
     let filters = &app.filter.filters;
     let mode = filters.branch_mode();
     let entries = [
-        (BranchMode::All, "Show all branches", "Ctrl+Shift+A"),
+        (BranchMode::All, tr("Show all branches"), "Ctrl+Shift+A"),
         (
             BranchMode::Current,
-            "Show current branch only",
+            tr("Show current branch only"),
             "Ctrl+Shift+U",
         ),
         (
             BranchMode::Filtered,
-            "Show filtered branches",
+            tr("Show filtered branches"),
             "Ctrl+Shift+T",
         ),
     ];
@@ -54,13 +55,13 @@ fn filter_entries(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
             command = Some(FilterCommand::Branches(of));
         }
     }
-    let text = "Show reflog references";
+    let text = tr("Show reflog references");
     let on = has_repo && filters.reflog;
     let shortcut = Some("Ctrl+Shift+L");
     if menu_mark(ui, text, shortcut, Role::CheckBox, on, has_repo).clicked() {
         command = Some(FilterCommand::ToggleReflog);
     }
-    let text = "Advanced filter...";
+    let text = tr("Advanced filter...");
     let icon = Some(Icon::EditFilter);
     if menu_item(ui, icon, text, Some("Ctrl+I"), has_repo).clicked() {
         command = Some(FilterCommand::Dialog);
@@ -78,12 +79,12 @@ pub(super) fn view_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>)
     toggle(
         ui,
         app,
-        "Draw non relatives gray",
+        tr("Draw non relatives gray"),
         None,
         |p| &mut p.draw_non_relatives_gray,
         actions,
     );
-    let text = "Highlight selected branch (until refresh)";
+    let text = tr("Highlight selected branch (until refresh)");
     if menu_item(ui, None, text, Some("Ctrl+Shift+B"), has_repo).clicked() {
         actions.push(Action::View(ViewCommand::HighlightSelectedBranch));
         ui.close();
@@ -93,42 +94,44 @@ pub(super) fn view_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>)
     toggle(
         ui,
         app,
-        "Show artificial commits",
+        tr("Show artificial commits"),
         None,
         artificial,
         actions,
     );
     let stashes: GridFlag = |p| &mut p.show_stashes;
-    toggle(ui, app, "Show stashes", None, stashes, actions);
+    toggle(ui, app, tr("Show stashes"), None, stashes, actions);
     menu_separator(ui);
     let remotes: GridFlag = |p| &mut p.show_remote_branches;
-    let text = "Show remote branches";
+    let text = tr("Show remote branches");
     toggle(ui, app, text, Some("Ctrl+Shift+R"), remotes, actions);
     let tags: GridFlag = |p| &mut p.show_tags;
-    toggle(ui, app, "Show tags", Some("Ctrl+Alt+T"), tags, actions);
+    toggle(ui, app, tr("Show tags"), Some("Ctrl+Alt+T"), tags, actions);
     menu_separator(ui);
     let author_date: GridFlag = |p| &mut p.show_author_date;
-    toggle(ui, app, "Show author date", None, author_date, actions);
+    toggle(ui, app, tr("Show author date"), None, author_date, actions);
     let relative: GridFlag = |p| &mut p.relative_date;
-    toggle(ui, app, "Show relative date", None, relative, actions);
+    toggle(ui, app, tr("Show relative date"), None, relative, actions);
     menu_separator(ui);
     let columns: [(&str, GridFlag); 6] = [
-        ("Show revision graph column", |p| &mut p.show_graph_column),
-        ("Show author name column", |p| &mut p.show_author_column),
-        ("Show date column", |p| &mut p.show_date_column),
-        ("Show SHA-1 column", |p| &mut p.show_id_column),
-        ("Show build status icon", |p| &mut p.show_build_icon),
-        ("Show build status text", |p| &mut p.show_build_text),
+        (tr("Show revision graph column"), |p| {
+            &mut p.show_graph_column
+        }),
+        (tr("Show author name column"), |p| &mut p.show_author_column),
+        (tr("Show date column"), |p| &mut p.show_date_column),
+        (tr("Show SHA-1 column"), |p| &mut p.show_id_column),
+        (tr("Show build status icon"), |p| &mut p.show_build_icon),
+        (tr("Show build status text"), |p| &mut p.show_build_text),
     ];
     for (text, flag) in columns {
         toggle(ui, app, text, None, flag, actions);
     }
     menu_separator(ui);
     for (sort, text) in [
-        (SortOrder::AuthorDate, "Sort commits by author date"),
+        (SortOrder::AuthorDate, tr("Sort commits by author date")),
         (
             SortOrder::Topology,
-            "Arrange commits by topo order (ancestor order)",
+            tr("Arrange commits by topo order (ancestor order)"),
         ),
     ] {
         let on = app.grid_prefs.sort == sort;
@@ -141,9 +144,9 @@ pub(super) fn view_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>)
     // GE sets the theme in its settings dialog.
     let chosen = app.appearance.choice();
     for (choice, text) in [
-        (ThemeChoice::System, "System theme"),
-        (ThemeChoice::Light, "Light theme"),
-        (ThemeChoice::Dark, "Dark theme"),
+        (ThemeChoice::System, tr("System theme")),
+        (ThemeChoice::Light, tr("Light theme")),
+        (ThemeChoice::Dark, tr("Dark theme")),
     ] {
         if menu_radio(ui, text, choice == chosen).clicked() {
             actions.push(Action::Theme(choice));

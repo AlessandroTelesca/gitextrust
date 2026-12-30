@@ -4,6 +4,7 @@
 
 use egui::{Align, Context, Id, Layout, TextEdit, Ui, vec2};
 use gitext_git::format_commit_message;
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
 use regex::Regex;
@@ -106,23 +107,24 @@ pub(crate) fn violations(
         .first()
         .is_some_and(|l| longer(l, checks.max_first_line))
     {
-        found.push("The first line of commit message contains too many characters.".to_owned());
+        found.push(tr("The first line of commit message contains too many characters.").to_owned());
     }
     if let Some(line) = lines.iter().find(|l| longer(l, checks.max_line)) {
-        found.push(format!(
-            "The following line of commit message contains too many characters:\n\n{line}"
+        found.push(trf(
+            "The following line of commit message contains too many characters:\n\n{0}",
+            &[&line],
         ));
     }
     if checks.second_line_empty && lines.get(1).is_some_and(|l| !l.is_empty()) {
-        found.push("The second line of commit message is not empty.".to_owned());
+        found.push(tr("The second line of commit message is not empty.").to_owned());
     }
     if !checks.regex.is_empty() {
         match Regex::new(&checks.regex) {
             Ok(wanted) if wanted.is_match(message) => {}
-            Ok(_) => found.push("The commit message does not match RegEx.".to_owned()),
-            Err(_) => found.push(format!(
-                "The RegEx of the commit validation is not valid: {}",
-                checks.regex
+            Ok(_) => found.push(tr("The commit message does not match RegEx.").to_owned()),
+            Err(_) => found.push(trf(
+                "The RegEx of the commit validation is not valid: {0}",
+                &[&checks.regex],
             )),
         }
     }
@@ -198,34 +200,38 @@ impl TemplateDialog {
 
     /// `None` while it is open, then what OK saves (`None`: cancelled).
     pub(crate) fn show(&mut self, ctx: &Context) -> Option<Option<Settings>> {
-        let (answer, close) = dialogs::dialog(ctx, ID, "Commit message settings", WIDTH, |ui| {
-            let tabs = [
-                (Some(Tab::Templates), "Commit templates", ""),
-                (Some(Tab::Validation), "Commit validation", ""),
-            ];
-            dialogs::tab_bar(ui, &tabs, &mut self.tab, false, true);
-            ui.add_space(8.0);
-            match self.tab {
-                Tab::Templates => self.templates_page(ui),
-                Tab::Validation => self.validation_page(ui),
-            }
-            ui.add_space(10.0);
-            let mut answer = None;
-            let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
-            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-                let size = vec2(
-                    metrics::DIALOG_BUTTON_MIN_WIDTH,
-                    metrics::DIALOG_BUTTON_HEIGHT,
-                );
-                if ui.add(egui::Button::new("Cancel").min_size(size)).clicked() {
-                    answer = Some(false);
+        let (answer, close) =
+            dialogs::dialog(ctx, ID, tr("Commit message settings"), WIDTH, |ui| {
+                let tabs = [
+                    (Some(Tab::Templates), tr("Commit templates"), ""),
+                    (Some(Tab::Validation), tr("Commit validation"), ""),
+                ];
+                dialogs::tab_bar(ui, &tabs, &mut self.tab, false, true);
+                ui.add_space(8.0);
+                match self.tab {
+                    Tab::Templates => self.templates_page(ui),
+                    Tab::Validation => self.validation_page(ui),
                 }
-                if ui.add(egui::Button::new("OK").min_size(size)).clicked() {
-                    answer = Some(true);
-                }
+                ui.add_space(10.0);
+                let mut answer = None;
+                let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
+                ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+                    let size = vec2(
+                        metrics::DIALOG_BUTTON_MIN_WIDTH,
+                        metrics::DIALOG_BUTTON_HEIGHT,
+                    );
+                    if ui
+                        .add(egui::Button::new(tr("Cancel")).min_size(size))
+                        .clicked()
+                    {
+                        answer = Some(false);
+                    }
+                    if ui.add(egui::Button::new(tr("OK")).min_size(size)).clicked() {
+                        answer = Some(true);
+                    }
+                });
+                answer
             });
-            answer
-        });
         match answer {
             Some(true) => Some(Some(self.settings())),
             Some(false) => Some(None),
@@ -242,11 +248,11 @@ impl TemplateDialog {
             .enumerate()
             .map(|(slot, t)| entry(slot, t))
             .collect();
-        labeled(ui, "Template", CAPTION, |ui, label| {
+        labeled(ui, tr("Template"), CAPTION, |ui, label| {
             let list = DropDown {
                 id: Id::unique("commit_template_slot"),
                 size: vec2(width, metrics::TEXT_BOX_HEIGHT),
-                name: "Template",
+                name: tr("Template"),
                 shown: &items[self.selected],
                 current: Some(self.selected),
                 focusable: true,
@@ -258,34 +264,34 @@ impl TemplateDialog {
             }
         });
         let template = &mut self.templates[self.selected];
-        labeled(ui, "Name:", CAPTION, |ui, label| {
+        labeled(ui, tr("Name:"), CAPTION, |ui, label| {
             let field = widgets::text_box(&mut template.name).char_limit(NAME_LIMIT);
             ui.add_sized(vec2(width, metrics::TEXT_BOX_HEIGHT), field)
                 .labelled_by(label);
         });
-        labeled(ui, "Commit template:", CAPTION, |ui, label| {
+        labeled(ui, tr("Commit template:"), CAPTION, |ui, label| {
             let field = TextEdit::multiline(&mut template.text)
                 .font(egui::TextStyle::Monospace)
                 .desired_rows(8)
                 .desired_width(width);
             ui.add(field).labelled_by(label);
         });
-        ui.checkbox(&mut template.regex, "Enable regex")
-            .on_hover_text(
+        ui.checkbox(&mut template.regex, tr("Enable regex"))
+            .on_hover_text(tr(
                 "{{regex}} in the template is replaced by what the regex finds in the branch \
                  name: its first group, or group N with {{regex}}[N].",
-            );
+            ));
     }
 
     fn validation_page(&mut self, ui: &mut Ui) {
         const WIDE: f32 = 330.0;
         for (caption, value) in [
             (
-                "Maximum number of characters in the first line (0 = no limit)",
+                tr("Maximum number of characters in the first line (0 = no limit)"),
                 &mut self.max_first_line,
             ),
             (
-                "Maximum number of characters per line (0 = no limit)",
+                tr("Maximum number of characters per line (0 = no limit)"),
                 &mut self.max_line,
             ),
         ] {
@@ -295,9 +301,11 @@ impl TemplateDialog {
                     .labelled_by(label);
             });
         }
-        ui.checkbox(&mut self.second_line_empty, "Second line must be empty");
+        ui.checkbox(&mut self.second_line_empty, tr("Second line must be empty"));
         let label = ui
-            .label("Commit must match following RegEx (Empty = check disabled):")
+            .label(tr(
+                "Commit must match following RegEx (Empty = check disabled):",
+            ))
             .id;
         let field = widgets::text_box(&mut self.regex);
         let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);

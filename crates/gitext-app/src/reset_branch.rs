@@ -20,6 +20,7 @@
 //!   box), and never while it is checked out somewhere;
 //! * every move says where the branch was, to go back.
 
+use gitext_i18n::{tr, trf};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -358,7 +359,7 @@ fn another_dialog(
 fn read_commit(runner: &GitRunner, id: ObjectId) -> Result<Revision, String> {
     read_revision(runner, &CommandCache::default(), &id, false)
         .map_err(|e| error_text(&e))?
-        .ok_or_else(|| format!("Commit {id} does not exist."))
+        .ok_or_else(|| trf("Commit {0} does not exist.", &[&id]))
 }
 
 /// Reset the current branch, unless `head` is not where the dialog saw it, or what it costs
@@ -372,7 +373,7 @@ fn reset_current(
 ) -> Event {
     let moved = (|| {
         if Head::read(runner)? != *head {
-            return Err("The current branch changed meanwhile, nothing was reset.".to_owned());
+            return Err(tr("The current branch changed meanwhile, nothing was reset.").to_owned());
         }
         let cost = Cost::read(runner, target, mode)?;
         if cost.needs_question() && shown != Some(&cost) {
@@ -401,9 +402,9 @@ fn reset_other(runner: &GitRunner, branch: &str, target: ObjectId, force: bool) 
     let moved = (|| {
         if let Some(tree) = branch_checked_out_in(runner, branch).map_err(|e| error_text(&e))? {
             let tree: PathBuf = tree;
-            return Err(format!(
-                "Branch '{branch}' is checked out in '{}'.",
-                tree.display()
+            return Err(trf(
+                "Branch '{0}' is checked out in '{1}'.",
+                &[&branch, &tree.display()],
             ));
         }
         let forward = is_merged(runner, branch, &target.to_hex()).map_err(|e| error_text(&e))?;
@@ -492,7 +493,7 @@ impl ResetBranchOps {
                     drawn: false,
                 });
             }
-            Err(e) => out.message = Some(("Reset branch", e, Icon::Warning)),
+            Err(e) => out.message = Some((tr("Reset branch"), e, Icon::Warning)),
         }
         out
     }
@@ -509,13 +510,13 @@ impl ResetBranchOps {
                     session.dialog = Some(dialog);
                 }
                 Event::Loaded(Err(e)) => {
-                    out.message = Some(("Reset branch", e, Icon::Warning));
+                    out.message = Some((tr("Reset branch"), e, Icon::Warning));
                     self.session = None;
                 }
                 Event::Confirm(confirm) => session.confirm = Some(confirm),
                 Event::Moved(Err(e)) => {
                     out.reload = true;
-                    out.message = Some(("Reset branch", e, Icon::Warning));
+                    out.message = Some((tr("Reset branch"), e, Icon::Warning));
                 }
                 Event::Moved(Ok(moved)) => {
                     out.reload = true;
@@ -542,7 +543,7 @@ impl ResetBranchOps {
         };
         let Some(dialog) = &mut session.dialog else {
             if session.loading {
-                dialogs::progress(ctx, "Reading the branch…");
+                dialogs::progress(ctx, tr("Reading the branch…"));
             }
             return out;
         };
@@ -550,10 +551,10 @@ impl ResetBranchOps {
         let (id, title, width) = match dialog {
             ResetDialog::Current(_) => (
                 "reset_current_dialog",
-                "Reset current branch",
+                tr("Reset current branch"),
                 CURRENT_WIDTH,
             ),
-            ResetDialog::Another(_) => ("reset_another_dialog", "Reset branch", ANOTHER_WIDTH),
+            ResetDialog::Another(_) => ("reset_another_dialog", tr("Reset branch"), ANOTHER_WIDTH),
         };
         let busy = session.busy;
         let (result, close) = dialogs::dialog(ctx, id, title, width, |ui| {
@@ -567,7 +568,7 @@ impl ResetBranchOps {
             if busy {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Resetting…");
+                    ui.label(tr("Resetting…"));
                 });
             }
             result
@@ -611,8 +612,9 @@ impl ResetBranchOps {
             Some(ResetDialog::Another(d)) => {
                 let name = d.name.trim().to_owned();
                 if !d.locals.contains(&name) {
-                    d.error = Some(format!(
-                        "The entered value '{name}' is not the name of an existing local branch."
+                    d.error = Some(trf(
+                        "The entered value '{0}' is not the name of an existing local branch.",
+                        &[&name],
                     ));
                     return;
                 }
@@ -663,18 +665,18 @@ impl ResetBranchOps {
 fn report(moved: &Moved) -> Option<(&'static str, String, Icon)> {
     let old = moved.old.filter(|&old| old != moved.new)?;
     let what = match &moved.branch {
-        Some(branch) => format!("Branch '{branch}'"),
-        None => "The detached HEAD".to_owned(),
+        Some(branch) => trf("Branch '{0}'", &[&branch]),
+        None => tr("The detached HEAD").to_owned(),
     };
     let back = match &moved.branch {
         Some(branch) if !moved.current => format!("git branch --force {branch} {old}"),
         _ => format!("git reset --keep {old}"),
     };
-    let text = format!(
-        "{what} was reset to {}.\n\nIt was at {old}\nTo go back: {back}",
-        moved.new.short(10)
+    let text = trf(
+        "{0} was reset to {1}.\n\nIt was at {2}\nTo go back: {3}",
+        &[&what, &moved.new.short(10), &old, &back],
     );
-    Some(("Reset branch", text, Icon::Information))
+    Some((tr("Reset branch"), text, Icon::Information))
 }
 
 /// At most 20 lines of a list.
@@ -683,7 +685,7 @@ fn lines(items: impl ExactSizeIterator<Item = String>) -> String {
     let count = items.len();
     let mut text: String = items.take(SHOWN).map(|i| format!("\n  {i}")).collect();
     if count > SHOWN {
-        text += &format!("\n  … and {} more", count - SHOWN);
+        text += &trf("\n  … and {0} more", &[&(count - SHOWN)]);
     }
     text
 }
@@ -692,47 +694,57 @@ fn lines(items: impl ExactSizeIterator<Item = String>) -> String {
 fn ends(operation: Operation, remaining: usize, mode: ResetMode) -> String {
     let name = operation.name();
     let discards = matches!(mode, ResetMode::Merge | ResetMode::Hard);
-    let mut text = format!("A {name} is in progress, and resetting does not abort it: ");
+    let mut text = trf(
+        "A {0} is in progress, and resetting does not abort it: ",
+        &[&name],
+    );
     match operation {
         Operation::Merge => {
-            text += "the merge is forgotten. It will not be recorded as a merge: a commit made \
+            text += tr(
+                "the merge is forgotten. It will not be recorded as a merge: a commit made \
                      afterwards has one parent only, and the other branch does not count as \
-                     merged. ";
+                     merged. ",
+            );
             text += if discards {
-                "The merged changes and your conflict resolutions are discarded."
+                tr("The merged changes and your conflict resolutions are discarded.")
             } else {
-                "The merged changes stay in your files as ordinary uncommitted changes."
+                tr("The merged changes stay in your files as ordinary uncommitted changes.")
             };
         }
         Operation::CherryPick | Operation::Revert => {
             text += "git forgets the commit it is applying, which is then not committed with \
                      its message any more. ";
             text += if discards {
-                "Its changes are discarded."
+                tr("Its changes are discarded.")
             } else {
-                "Its changes stay as ordinary uncommitted changes."
+                tr("Its changes stay as ordinary uncommitted changes.")
             };
             if remaining > 0 {
-                text += &format!(" The {remaining} commit(s) still to come stay queued.");
+                text += &trf(
+                    " The {0} commit(s) still to come stay queued.",
+                    &[&remaining],
+                );
             }
         }
         Operation::Rebase | Operation::Am => {
-            text += &format!(
-                "the {name} stays in progress and goes on from the commit you reset to. What \
+            text += &trf(
+                "the {0} stays in progress and goes on from the commit you reset to. What \
                  it has applied already, and the commit it stopped at, can drop out of the \
-                 result."
+                 result.",
+                &[&name],
             );
         }
     }
-    text + &format!(
-        "\n\nThe usual way to give the {name} up is \"Abort\" in the bar above the history."
+    text + &trf(
+        "\n\nThe usual way to give the {0} up is \"Abort\" in the bar above the history.",
+        &[&name],
     )
 }
 
 fn cost_text(cost: &Cost, changed: bool) -> String {
     let mut text = String::new();
     if changed {
-        text += "The repository changed meanwhile, look again.\n\n";
+        text += tr("The repository changed meanwhile, look again.\n\n");
     }
     if let Some((operation, remaining)) = cost.operation {
         text += &ends(operation, remaining, cost.mode);
@@ -748,31 +760,31 @@ fn cost_text(cost: &Cost, changed: bool) -> String {
     };
     list(
         if cost.mode == ResetMode::Merge {
-            "Staged changes that are thrown away:"
+            tr("Staged changes that are thrown away:")
         } else {
-            "Staged changes that are lost, the files having been changed again since:"
+            tr("Staged changes that are lost, the files having been changed again since:")
         },
         &cost.staged,
     );
     list(
-        "Conflicted files whose changes of yours are lost:",
+        tr("Conflicted files whose changes of yours are lost:"),
         &cost.resolved,
     );
-    list("Ignored files that are overwritten:", &cost.ignored);
+    list(tr("Ignored files that are overwritten:"), &cost.ignored);
     let Some(preview) = &cost.hard else {
-        return text + "Reset anyway?";
+        return text + tr("Reset anyway?");
     };
-    text += "You are about to discard ALL local changes, are you sure?";
+    text += tr("You are about to discard ALL local changes, are you sure?");
     if !preview.uncommitted.is_empty() {
-        text += "\n\nUncommitted changes that are lost:";
+        text += tr("\n\nUncommitted changes that are lost:");
         text += &lines(preview.uncommitted.iter().map(path));
     }
     if !preview.overwritten_untracked.is_empty() {
-        text += "\n\nUntracked files that are overwritten:";
+        text += tr("\n\nUntracked files that are overwritten:");
         text += &lines(preview.overwritten_untracked.iter().map(path));
     }
     if !preview.unreachable.is_empty() {
-        text += "\n\nCommits that no branch or tag keeps any more:";
+        text += tr("\n\nCommits that no branch or tag keeps any more:");
         let commit =
             |c: &gitext_git::UnreachableCommit| format!("{} {}", c.id.short(10), c.subject);
         text += &lines(preview.unreachable.iter().map(commit));
@@ -784,22 +796,31 @@ fn ask(ctx: &Context, confirm: &Confirm) -> Option<Option<usize>> {
     let (text, button) = match confirm {
         Confirm::Cost { cost, changed } => {
             let button = if cost.mode == ResetMode::Hard {
-                "Reset hard"
+                tr("Reset hard")
             } else {
-                "Reset anyway"
+                tr("Reset anyway")
             };
             (cost_text(cost, *changed), button)
         }
         Confirm::NotForward(branch) => (
-            format!(
-                "Resetting '{branch}' to this commit is not a fast-forward: commits of the branch \
-                 may be left without any ref.\n\nReset it anyway?"
+            trf(
+                "Resetting '{0}' to this commit is not a fast-forward: commits of the branch \
+                 may be left without any ref.\n\nReset it anyway?",
+                &[&branch],
             ),
-            "Reset anyway",
+            tr("Reset anyway"),
         ),
     };
-    let buttons = [(button, true), ("Cancel", true)];
-    dialogs::choose(ctx, "Reset branch", &text, Icon::Warning, None, &buttons, 1)
+    let buttons = [(button, true), (tr("Cancel"), true)];
+    dialogs::choose(
+        ctx,
+        tr("Reset branch"),
+        &text,
+        Icon::Warning,
+        None,
+        &buttons,
+        1,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -820,10 +841,13 @@ fn buttons(ui: &mut Ui, ok: bool, dialog: &str) -> Button {
             metrics::DIALOG_BUTTON_HEIGHT,
         );
         let mut clicked = Button::None;
-        if ui.add(egui::Button::new("Cancel").min_size(size)).clicked() {
+        if ui
+            .add(egui::Button::new(tr("Cancel")).min_size(size))
+            .clicked()
+        {
             clicked = Button::Cancel;
         }
-        let response = ui.add_enabled(ok, egui::Button::new("OK").min_size(size));
+        let response = ui.add_enabled(ok, egui::Button::new(tr("OK")).min_size(size));
         dialogs::default_focus(ui, &response, dialog);
         if response.clicked() {
             clicked = Button::Ok;
@@ -837,18 +861,18 @@ impl Current {
     fn show(&mut self, ui: &mut Ui) -> Button {
         let p = palette();
         let name = self.head.branch.as_deref().unwrap_or("HEAD");
-        ui.label(format!("Reset branch '{name}' to revision:"));
+        ui.label(trf("Reset branch '{0}' to revision:", &[&name]));
         summary(ui, &self.commit);
         if let Some(operation) = self.operation {
             error_line(
                 ui,
-                &format!(
-                    "A {} is in progress: resetting can end it and drop what was resolved.",
-                    operation.name()
+                &trf(
+                    "A {0} is in progress: resetting can end it and drop what was resolved.",
+                    &[&operation.name()],
                 ),
             );
         }
-        group(ui, "Reset type", |ui| {
+        group(ui, tr("Reset type"), |ui| {
             for (mode, text) in MODES {
                 // GE's colours: the darker the more that can be lost.
                 let fill = match mode {
@@ -861,7 +885,7 @@ impl Current {
                     .inner_margin(Margin::symmetric(4, 2))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        let text = egui::RichText::new(text).color(p.reset_mode_fg);
+                        let text = egui::RichText::new(tr(text)).color(p.reset_mode_fg);
                         widgets::radio_value(ui, &mut self.mode, mode, text);
                     });
             }
@@ -876,23 +900,23 @@ impl Another {
         ui.horizontal(|ui| {
             ui.add(gitext_ui::icons::image(ui.ctx(), Icon::Warning));
             ui.add(
-                egui::Label::new(
+                egui::Label::new(tr(
                     "You can only reset a branch safely if there is a direct path from it to \
                      selected revision.\nForcing a branch to reset if it has not been merged \
                      might leave some commits unreachable.",
-                )
+                ))
                 .wrap(),
             );
         });
         ui.add_space(4.0);
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut enter = false;
-        labeled(ui, "Reset local branch:", LABEL, |ui, label| {
+        labeled(ui, tr("Reset local branch:"), LABEL, |ui, label| {
             let (field, _) = combo_box_with_arrow(
                 ui,
                 &mut self.name,
                 "reset_another_name",
-                "Branch list",
+                tr("Branch list"),
                 label,
                 width,
                 &self.offered,
@@ -908,8 +932,11 @@ impl Another {
         widgets::scroll_area(ui, ScrollArea::vertical().max_height(120.0), |ui| {
             summary(ui, &self.commit);
         });
-        ui.checkbox(&mut self.checkout, "Checkout branch after reset");
-        ui.checkbox(&mut self.force, "Force reset for a non-fast-forward reset");
+        ui.checkbox(&mut self.checkout, tr("Checkout branch after reset"));
+        ui.checkbox(
+            &mut self.force,
+            tr("Force reset for a non-fast-forward reset"),
+        );
         if let Some(error) = &self.error {
             error_line(ui, error);
         }

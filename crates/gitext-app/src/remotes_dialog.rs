@@ -6,6 +6,7 @@
 
 use egui::{Context, Key, Response, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2};
 use gitext_git::{BranchUpstream, RemoteConfig};
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
@@ -288,20 +289,24 @@ impl RemotesDialog {
         let asking = self.discard.is_some() || self.delete.is_some();
         // The tabs differ in height.
         let settled = self.data.is_some();
-        let (id, title) = ("remotes_dialog", "Remote repositories");
+        let (id, title) = ("remotes_dialog", tr("Remote repositories"));
         let ((), close) = dialogs::steady_dialog(ctx, id, title, WIDTH, settled, |ui| {
             if covered || asking || busy {
                 ui.disable();
             }
             let tabs = [
-                (Some(Tab::Remotes), "Remote repositories", ""),
-                (Some(Tab::Pull), "Default pull behavior (fetch & merge)", ""),
+                (Some(Tab::Remotes), tr("Remote repositories"), ""),
+                (
+                    Some(Tab::Pull),
+                    tr("Default pull behavior (fetch & merge)"),
+                    "",
+                ),
             ];
             let spinning = busy || self.data.is_none();
             dialogs::tab_bar(ui, &tabs, &mut self.tab, spinning, true);
             ui.add_space(6.0);
             if self.data.is_none() {
-                ui.label("Reading…");
+                ui.label(tr("Reading…"));
                 return;
             }
             // Enter is the default button, unless a focused widget takes it itself.
@@ -332,11 +337,11 @@ impl RemotesDialog {
         if self.discard.is_some() {
             let answer = dialogs::choose(
                 ctx,
-                "Unsaved changes",
-                "The changes have not been saved. Discard them?",
+                tr("Unsaved changes"),
+                tr("The changes have not been saved. Discard them?"),
                 Icon::Warning,
                 None,
-                &[("Discard changes", true), ("Cancel", true)],
+                &[(tr("Discard changes"), true), (tr("Cancel"), true)],
                 1,
             )?;
             ctx.request_repaint();
@@ -351,19 +356,20 @@ impl RemotesDialog {
             return self.proceed(next);
         }
         let (name, disabled) = self.delete.as_ref()?;
-        let text = format!(
-            "Are you sure you want to delete the remote \"{name}\"?\n\nIts remote-tracking \
+        let text = trf(
+            "Are you sure you want to delete the remote \"{0}\"?\n\nIts remote-tracking \
              branches are removed too, and the local branches that pull from it will have no \
-             upstream any more."
+             upstream any more.",
+            &[&name],
         );
         let (name, disabled) = (name.clone(), *disabled);
         let answer = dialogs::choose(
             ctx,
-            "Delete",
+            tr("Delete"),
             &text,
             Icon::Warning,
             None,
-            &[("Delete", true), ("Cancel", true)],
+            &[(tr("Delete"), true), (tr("Cancel"), true)],
             1,
         )?;
         ctx.request_repaint();
@@ -383,20 +389,20 @@ impl RemotesDialog {
                 ui.set_width(LIST_WIDTH);
                 self.remote_list(ui, next);
                 ui.horizontal_wrapped(|ui| {
-                    if button(ui, Icon::Remotes, "New remote", true) {
+                    if button(ui, Icon::Remotes, tr("New remote"), true) {
                         *next = Some(Next::Select(None));
                     }
                     let chosen = self.selected.clone();
-                    if button(ui, Icon::BranchDelete, "Delete", chosen.is_some()) {
+                    if button(ui, Icon::BranchDelete, tr("Delete"), chosen.is_some()) {
                         self.delete = chosen.clone();
                     }
                     let disabled = chosen.as_ref().is_some_and(|c| c.1);
-                    let text = if disabled { "Activate" } else { "Deactivate" };
+                    let text = if disabled { tr("Activate") } else { tr("Deactivate") };
                     let hover = if disabled {
-                        "Activate the selected remote"
+                        tr("Activate the selected remote")
                     } else {
-                        "Deactivate the selected remote.\nInactive remote is completely invisible \
-                         to git."
+                        tr("Deactivate the selected remote.\nInactive remote is completely invisible \
+                         to git.")
                     };
                     let toggle = ui
                         .add_enabled(chosen.is_some(), egui::Button::new(text))
@@ -426,7 +432,11 @@ impl RemotesDialog {
                     ui.horizontal(|ui| {
                         // Level with the names below.
                         ui.add_space(4.0);
-                        ui.strong(if disabled { "Inactive" } else { "Active" });
+                        ui.strong(if disabled {
+                            tr("Inactive")
+                        } else {
+                            tr("Active")
+                        });
                     });
                     ui.add_space(2.0);
                 }
@@ -449,14 +459,14 @@ impl RemotesDialog {
     fn details(&mut self, ui: &mut Ui, mut enter: bool, request: &mut Option<RemotesRequest>) {
         let disabled = self.selected.as_ref().is_some_and(|c| c.1);
         let title = if self.selected.is_some() {
-            "Edit Remote Details"
+            tr("Edit Remote Details")
         } else {
-            "Create New Remote"
+            tr("Create New Remote")
         };
         group(ui, title, |ui| {
             // GE cannot edit an inactive remote either.
             ui.add_enabled_ui(!disabled, |ui| {
-                labeled(ui, "Name", LABEL_WIDTH, |ui, label| {
+                labeled(ui, tr("Name"), LABEL_WIDTH, |ui, label| {
                     let width = ui.available_width();
                     let field = ui
                         .add_sized(
@@ -472,18 +482,18 @@ impl RemotesDialog {
                     enter |= entered(ui, &field);
                 });
                 let caption = if self.fields.separate {
-                    "Fetch Url"
+                    tr("Fetch Url")
                 } else {
-                    "Url"
+                    tr("Url")
                 };
                 enter |= self.url_row(ui, caption, Browsing::Url);
-                ui.checkbox(&mut self.fields.separate, "Separate Push Url");
+                ui.checkbox(&mut self.fields.separate, tr("Separate Push Url"));
                 if self.fields.separate {
-                    enter |= self.url_row(ui, "Push Url", Browsing::PushUrl);
+                    enter |= self.url_row(ui, tr("Push Url"), Browsing::PushUrl);
                 }
                 ui.add_space(6.0);
                 let named = !self.fields.name.trim().is_empty();
-                if button(ui, Icon::Remotes, "Save changes", named) || (enter && named) {
+                if button(ui, Icon::Remotes, tr("Save changes"), named) || (enter && named) {
                     *request = Some(RemotesRequest::Save {
                         original: self.selected.is_some().then(|| self.original.clone()),
                         fields: self.fields.clone(),
@@ -491,7 +501,7 @@ impl RemotesDialog {
                 }
             });
             if disabled {
-                ui.label("Activate the remote to edit it.");
+                ui.label(tr("Activate the remote to edit it."));
             }
         });
     }
@@ -516,7 +526,9 @@ impl RemotesDialog {
                 .labelled_by(label);
             let enter = entered(ui, &field);
             let size = vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT);
-            let browse = ui.add_sized(size, egui::Button::new("Browse")).clicked();
+            let browse = ui
+                .add_sized(size, egui::Button::new(tr("Browse")))
+                .clicked();
             (enter, browse)
         });
         if browse {
@@ -557,16 +569,16 @@ impl RemotesDialog {
     ) {
         let Some(data) = &self.data else { return };
         if data.branches.is_empty() {
-            ui.label("There is no local branch yet.");
+            ui.label(tr("There is no local branch yet."));
             return;
         }
         ui.horizontal(|ui| {
             // Three of them and the gaps between must not widen the dialog.
             let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
             for title in [
-                "Local branch name",
-                "Remote repository",
-                "Default merge with",
+                tr("Local branch name"),
+                tr("Remote repository"),
+                tr("Default merge with"),
             ] {
                 ui.allocate_ui(vec2(width, metrics::TEXT_BOX_HEIGHT), |ui| {
                     ui.set_min_width(width);
@@ -593,7 +605,7 @@ impl RemotesDialog {
         });
         ui.add_space(6.0);
         const CAPTION: f32 = 140.0;
-        labeled(ui, "Local branch name", CAPTION, |ui, _| {
+        labeled(ui, tr("Local branch name"), CAPTION, |ui, _| {
             ui.label(&self.upstream.branch);
         });
         let mut remotes = vec![String::new()];
@@ -603,12 +615,12 @@ impl RemotesDialog {
                 .filter(|r| !r.disabled)
                 .map(|r| r.name.clone()),
         );
-        let field = labeled(ui, "Remote repository", CAPTION, |ui, label| {
+        let field = labeled(ui, tr("Remote repository"), CAPTION, |ui, label| {
             combo_box(
                 ui,
                 &mut self.upstream.remote,
                 "upstream_remote",
-                "Remote repository list",
+                tr("Remote repository list"),
                 label,
                 320.0,
                 &remotes,
@@ -623,12 +635,12 @@ impl RemotesDialog {
                 .filter_map(|b| b.strip_prefix(&prefix))
                 .map(str::to_owned),
         );
-        let field = labeled(ui, "Default merge with", CAPTION, |ui, label| {
+        let field = labeled(ui, tr("Default merge with"), CAPTION, |ui, label| {
             combo_box(
                 ui,
                 &mut self.upstream.merge,
                 "upstream_merge",
-                "Remote branches",
+                tr("Remote branches"),
                 label,
                 320.0,
                 &merges,
@@ -637,7 +649,7 @@ impl RemotesDialog {
         enter |= entered(ui, &field);
         ui.add_space(6.0);
         let dirty = self.upstream.dirty();
-        if button(ui, Icon::Remotes, "Save", dirty) || (enter && dirty) {
+        if button(ui, Icon::Remotes, tr("Save"), dirty) || (enter && dirty) {
             let (remote, merge) = (self.upstream.remote.trim(), self.upstream.merge.trim());
             *request = Some(RemotesRequest::Upstream {
                 branch: self.upstream.branch.clone(),

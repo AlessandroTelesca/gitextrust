@@ -7,6 +7,7 @@
 //! than a branch made outside the app, and again after a failed command.
 //! Failures are handed to the app as message boxes; the dialog that asked stays open, as GE's do.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -50,11 +51,11 @@ impl BranchCommand {
     /// The caption of the message box about a failure to open the dialog.
     fn title(&self) -> &'static str {
         match self {
-            Self::Create { .. } => "Create branch",
-            Self::Checkout { .. } => "Checkout branch",
-            Self::CheckoutRevision { .. } => "Checkout revision",
-            Self::Delete { .. } => "Delete branch",
-            Self::Rename { .. } => "Rename branch",
+            Self::Create { .. } => tr("Create branch"),
+            Self::Checkout { .. } => tr("Checkout branch"),
+            Self::CheckoutRevision { .. } => tr("Checkout revision"),
+            Self::Delete { .. } => tr("Delete branch"),
+            Self::Rename { .. } => tr("Rename branch"),
         }
     }
 }
@@ -93,22 +94,22 @@ pub(crate) enum Request {
 impl Request {
     fn progress(&self) -> &'static str {
         match self {
-            Self::Checkout(_) => "Checking out…",
-            Self::Create { .. } => "Creating the branch…",
-            Self::Rename { .. } => "Renaming the branch…",
-            Self::Delete { .. } => "Deleting…",
-            Self::PopStash => "Applying the stash…",
+            Self::Checkout(_) => tr("Checking out…"),
+            Self::Create { .. } => tr("Creating the branch…"),
+            Self::Rename { .. } => tr("Renaming the branch…"),
+            Self::Delete { .. } => tr("Deleting…"),
+            Self::PopStash => tr("Applying the stash…"),
         }
     }
 
     /// The caption of the message box about its failure.
     fn title(&self) -> &'static str {
         match self {
-            Self::Checkout(_) => "Checkout branch",
-            Self::Create { .. } => "Create branch",
-            Self::Rename { .. } => "Rename branch",
-            Self::Delete { .. } => "Delete branch",
-            Self::PopStash => "Auto stash",
+            Self::Checkout(_) => tr("Checkout branch"),
+            Self::Create { .. } => tr("Create branch"),
+            Self::Rename { .. } => tr("Rename branch"),
+            Self::Delete { .. } => tr("Delete branch"),
+            Self::PopStash => tr("Auto stash"),
         }
     }
 }
@@ -227,10 +228,11 @@ fn reset_warning(
         return Ok(None);
     }
     let base = merge_base(runner, &local_ref, &remote_ref)?
-        .map_or_else(|| "merge base".to_owned(), |id| id.short(10));
-    Ok(Some(format!(
-        "You are going to reset the “{local}” branch to a new location discarding ALL the \
-         commited changes since the {base} revision.\n\nAre you sure?"
+        .map_or_else(|| tr("merge base").to_owned(), |id| id.short(10));
+    Ok(Some(trf(
+        "You are going to reset the “{0}” branch to a new location discarding ALL the \
+         commited changes since the {1} revision.\n\nAre you sure?",
+        &[&local, &base],
     )))
 }
 
@@ -241,25 +243,26 @@ fn checkout_refusal(runner: &GitRunner) -> Result<Option<String>, GitError> {
     Ok(operation_state(runner)?.map(|state| {
         let name = state.operation.name();
         let way = if state.unstarted {
-            "Forget it first, with Abort in the bar above the history."
+            tr("Forget it first, with Abort in the bar above the history.")
         } else {
-            "Finish it first, with Continue or Abort in the bar above the history."
+            tr("Finish it first, with Continue or Abort in the bar above the history.")
         };
         let article = if state.operation == Operation::Am {
-            "An"
+            tr("An")
         } else {
             "A"
         };
-        format!(
-            "{article} {name} is in progress: checking out something else now would disturb it. \
-             {way}"
+        trf(
+            "{0} {1} is in progress: checking out something else now would disturb it. \
+             {2}",
+            &[&article, &name, &way],
         )
     }))
 }
 
 fn run_checkout(runner: &GitRunner, request: CheckoutRequest) -> Result<Event, GitError> {
     if let Some(why) = checkout_refusal(runner)? {
-        return Ok(Event::Failed("Checkout branch", why, None));
+        return Ok(Event::Failed(tr("Checkout branch"), why, None));
     }
     if let CheckoutTarget::Remote {
         new_local: Some(local),
@@ -301,10 +304,10 @@ fn changes_an_orphan_would_drop(runner: &GitRunner) -> Result<Option<String>, Gi
         .map(|e| format!("\t{}", e.path.display()))
         .collect();
     Ok((!changed.is_empty()).then(|| {
-        format!(
-            "Your local changes to the following files would be overwritten by checkout:\n{}\n\
+        trf(
+            "Your local changes to the following files would be overwritten by checkout:\n{0}\n\
              Please commit your changes or stash them before you switch branches.",
-            changed.join("\n")
+            &[&changed.join("\n")],
         )
     }))
 }
@@ -391,7 +394,7 @@ fn delete(runner: &GitRunner, names: Vec<String>, confirmed: bool) -> Result<Eve
         .iter()
         .map(|(name, reason)| format!("{name}: {reason}"))
         .collect();
-    Ok(Event::Failed("Delete branch", text.join("\n"), None))
+    Ok(Event::Failed(tr("Delete branch"), text.join("\n"), None))
 }
 
 /// Run `job` off the UI thread and send what it returns.
@@ -413,7 +416,7 @@ fn spawn(
             wake();
         })
         .map(drop)
-        .map_err(|e| format!("Cannot start a thread: {e}"))
+        .map_err(|e| trf("Cannot start a thread: {0}", &[&e]))
 }
 
 /// Start the command a dialog or question asked for.
@@ -516,7 +519,7 @@ impl BranchOps {
         };
         match command {
             BranchCommand::Checkout { branch, remote } => {
-                session.busy = Some("Checking out…");
+                session.busy = Some(tr("Checking out…"));
                 let spawned = spawn(&session, &self.tx, move |runner| {
                     let dirty = is_dirty(runner);
                     match branch {
@@ -535,19 +538,19 @@ impl BranchOps {
                                 dirty,
                                 refs,
                             },
-                            Err(e) => Event::Failed("Checkout branch", error_text(e), None),
+                            Err(e) => Event::Failed(tr("Checkout branch"), error_text(e), None),
                         },
                     }
                 });
                 if let Err(e) = spawned {
-                    out.message = Some(("Checkout branch", e, Icon::Warning));
+                    out.message = Some((tr("Checkout branch"), e, Icon::Warning));
                     return out;
                 }
             }
             // It lists nothing.
             command @ BranchCommand::Rename { .. } => session.dialog = Dialog::new(command, None),
             command => {
-                session.busy = Some("Loading…");
+                session.busy = Some(tr("Loading…"));
                 let title = command.title();
                 let spawned = spawn(&session, &self.tx, move |runner| match read_refs(runner) {
                     Ok(refs) => Event::Open(command, refs),
@@ -627,10 +630,12 @@ impl BranchOps {
                     session.dialog = None;
                     if conflicts {
                         out.resolve = Some((
-                            "Checkout branch",
-                            "The branch was checked out, but your local changes could not be \
-                             merged into it.\n\nSolve the merge conflicts now?"
-                                .to_owned(),
+                            tr("Checkout branch"),
+                            tr(
+                                "The branch was checked out, but your local changes could not be \
+                             merged into it.\n\nSolve the merge conflicts now?",
+                            )
+                            .to_owned(),
                         ));
                     }
                     if stashed {
@@ -648,10 +653,11 @@ impl BranchOps {
                 Event::PopConflicts(text) => {
                     out.reload = true;
                     session.dialog = None;
-                    let text = format!(
-                        "{text}\n\nThe stash entry is kept.\n\nSolve the merge conflicts now?"
+                    let text = trf(
+                        "{0}\n\nThe stash entry is kept.\n\nSolve the merge conflicts now?",
+                        &[&text],
                     );
-                    out.resolve = Some(("Auto stash", text));
+                    out.resolve = Some((tr("Auto stash"), text));
                 }
                 Event::Failed(title, text, refs) => {
                     out.reload = true;
@@ -686,30 +692,32 @@ impl BranchOps {
             let answer = match prompt {
                 Prompt::Reset(_, text) => dialogs::choose(
                     ctx,
-                    "Reset branch",
+                    tr("Reset branch"),
                     text,
                     Icon::Warning,
                     None,
-                    &[("Yes", true), ("No", true)],
+                    &[(tr("Yes"), true), (tr("No"), true)],
                     0,
                 ),
                 Prompt::DeleteUnmerged(_) => dialogs::choose(
                     ctx,
-                    "Delete Confirmation",
-                    "The selected branch(es) have not been merged into HEAD.\nProceed?\n\n\
+                    tr("Delete Confirmation"),
+                    tr(
+                        "The selected branch(es) have not been merged into HEAD.\nProceed?\n\n\
                      Did you know you can use reflog to restore deleted branches?",
+                    ),
                     Icon::Warning,
                     None,
-                    &[("Yes", true), ("No", true)],
+                    &[(tr("Yes"), true), (tr("No"), true)],
                     1,
                 ),
                 Prompt::PopStash { dont_ask } => dialogs::choose(
                     ctx,
-                    "Auto stash",
-                    "Apply stashed items to working directory again?",
+                    tr("Auto stash"),
+                    tr("Apply stashed items to working directory again?"),
                     Icon::Information,
-                    Some(("Don't show again", dont_ask)),
-                    &[("Yes", true), ("No", true)],
+                    Some((tr("Don't show again"), dont_ask)),
+                    &[(tr("Yes"), true), (tr("No"), true)],
                     0,
                 ),
             };

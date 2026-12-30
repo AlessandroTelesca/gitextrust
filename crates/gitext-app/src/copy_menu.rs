@@ -1,6 +1,7 @@
 //! The "Copy to clipboard" submenu of a revision (GE's `CopyContextMenuItem`) and the "Copy
 //! path(s)" one of a file (`CopyPathsToolStripMenuItem`).
 
+use gitext_i18n::tr;
 use std::path::Path;
 
 use egui::Ui;
@@ -34,7 +35,7 @@ fn field(ui: &mut Ui, caption: &str, value: &str) {
 
 /// "Copy to clipboard" of `rev`, whose full commit message is `message`.
 pub(crate) fn revision_submenu(ui: &mut Ui, rev: &Revision, message: &str) {
-    submenu(ui, None, "Copy to clipboard", |ui| {
+    submenu(ui, None, tr("Copy to clipboard"), |ui| {
         let names = |wanted: &[RefKind]| -> Vec<&str> {
             rev.refs
                 .iter()
@@ -45,8 +46,8 @@ pub(crate) fn revision_submenu(ui: &mut Ui, rev: &Revision, message: &str) {
         let branches = names(&[RefKind::LocalBranch, RefKind::RemoteBranch]);
         let tags = names(&[RefKind::Tag]);
         for (heading, icon, names) in [
-            ("Branches", Icon::BranchLocal, &branches),
-            ("Tags", Icon::Tag, &tags),
+            (tr("Branches"), Icon::BranchLocal, &branches),
+            (tr("Tags"), Icon::Tag, &tags),
         ] {
             if names.is_empty() {
                 continue;
@@ -59,19 +60,19 @@ pub(crate) fn revision_submenu(ui: &mut Ui, rev: &Revision, message: &str) {
         if !branches.is_empty() || !tags.is_empty() {
             menu_separator(ui);
         }
-        field(ui, "Commit hash", &rev.id.to_hex());
-        field(ui, "Short hash", &rev.id.short(SHORT_ID_LEN));
-        field(ui, "Message", message);
+        field(ui, tr("Commit hash"), &rev.id.to_hex());
+        field(ui, tr("Short hash"), &rev.id.short(SHORT_ID_LEN));
+        field(ui, tr("Message"), message);
         field(
             ui,
-            "Author",
+            tr("Author"),
             &format!("{} <{}>", rev.author, rev.author_email),
         );
         if rev.author_time == rev.commit_time {
-            field(ui, "Date", &fmt::full_date(rev.author_time));
+            field(ui, tr("Date"), &fmt::full_date(rev.author_time));
         } else {
-            field(ui, "Author date", &fmt::full_date(rev.author_time));
-            field(ui, "Commit date", &fmt::full_date(rev.commit_time));
+            field(ui, tr("Author date"), &fmt::full_date(rev.author_time));
+            field(ui, tr("Commit date"), &fmt::full_date(rev.commit_time));
         }
     });
 }
@@ -79,12 +80,12 @@ pub(crate) fn revision_submenu(ui: &mut Ui, rev: &Revision, message: &str) {
 /// "Copy path(s)" of the file `path` of the work tree at `work_tree`; a bare repository has
 /// none, so there is no full path.
 pub(crate) fn paths_submenu(ui: &mut Ui, work_tree: Option<&Path>, path: &Path) {
-    submenu(ui, None, "Copy path(s)", |ui| {
+    submenu(ui, None, tr("Copy path(s)"), |ui| {
         if let Some(work_tree) = work_tree {
             let full = work_tree.join(path).display().to_string();
-            copy_item(ui, None, "Copy full path", None, &full);
+            copy_item(ui, None, tr("Copy full path"), None, &full);
         }
         let relative = path.display().to_string();
-        copy_item(ui, None, "Copy relative path", None, &relative);
+        copy_item(ui, None, tr("Copy relative path"), None, &relative);
     });
 }

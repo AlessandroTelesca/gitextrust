@@ -1,6 +1,7 @@
 //! The Navigate menu (GE adds it, with the View menu, after "Repository").
 
 use egui::Ui;
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 
 use crate::navigate::NavCommand;
@@ -18,7 +19,7 @@ pub(super) fn navigate_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     let mut entry = |ui: &mut Ui, icon, text, shortcut, command, enabled: bool| {
         let response = menu_item(ui, icon, text, shortcut, has_repo && enabled);
         let response = if command == C::CommonAncestor {
-            response.on_hover_text(ANCESTOR_TIP)
+            response.on_hover_text(tr(ANCESTOR_TIP))
         } else {
             response
         };
@@ -30,7 +31,7 @@ pub(super) fn navigate_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     entry(
         ui,
         Some(Icon::WorkingDirChanges),
-        "Toggle between artificial and HEAD commits",
+        tr("Toggle between artificial and HEAD commits"),
         Some("Ctrl+\\"),
         C::ToggleHead,
         true,
@@ -38,7 +39,7 @@ pub(super) fn navigate_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     entry(
         ui,
         Some(Icon::GotoCurrentRevision),
-        "Go to current revision",
+        tr("Go to current revision"),
         Some("Ctrl+Shift+C"),
         C::CurrentRevision,
         true,
@@ -46,7 +47,7 @@ pub(super) fn navigate_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     entry(
         ui,
         Some(Icon::GotoCommit),
-        "Go to commit...",
+        tr("Go to commit..."),
         Some("Ctrl+Shift+G"),
         C::GotoDialog,
         true,
@@ -55,31 +56,31 @@ pub(super) fn navigate_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     for (icon, text, shortcut, command) in [
         (
             Icon::GotoChildCommit,
-            "Go to child commit",
+            tr("Go to child commit"),
             Some("Ctrl+N"),
             C::Child,
         ),
         (
             Icon::GotoParentCommit,
-            "Go to parent commit",
+            tr("Go to parent commit"),
             Some("Ctrl+P"),
             C::Parent,
         ),
         (
             Icon::GotoFirstParentCommit,
-            "Go to first parent commit",
+            tr("Go to first parent commit"),
             Some("Ctrl+Left"),
             C::FirstParent,
         ),
         (
             Icon::GotoLastParentCommit,
-            "Go to last parent commit",
+            tr("Go to last parent commit"),
             Some("Ctrl+Right"),
             C::LastParent,
         ),
         (
             Icon::GotoMergeBaseCommit,
-            "Go to common ancestor (merge base)",
+            tr("Go to common ancestor (merge base)"),
             None,
             C::CommonAncestor,
         ),
@@ -90,7 +91,7 @@ pub(super) fn navigate_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     entry(
         ui,
         Some(Icon::NavigateBackward),
-        "Navigate backward",
+        tr("Navigate backward"),
         Some("Alt+Left"),
         C::Backward,
         app.nav.can_go_back(),
@@ -98,17 +99,17 @@ pub(super) fn navigate_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     entry(
         ui,
         Some(Icon::NavigateForward),
-        "Navigate forward",
+        tr("Navigate forward"),
         Some("Alt+Right"),
         C::Forward,
         app.nav.can_go_forward(),
     );
     menu_separator(ui);
-    entry(ui, None, "Quick search", None, C::QuickSearch, true);
+    entry(ui, None, tr("Quick search"), None, C::QuickSearch, true);
     entry(
         ui,
         None,
-        "Quick search previous",
+        tr("Quick search previous"),
         Some("Alt+Up"),
         C::QuickPrevious,
         true,
@@ -116,7 +117,7 @@ pub(super) fn navigate_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     entry(
         ui,
         None,
-        "Quick search next",
+        tr("Quick search next"),
         Some("Alt+Down"),
         C::QuickNext,
         true,

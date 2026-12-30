@@ -13,6 +13,7 @@
 //!
 //! Requests block: call them from a thread of their own, with a [`Cancel`] to give up on one.
 
+use gitext_i18n::{tr, trf};
 use std::fmt;
 use std::io::Read as _;
 use std::net::IpAddr;
@@ -70,8 +71,8 @@ impl fmt::Display for Error {
         match self {
             Error::Url(why) => write!(f, "the address cannot be used: {why}"),
             Error::Network(why) => f.write_str(why),
-            Error::Timeout => f.write_str("the server did not answer in time"),
-            Error::TooLarge => f.write_str("the answer of the server is too large"),
+            Error::Timeout => f.write_str(tr("the server did not answer in time")),
+            Error::TooLarge => f.write_str(tr("the answer of the server is too large")),
             Error::Redirect(why) => write!(f, "the server redirects, but {why}"),
             Error::Json(why) => write!(f, "the answer of the server is not JSON: {why}"),
             Error::Cancelled => f.write_str("cancelled"),
@@ -117,12 +118,12 @@ impl Url {
         let https = match uri.scheme_str() {
             Some("https") => true,
             Some("http") => false,
-            _ => return Err(Error::Url(format!("{text} is not http or https"))),
+            _ => return Err(Error::Url(trf("{0} is not http or https", &[&text]))),
         };
         let authority = uri.authority().map(|a| a.as_str().to_owned());
         let authority = authority.filter(|a| !a.contains('@'));
         let (Some(authority), Some(host)) = (authority, uri.host()) else {
-            return Err(Error::Url(format!("{text} names no server, or a user")));
+            return Err(Error::Url(trf("{0} names no server, or a user", &[&text])));
         };
         Ok(Url {
             https,
@@ -163,7 +164,10 @@ impl Url {
         };
         let next = Url::parse(&text)?;
         if !next.https {
-            return Err(Error::Redirect(format!("not to https: {}", next.authority)));
+            return Err(Error::Redirect(trf(
+                "not to https: {0}",
+                &[&next.authority],
+            )));
         }
         Ok(next)
     }
@@ -238,7 +242,7 @@ impl Client {
     pub fn with_timeout(base: &str, timeout: Duration) -> Result<Client, Error> {
         let url = Url::parse(base)?;
         if !url.https && !is_local(&url.host) {
-            return Err(Error::Url(format!("{} is not https", url.text())));
+            return Err(Error::Url(trf("{0} is not https", &[&url.text()])));
         }
         Client::build(url, timeout)
     }
@@ -283,7 +287,7 @@ impl Client {
 
     /// Send the header `name` with every request to the base server, `Authorization` for one.
     pub fn with_header(mut self, name: &str, value: &str) -> Result<Client, Error> {
-        let bad = || Error::Url(format!("the header {name} cannot be sent"));
+        let bad = || Error::Url(trf("the header {0} cannot be sent", &[&name]));
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| bad())?;
         let mut value = HeaderValue::from_str(value).map_err(|_| bad())?;
         value.set_sensitive(true);
@@ -323,7 +327,7 @@ impl Client {
         if path.contains("://") {
             let url = Url::parse(path)?;
             if !url.same_server(&self.base) {
-                return Err(Error::Url(format!("{path} is another server")));
+                return Err(Error::Url(trf("{0} is another server", &[&path])));
             }
             return Ok(url);
         }
@@ -346,11 +350,11 @@ impl Client {
             // Only 307 and 308 keep the method and the body; anything else would turn a change
             // into a read that seems to succeed.
             if method != Method::GET && !matches!(status, 307 | 308) {
-                return Err(Error::Redirect("a change is not sent again".to_owned()));
+                return Err(Error::Redirect(tr("a change is not sent again").to_owned()));
             }
             url = url.follow(location)?;
         }
-        Err(Error::Redirect("too many times".to_owned()))
+        Err(Error::Redirect(tr("too many times").to_owned()))
     }
 
     /// One request, without following anything.
@@ -373,7 +377,7 @@ impl Client {
             // Its value may hold a password: only the variable is named.
             Some((name, value)) => Some(
                 Proxy::new(value.trim())
-                    .map_err(|_| Error::Network(format!("{name} is not a proxy address")))?,
+                    .map_err(|_| Error::Network(trf("{0} is not a proxy address", &[&name])))?,
             ),
             None => None,
         };

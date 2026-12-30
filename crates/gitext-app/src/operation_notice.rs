@@ -3,6 +3,7 @@
 //! `InteractiveGitActionControl`), however it was started. Its buttons follow the table of
 //! `OperationState`; [`crate::sequencer_ops`] carries them out.
 
+use gitext_i18n::{tr, trf};
 use std::borrow::Cow;
 
 use egui::{Align, Frame, Layout, Margin, Ui, vec2};
@@ -19,19 +20,19 @@ use crate::repo::RepoView;
 /// What the bar says about `state`.
 fn headline(state: Option<&OperationState>, conflicts: bool) -> String {
     let Some(state) = state else {
-        return "There are unresolved merge conflicts.".to_owned();
+        return tr("There are unresolved merge conflicts.").to_owned();
     };
-    let mut text = format!(
-        "{} is currently in progress",
-        operation_title(state.operation)
+    let mut text = trf(
+        "{0} is currently in progress",
+        &[&operation_title(state.operation)],
     );
     if conflicts {
-        text += " with merge conflicts";
+        text += tr(" with merge conflicts");
     }
     if let Some(progress) = &state.rebase {
-        text += &format!(" (step {} of {})", progress.done, progress.total);
+        text += &trf(" (step {0} of {1})", &[&progress.done, &progress.total]);
     } else if state.remaining > 0 {
-        text += &format!(" ({} more to come)", state.remaining);
+        text += &trf(" ({0} more to come)", &[&state.remaining]);
     }
     text + "."
 }
@@ -47,27 +48,27 @@ fn note(state: &OperationState) -> Option<&'static str> {
             operation: Operation::Am,
             staged_before: true,
             ..
-        } => "No patch was applied, because changes were staged. Abort keeps them.",
+        } => tr("No patch was applied, because changes were staged. Abort keeps them."),
         OperationState {
             operation: Operation::Am,
             conflicts: false,
             empty: true,
             ..
-        } => {
+        } => tr(
             "Nothing of this patch is staged. Skip it, or apply it by hand, stage the result and \
-             continue."
-        }
+             continue.",
+        ),
         OperationState {
             unstarted: true,
             partly_changed: true,
             ..
-        } => {
+        } => tr(
             "It never started, but the work tree may be partly changed. Abort only forgets it: \
-             look at the changes before you go on."
-        }
+             look at the changes before you go on.",
+        ),
         OperationState {
             unstarted: true, ..
-        } => "It never started. Abort only forgets it.",
+        } => tr("It never started. Abort only forgets it."),
         OperationState {
             not_applied: true, ..
         } => {
@@ -78,12 +79,12 @@ fn note(state: &OperationState) -> Option<&'static str> {
             conflicts: true, ..
         } => return None,
         OperationState { empty: true, .. } => {
-            "The commit would be empty. Skip it, or continue to record it anyway."
+            tr("The commit would be empty. Skip it, or continue to record it anyway.")
         }
-        OperationState { editing: true, .. } => "Stopped to edit the commit.",
+        OperationState { editing: true, .. } => tr("Stopped to edit the commit."),
         OperationState {
             no_commit: true, ..
-        } => "Nothing is committed (--no-commit): the changes are left staged.",
+        } => tr("Nothing is committed (--no-commit): the changes are left staged."),
         _ => return None,
     })
 }
@@ -93,12 +94,15 @@ fn note(state: &OperationState) -> Option<&'static str> {
 fn cut_note(state: &OperationState) -> Option<String> {
     state.interrupted.then(|| {
         let what = rebase_dialog::cut_name(state);
-        let mut text = format!(
-            "The rebase stopped in the middle of {what}, or is still running in another program."
+        let mut text = trf(
+            "The rebase stopped in the middle of {0}, or is still running in another program.",
+            &[&what],
         );
         if state.partly_changed {
-            text += " The work tree may be partly changed: Continue is refused until the files \
-                     are restored, Skip and Abort discard the changes to tracked files.";
+            text += tr(
+                " The work tree may be partly changed: Continue is refused until the files \
+                     are restored, Skip and Abort discard the changes to tracked files.",
+            );
         }
         text + "\n" + &rebase_dialog::cut_warning(state)
     })
@@ -108,17 +112,17 @@ fn cut_note(state: &OperationState) -> Option<String> {
 /// with nothing in progress that would apply them.
 fn autostash_note(state: Option<&OperationState>, pending: bool) -> Option<&'static str> {
     if pending {
-        return Some(
+        return Some(tr(
             "Your changes were stashed before the merge: they are neither in your files nor in \
              the stash list. Committing the merge (the next commit) applies them again.",
-        );
+        ));
     }
     state
         .is_some_and(|s| s.operation == Operation::Merge && s.autostash)
-        .then_some(
+        .then_some(tr(
             "Your uncommitted changes are stashed (autostash): committing the merge applies them \
              again.",
-        )
+        ))
 }
 
 /// Draw the bar, if there is something to say.
@@ -139,7 +143,7 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
         (p.notice_bg, p.notice_fg, Icon::Information)
     };
     let headline = if state.is_none() && !conflicts {
-        "Changes of yours are set aside (autostash).".to_owned()
+        tr("Changes of yours are set aside (autostash).").to_owned()
     } else {
         headline(state, conflicts)
     };
@@ -151,10 +155,10 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
             ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
             let mut offered = state.map_or_else(Vec::new, buttons);
             if pending {
-                offered.push(("Save to stash list", OpCommand::SaveAutostash));
+                offered.push((tr("Save to stash list"), OpCommand::SaveAutostash));
             }
             if conflicts {
-                offered.push(("Resolve...", OpCommand::ResolveConflicts));
+                offered.push((tr("Resolve..."), OpCommand::ResolveConflicts));
             }
             let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT + 2.0);
             // Right to left, so the buttons read in GE's order.
@@ -208,15 +212,17 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
 
 /// What a bisect says: how far it is, or the commit it found.
 fn bisect_text(bisect: &BisectState) -> String {
-    let mut text = "Bisect is currently in progress".to_owned();
+    let mut text = tr("Bisect is currently in progress").to_owned();
     let plural = |n: u32| if n == 1 { "" } else { "s" };
     if let Some(first) = bisect.first_bad {
-        text = format!("Bisect found the first bad commit: {}", first.short(10));
+        text = trf(
+            "Bisect found the first bad commit: {0}",
+            &[&first.short(10)],
+        );
     } else if let (Some(revisions), Some(steps)) = (bisect.revisions_left, bisect.steps_left) {
-        text += &format!(
-            " ({revisions} revision{} left to test, roughly {steps} step{})",
-            plural(revisions),
-            plural(steps)
+        text += &trf(
+            " ({0} revision{1} left to test, roughly {2} step{3})",
+            &[&revisions, &plural(revisions), &steps, &plural(steps)],
         );
     } else if !bisect.candidates.is_empty() {
         text += &format!(
@@ -249,16 +255,16 @@ fn bisect_bar(ui: &mut Ui, repo: &RepoView, bisect: &BisectState, actions: &mut 
                 let found: Option<ObjectId> = bisect.first_bad;
                 if let Some(id) = found
                     && repo.index_of(&id).is_some()
-                    && ui.button("Go to commit").clicked()
+                    && ui.button(tr("Go to commit")).clicked()
                 {
                     actions.push(Action::GoTo(id));
                 }
                 let selected = repo.selected.into_iter().collect();
-                if ui.button("Bisect...").clicked() {
+                if ui.button(tr("Bisect...")).clicked() {
                     let command = ToolCommand::Bisect { selected };
                     actions.push(Action::Operation(OpCommand::Tool(command)));
                 }
-                if ui.button("Stop bisect").clicked() {
+                if ui.button(tr("Stop bisect")).clicked() {
                     let command = OpCommand::Tool(ToolCommand::BisectStop);
                     actions.push(Action::Operation(command));
                 }
@@ -280,24 +286,24 @@ fn buttons(state: &OperationState) -> Vec<(&'static str, OpCommand)> {
     let mut offered = Vec::new();
     if operation == Operation::Am {
         let apply = OpCommand::Tool(ToolCommand::ApplyPatch);
-        offered.push(("Apply patch...", apply));
+        offered.push((tr("Apply patch..."), apply));
     }
     if !matches!(operation, Operation::Rebase | Operation::Am) && !state.unstarted {
-        offered.push(("End and keep...", OpCommand::EndAndKeep(operation)));
+        offered.push((tr("End and keep..."), OpCommand::EndAndKeep(operation)));
     }
-    offered.push(("Abort", OpCommand::Abort(operation)));
+    offered.push((tr("Abort"), OpCommand::Abort(operation)));
     // A cut off step without a commit has nothing to skip.
     let skippable = !(state.interrupted && state.current.is_none());
     if operation != Operation::Merge && !state.unstarted && skippable {
-        offered.push(("Skip", OpCommand::Skip(operation)));
+        offered.push((tr("Skip"), OpCommand::Skip(operation)));
     }
     // Continuing an am over changes that were staged before would commit them as a patch.
     let refused = operation == Operation::Am && state.staged_before;
     if !state.conflicts && !state.unstarted && !refused {
-        offered.push(("Continue", OpCommand::Continue(operation)));
+        offered.push((tr("Continue"), OpCommand::Continue(operation)));
     }
     if operation == Operation::Rebase && !state.unstarted {
-        offered.push(("Edit todo...", OpCommand::RebaseTodo));
+        offered.push((tr("Edit todo..."), OpCommand::RebaseTodo));
     }
     offered
 }

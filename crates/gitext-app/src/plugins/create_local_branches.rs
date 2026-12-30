@@ -3,6 +3,7 @@
 
 use egui::{Context, Ui, vec2};
 use gitext_git::{branches_without_local, create_tracking_branch, list_remotes};
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::metrics;
 use gitext_ui::{Icon, widgets};
 
@@ -19,7 +20,7 @@ pub(super) fn run(app: &mut GitExtApp, ctx: &Context) {
 }
 
 pub(super) fn settings(ui: &mut Ui, _: &mut PluginSettings) -> bool {
-    ui.label("This plugin has no settings.");
+    ui.label(tr("This plugin has no settings."));
     false
 }
 
@@ -125,10 +126,13 @@ impl PluginWindow for TrackingWindow {
             Some(Done::Read(Ok(preview))) => self.preview = Some(preview),
             Some(Done::Read(Err(error))) => self.error = Some(error),
             Some(Done::Created { count, failed }) => {
-                let plural = if count == 1 { " has" } else { "es have" };
-                let mut report = format!("{count} local tracking branch{plural} been created.");
+                let plural = if count == 1 { " has" } else { tr("es have") };
+                let mut report = trf(
+                    "{0} local tracking branch{1} been created.",
+                    &[&count, &plural],
+                );
                 if !failed.is_empty() {
-                    report += &format!("\n\nNot created:\n{}", failed.join("\n"));
+                    report += &trf("\n\nNot created:\n{0}", &[&failed.join("\n")]);
                 }
                 self.report = Some(report);
                 self.changed = true;
@@ -149,7 +153,7 @@ impl PluginWindow for TrackingWindow {
 
     fn show(&mut self, ctx: &Context, _: bool) -> Outcome {
         let mut outcome = Outcome::default();
-        let title = PluginId::CreateLocalBranches.plugin().name;
+        let title = tr(PluginId::CreateLocalBranches.plugin().name);
         let busy = self.job.is_running();
         let mut create = false;
         let mut chosen = None;
@@ -165,7 +169,7 @@ impl PluginWindow for TrackingWindow {
             let current = preview.remotes.iter().position(|r| *r == preview.remote);
             labeled(
                 ui,
-                "Remote to create tracking branches for",
+                tr("Remote to create tracking branches for"),
                 240.0,
                 |ui, label| {
                     let (response, picked) = DropDown {
@@ -183,23 +187,23 @@ impl PluginWindow for TrackingWindow {
             );
             ui.add_space(6.0);
             if preview.remotes.is_empty() {
-                ui.label("No remote branches found.");
+                ui.label(tr("No remote branches found."));
             } else if preview.missing.is_empty() {
-                ui.label(format!(
-                    "Every branch of {} has a local branch already.",
-                    preview.remote
+                ui.label(trf(
+                    "Every branch of {0} has a local branch already.",
+                    &[&preview.remote],
                 ));
             } else {
-                ui.label(format!(
-                    "To be created ({} there already):",
-                    preview.present
+                ui.label(trf(
+                    "To be created ({0} there already):",
+                    &[&preview.present],
                 ));
                 let area = egui::ScrollArea::vertical()
                     .max_height(220.0)
                     .auto_shrink([false, true]);
                 widgets::scroll_area(ui, area, |ui| {
                     for branch in &preview.missing {
-                        ui.label(format!("{branch}  (tracks {}/{branch})", preview.remote));
+                        ui.label(trf("{0}  (tracks {1}/{0})", &[&branch, &preview.remote]));
                     }
                 });
             }
@@ -210,7 +214,7 @@ impl PluginWindow for TrackingWindow {
             create = default_button(
                 ui,
                 Some(Icon::PluginCreateLocalBranches),
-                "Create local tracking branches",
+                tr("Create local tracking branches"),
                 280.0,
                 enabled,
             );

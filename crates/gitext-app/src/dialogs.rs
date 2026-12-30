@@ -12,6 +12,7 @@
 //! browser: the sub-folders of the typed path (or of its parent, filtered by what is typed, which
 //! doubles as path completion).
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use egui::{
@@ -335,7 +336,7 @@ fn caption(ui: &mut Ui, title: &str, close_id: Id) -> bool {
         vec2(CLOSE_WIDTH, CAPTION_HEIGHT - 1.0),
     );
     let resp = ui.interact(close_rect, close_id, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Close")));
     let hovered = resp.hovered();
     if hovered {
         ui.painter().rect_filled(close_rect, 0.0, p.close_hover_bg);
@@ -435,7 +436,7 @@ impl OpenDialog {
         let ((), close) = dialog(
             ctx,
             "open_repository_dialog",
-            "Open repository",
+            tr("Open repository"),
             OPEN_DIALOG_WIDTH,
             |ui| self.contents(ui, &mut outcome),
         );
@@ -457,7 +458,7 @@ impl OpenDialog {
                 .allocate_ui_with_layout(
                     vec2(70.0, metrics::DIALOG_BUTTON_HEIGHT),
                     Layout::left_to_right(Align::Center),
-                    |ui| ui.label("Directory:"),
+                    |ui| ui.label(tr("Directory:")),
                 )
                 .inner;
             // One bordered control like GE's `ComboBox`: the arrow sits inside the field, at its
@@ -487,7 +488,7 @@ impl OpenDialog {
                 vec2(UP_BUTTON_WIDTH, metrics::DIALOG_BUTTON_HEIGHT),
                 egui::Button::image(icons::image(ui.ctx(), Icon::ArrowUp)),
             );
-            let up = up.on_hover_text("Go to parent directory...");
+            let up = up.on_hover_text(tr("Go to parent directory..."));
             if up.clicked()
                 && let Some(parent) = parent_text(&self.text)
             {
@@ -498,7 +499,7 @@ impl OpenDialog {
                 vec2(BROWSE_BUTTON_WIDTH, metrics::DIALOG_BUTTON_HEIGHT),
                 egui::Button::image_and_text(
                     icons::image(ui.ctx(), Icon::FileExplorer),
-                    "Browse...",
+                    tr("Browse..."),
                 ),
             );
             if browse.clicked() {
@@ -526,7 +527,7 @@ impl OpenDialog {
         ui.add_space(10.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
-                .add_sized(button_size, egui::Button::new("Cancel"))
+                .add_sized(button_size, egui::Button::new(tr("Cancel")))
                 .clicked()
             {
                 *outcome = OpenOutcome::Cancelled;
@@ -534,7 +535,10 @@ impl OpenDialog {
             let open = ui
                 .add_sized(
                     vec2(button_size.x.max(100.0), button_size.y),
-                    egui::Button::image_and_text(icons::image(ui.ctx(), Icon::OpenRepo), "Open"),
+                    egui::Button::image_and_text(
+                        icons::image(ui.ctx(), Icon::OpenRepo),
+                        tr("Open"),
+                    ),
                 )
                 .clicked()
                 || enter;
@@ -553,7 +557,9 @@ impl OpenDialog {
             pos2(field.right() - 1.0, field.bottom() - 1.0),
         );
         let resp = ui.interact(rect, Id::unique("open_dialog_combo_arrow"), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Recent folders"));
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Recent folders"))
+        });
         let p = palette();
         if resp.hovered() {
             ui.painter().rect_filled(rect, 0.0, p.button_hover_bg);
@@ -763,7 +769,7 @@ fn folder_row(ui: &mut Ui, name: &str, icon: Icon, bold: bool) -> egui::Response
 
 /// The About dialog. Returns `true` when closed.
 pub fn about(ctx: &Context) -> bool {
-    let (ok, close) = dialog(ctx, "about_dialog", "About GitExtRust", 420.0, |ui| {
+    let (ok, close) = dialog(ctx, "about_dialog", tr("About GitExtRust"), 420.0, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(4.0);
             ui.label(
@@ -771,15 +777,15 @@ pub fn about(ctx: &Context) -> bool {
                     .font(FontId::new(16.0, gitext_ui::fonts::bold_family()))
                     .color(palette().text),
             );
-            ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.label(trf("Version {0}", &[&env!("CARGO_PKG_VERSION")]));
             ui.add_space(8.0);
-            ui.label("A Rust rewrite of the Git Extensions revision browser.");
+            ui.label(tr("A Rust rewrite of the Git Extensions revision browser."));
             ui.add_space(8.0);
-            ui.label("License: GPL-3.0-only");
-            ui.label(format!("Source: {REPOSITORY_URL}"));
+            ui.label(tr("License: GPL-3.0-only"));
+            ui.label(trf("Source: {0}", &[&REPOSITORY_URL]));
             ui.add_space(8.0);
         });
-        ui.label("Based on Git Extensions (https://gitextensions.github.io), whose look, layout and behaviour this program follows.");
+        ui.label(tr("Based on Git Extensions (https://gitextensions.github.io), whose look, layout and behaviour this program follows."));
         ui.add_space(10.0);
         ok_button(ui, "about_dialog")
     });
@@ -839,7 +845,7 @@ fn ok_button(ui: &mut Ui, dialog: &str) -> bool {
             metrics::DIALOG_BUTTON_MIN_WIDTH,
             metrics::DIALOG_BUTTON_HEIGHT,
         );
-        let ok = ui.add_sized(size, egui::Button::new("OK"));
+        let ok = ui.add_sized(size, egui::Button::new(tr("OK")));
         default_focus(ui, &ok, dialog);
         ok.clicked()
     })
@@ -872,7 +878,7 @@ pub fn message(ctx: &Context, title: &str, text: &str, icon: Icon) -> bool {
 /// The box shown while a git command runs; it blocks everything else.
 pub(crate) fn progress(ctx: &Context, text: &str) {
     // Nothing closes it but the end of the command.
-    let _ = dialog(ctx, "progress_dialog", "Git Extensions", 300.0, |ui| {
+    let _ = dialog(ctx, "progress_dialog", tr("Git Extensions"), 300.0, |ui| {
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(text);
@@ -894,7 +900,9 @@ pub(crate) fn choose(
     buttons: &[(&str, bool)],
     default: usize,
 ) -> Option<Option<usize>> {
-    let stacked = buttons.iter().any(|(label, _)| label.len() > 16);
+    let stacked = buttons
+        .iter()
+        .any(|(label, _)| tr(label).chars().count() > 16);
     let mut picked = None;
     let ((), close) = dialog(ctx, "choice_dialog", title, 420.0, |ui| {
         ui.horizontal_top(|ui| {
@@ -916,7 +924,7 @@ pub(crate) fn choose(
         let mut button = |ui: &mut Ui, index: usize, width: f32| {
             let (label, enabled) = buttons[index];
             let size = vec2(width, metrics::DIALOG_BUTTON_HEIGHT);
-            let button = egui::Button::new(label).min_size(size);
+            let button = egui::Button::new(tr(label)).min_size(size);
             let response = ui.add_enabled(enabled, button);
             if index == default {
                 default_focus(ui, &response, "choice_dialog");

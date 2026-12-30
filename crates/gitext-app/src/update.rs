@@ -1,6 +1,7 @@
 //! "Check for updates": GitHub is asked for the latest release, only when the user asks for it.
 //! The release page is offered; nothing is downloaded or replaced.
 
+use gitext_i18n::{tr, trf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{Align, Context, Layout, Ui, ViewportId, vec2};
@@ -78,13 +79,14 @@ fn rate_limit(answer: &Response, now: i64) -> Option<String> {
         .or_else(|| number(answer.header("x-ratelimit-reset")).map(|reset| reset - now));
     let when = match seconds {
         Some(seconds) if seconds > 0 => match (seconds + 59) / 60 {
-            1 => "in a minute".to_owned(),
-            minutes => format!("in {minutes} minutes"),
+            1 => tr("in a minute").to_owned(),
+            minutes => trf("in {0} minutes", &[&minutes]),
         },
         _ => "later".to_owned(),
     };
-    Some(format!(
-        "GitHub takes no more anonymous requests from this address for now. Try again {when}."
+    Some(trf(
+        "GitHub takes no more anonymous requests from this address for now. Try again {0}.",
+        &[&when],
     ))
 }
 
@@ -97,9 +99,9 @@ fn read(answer: &Response, current: &str, now: i64) -> Outcome {
         200 => {}
         // What GitHub says while there is no release.
         404 => return Outcome::NoRelease,
-        status => return Outcome::Failed(format!("GitHub answered with status {status}.")),
+        status => return Outcome::Failed(trf("GitHub answered with status {0}.", &[&status])),
     }
-    let unreadable = || Outcome::Failed("GitHub's answer could not be read.".to_owned());
+    let unreadable = || Outcome::Failed(tr("GitHub's answer could not be read.").to_owned());
     let Ok(json) = answer.json() else {
         return unreadable();
     };
@@ -117,9 +119,10 @@ fn read(answer: &Response, current: &str, now: i64) -> Outcome {
             }
         }
         Some(false) => Outcome::UpToDate { latest },
-        None => Outcome::Failed(format!(
-            "The latest release is called \"{latest}\", which cannot be compared with \
-             version {current}."
+        None => Outcome::Failed(trf(
+            "The latest release is called \"{0}\", which cannot be compared with \
+             version {1}.",
+            &[&latest, &current],
         )),
     }
 }
@@ -133,8 +136,8 @@ fn check(api: &str, cancel: Cancel) -> Outcome {
     });
     match answer {
         Ok(answer) => read(&answer, env!("CARGO_PKG_VERSION"), fmt::now_unix()),
-        Err(Error::Timeout) => Outcome::Failed("GitHub did not answer in time.".to_owned()),
-        Err(e) => Outcome::Failed(format!("Could not ask GitHub: {e}")),
+        Err(Error::Timeout) => Outcome::Failed(tr("GitHub did not answer in time.").to_owned()),
+        Err(e) => Outcome::Failed(trf("Could not ask GitHub: {0}", &[&e])),
     }
 }
 
@@ -163,7 +166,7 @@ impl GitExtApp {
             });
         self.update.state = Some(match spawned {
             Ok(_) => State::Checking { answer, cancel },
-            Err(e) => State::Done(Outcome::Failed(format!("Could not ask GitHub: {e}"))),
+            Err(e) => State::Done(Outcome::Failed(trf("Could not ask GitHub: {0}", &[&e]))),
         });
         ctx.request_repaint();
     }
@@ -178,12 +181,12 @@ impl GitExtApp {
                 Ok(outcome) => state = State::Done(outcome),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    let failed = "The check ended without an answer.".to_owned();
+                    let failed = tr("The check ended without an answer.").to_owned();
                     state = State::Done(Outcome::Failed(failed));
                 }
             }
         }
-        let title = "Check for update";
+        let title = tr("Check for update");
         let (leave, close) =
             dialogs::dialog(ctx, "update_dialog", title, 420.0, |ui| body(ui, &state));
         if leave || close {
@@ -203,21 +206,21 @@ fn body(ui: &mut Ui, state: &State) -> bool {
         State::Checking { .. } => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Searching for updates");
+                ui.label(tr("Searching for updates"));
             });
             None
         }
         State::Done(outcome) => Some(match outcome {
-            Outcome::Newer { latest, .. } => format!(
-                "There is a new version {latest} of GitExtRust (you have {}). This program \
+            Outcome::Newer { latest, .. } => trf(
+                "There is a new version {0} of GitExtRust (you have {1}). This program \
                  does not download or install it: get it from the release page.",
-                env!("CARGO_PKG_VERSION")
+                &[&latest, &env!("CARGO_PKG_VERSION")],
             ),
-            Outcome::UpToDate { latest } => format!(
-                "No updates found. You have version {}; the latest release is {latest}.",
-                env!("CARGO_PKG_VERSION")
+            Outcome::UpToDate { latest } => trf(
+                "No updates found. You have version {0}; the latest release is {1}.",
+                &[&env!("CARGO_PKG_VERSION"), &latest],
             ),
-            Outcome::NoRelease => "No release has been published yet.".to_owned(),
+            Outcome::NoRelease => tr("No release has been published yet.").to_owned(),
             Outcome::Failed(why) => why.clone(),
         }),
     };
@@ -233,16 +236,16 @@ fn body(ui: &mut Ui, state: &State) -> bool {
             metrics::DIALOG_BUTTON_HEIGHT,
         );
         let name = match state {
-            State::Checking { .. } => "Cancel",
+            State::Checking { .. } => tr("Cancel"),
             // The title bar has the "Close".
-            State::Done(_) => "OK",
+            State::Done(_) => tr("OK"),
         };
         let button = ui.add(egui::Button::new(name).min_size(size));
         dialogs::default_focus(ui, &button, "update_dialog");
         let mut leave = button.clicked();
         if let State::Done(Outcome::Newer { page, .. }) = state
             && ui
-                .add(egui::Button::new("Open release page").min_size(size))
+                .add(egui::Button::new(tr("Open release page")).min_size(size))
                 .clicked()
         {
             open_url(ui.ctx(), page);

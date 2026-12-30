@@ -2,6 +2,7 @@
 //! to this one.
 
 use egui::Ui;
+use gitext_i18n::tr;
 use gitext_ui::{Icon, widgets};
 
 use super::filter_strip::filter_strip;
@@ -40,9 +41,14 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         (short, tree.display().to_string())
     });
     let branch = app.repo.as_ref().and_then(|r| r.branch_name());
+    // git's word for a detached head.
+    let branch = branch.map(|b| match b.as_str() {
+        "(no branch)" => tr("(no branch)").to_owned(),
+        _ => b,
+    });
     widgets::toolbar(ui, |ui| {
         ui.add_enabled_ui(has_repo, |ui| {
-            if widgets::toolbar_button(ui, Icon::Refresh, "Refresh").clicked() {
+            if widgets::toolbar_button(ui, Icon::Refresh, tr("Refresh")).clicked() {
                 actions.push(Action::Refresh);
             }
         });
@@ -73,14 +79,14 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
             // Commit and stash need the working directory.
             let bare = app.repo.as_ref().is_some_and(RepoView::is_bare);
             ui.add_enabled_ui(has_repo && !bare, |ui| {
-                let tooltip = "Commit (Ctrl+Space)";
+                let tooltip = tr("Commit (Ctrl+Space)");
                 let (icon, text) = commit_button(app.repo.as_ref().and_then(RepoView::status));
                 let commit = widgets::toolbar_button_text(ui, icon, &text, tooltip);
                 if commit.clicked() {
                     actions.push(Action::OpenCommit);
                 }
                 if bare {
-                    commit.on_disabled_hover_text(bare::REASON);
+                    commit.on_disabled_hover_text(tr(bare::REASON));
                 }
                 let count = app.stash.prefs().show_count;
                 let count = app.repo.as_ref().filter(|_| count).map(|r| r.stashes.len());
@@ -89,7 +95,7 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
         });
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(has_repo, |ui| shell_buttons(ui, app, actions));
-        if widgets::toolbar_button(ui, Icon::Settings, "Settings (Ctrl+,)").clicked() {
+        if widgets::toolbar_button(ui, Icon::Settings, tr("Settings (Ctrl+,)")).clicked() {
             actions.push(Action::Settings);
         }
         ui.add_space(6.0);

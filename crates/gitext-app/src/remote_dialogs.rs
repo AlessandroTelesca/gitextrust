@@ -3,6 +3,7 @@
 //!
 //! Labels, sizes and defaults follow `CommandsDialogs/Form{Pull,Push,DeleteRemoteBranch}` of GE.
 
+use gitext_i18n::{tr, trf};
 use std::sync::Arc;
 
 use egui::{
@@ -204,9 +205,9 @@ impl RemoteDialog {
                 format!(
                     "{} ({})",
                     if d.action == PullAction::Fetch {
-                        "Fetch"
+                        tr("Fetch")
                     } else {
-                        "Pull"
+                        tr("Pull")
                     },
                     d.data.work_tree.display()
                 ),
@@ -214,12 +215,12 @@ impl RemoteDialog {
             ),
             Self::Push(d) => (
                 "push_dialog",
-                format!("Push ({})", d.data.work_tree.display()),
+                trf("Push ({0})", &[&d.data.work_tree.display()]),
                 PUSH_WIDTH,
             ),
             Self::Delete(_) => (
                 "delete_remote_branch_dialog",
-                "Delete branch".to_owned(),
+                tr("Delete branch").to_owned(),
                 DELETE_WIDTH,
             ),
         };
@@ -253,7 +254,7 @@ impl RemoteDialog {
 
 fn manage_button(ui: &mut Ui) -> bool {
     let image = icons::image(ui.ctx(), Icon::Remotes);
-    let button = egui::Button::image_and_text(image, "Manage remotes")
+    let button = egui::Button::image_and_text(image, tr("Manage remotes"))
         .min_size(vec2(150.0, metrics::DIALOG_BUTTON_HEIGHT));
     ui.add(button).clicked()
 }
@@ -340,12 +341,12 @@ impl PullDialog {
         let mut clicked = None;
         let mut manage = false;
         ui.spacing_mut().item_spacing.y = 3.0;
-        group(ui, "Pull from", |ui| {
+        group(ui, tr("Pull from"), |ui| {
             ui.horizontal(|ui| {
                 let radio = ui
                     .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(LABEL);
-                        widgets::radio_value(ui, &mut self.from_url, false, "Remote")
+                        widgets::radio_value(ui, &mut self.from_url, false, tr("Remote"))
                     })
                     .inner;
                 let mut items = vec![ALL_REMOTES.to_owned()];
@@ -356,7 +357,7 @@ impl PullDialog {
                         ui,
                         &mut self.remote,
                         "pull_remote",
-                        "Remote list",
+                        tr("Remote list"),
                         radio.id,
                         FIELD,
                         &items,
@@ -396,8 +397,8 @@ impl PullDialog {
         if self.all() && self.action != PullAction::Fetch {
             self.set_action(PullAction::Fetch);
         }
-        group(ui, "Branch", |ui| {
-            labeled(ui, "Local branch", LABEL, |ui, label| {
+        group(ui, tr("Branch"), |ui| {
+            labeled(ui, tr("Local branch"), LABEL, |ui, label| {
                 ui.add_enabled_ui(self.action == PullAction::Fetch, |ui| {
                     ui.add_sized(
                         vec2(FIELD, metrics::TEXT_BOX_HEIGHT),
@@ -407,14 +408,14 @@ impl PullDialog {
                     .labelled_by(label);
                 });
             });
-            labeled(ui, "Remote branch", LABEL, |ui, label| {
+            labeled(ui, tr("Remote branch"), LABEL, |ui, label| {
                 let mut items = vec![String::new()];
                 items.extend(self.data.branches_of(&self.remote).map(str::to_owned));
                 let field = combo_box(
                     ui,
                     &mut self.branch,
                     "pull_remote_branch",
-                    "Remote branch list",
+                    tr("Remote branch list"),
                     label,
                     FIELD,
                     &items,
@@ -422,68 +423,69 @@ impl PullDialog {
                 submit |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
         });
-        group(ui, "Merge options", |ui| {
+        group(ui, tr("Merge options"), |ui| {
             let all = self.all();
             let mut action = self.action;
             let bare = self.data.bare;
-            let merges = ui.add_enabled_ui(!all && !bare, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(icons::image(ui.ctx(), Icon::Merge));
-                    widgets::radio_value(
-                        ui,
-                        &mut action,
-                        PullAction::Merge,
-                        "Merge remote branch into current branch",
-                    );
-                });
-                ui.horizontal(|ui| {
+            let merges =
+                ui.add_enabled_ui(!all && !bare, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(icons::image(ui.ctx(), Icon::Merge));
+                        widgets::radio_value(
+                            ui,
+                            &mut action,
+                            PullAction::Merge,
+                            tr("Merge remote branch into current branch"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
                     ui.add(icons::image(ui.ctx(), Icon::Rebase));
                     widgets::radio_value(
                         ui,
                         &mut action,
                         PullAction::Rebase,
-                        "Rebase current branch on top of remote branch, creates linear history \
-                         (use with caution)",
+                        tr("Rebase current branch on top of remote branch, creates linear history \
+                         (use with caution)"),
                     );
                 });
-            });
+                });
             if bare {
-                merges.response.on_hover_text(bare::REASON);
+                merges.response.on_hover_text(tr(bare::REASON));
             }
             widgets::radio_value(
                 ui,
                 &mut action,
                 PullAction::Fetch,
-                "Do not merge, only fetch remote changes",
+                tr("Do not merge, only fetch remote changes"),
             );
             if action != self.action {
                 self.set_action(action);
             }
         });
         let fetch = self.action == PullAction::Fetch;
-        group(ui, "Tag options", |ui| {
+        group(ui, tr("Tag options"), |ui| {
             widgets::radio_value(
                 ui,
                 &mut self.tags,
                 TagMode::Default,
-                "Follow tagopt, if not specified, fetch tags reachable from remote HEAD",
+                tr("Follow tagopt, if not specified, fetch tags reachable from remote HEAD"),
             );
-            widgets::radio_value(ui, &mut self.tags, TagMode::None, "Fetch no tag");
+            widgets::radio_value(ui, &mut self.tags, TagMode::None, tr("Fetch no tag"));
             ui.add_enabled_ui(fetch, |ui| {
-                widgets::radio_value(ui, &mut self.tags, TagMode::All, "Fetch all tags");
+                widgets::radio_value(ui, &mut self.tags, TagMode::All, tr("Fetch all tags"));
             });
         });
-        let prune = egui::Checkbox::new(&mut self.prune, "Prune remote branches");
+        let prune = egui::Checkbox::new(&mut self.prune, tr("Prune remote branches"));
         if ui.add_enabled(fetch, prune).changed() && !self.prune {
             self.prune_tags = false;
         }
-        let both = egui::Checkbox::new(&mut self.prune_tags, "Prune remote branches and tags");
+        let both = egui::Checkbox::new(&mut self.prune_tags, tr("Prune remote branches and tags"));
         let changed = ui
             .add_enabled(fetch, both)
-            .on_hover_text(
+            .on_hover_text(tr(
                 "Before fetching, remove any local tags that no longer exist on the remote \
                  if --prune is enabled.",
-            )
+            ))
             .changed();
         // `FormPull.PruneTags_CheckedChanged`.
         if changed && self.prune_tags {
@@ -496,7 +498,7 @@ impl PullDialog {
             row,
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
-                let text = if fetch { "Fetch" } else { "Pull" };
+                let text = if fetch { tr("Fetch") } else { tr("Pull") };
                 let button =
                     egui::Button::image_and_text(icons::image(ui.ctx(), Icon::ArrowDown), text)
                         .min_size(vec2(124.0, metrics::DIALOG_BUTTON_HEIGHT));
@@ -505,17 +507,17 @@ impl PullDialog {
                 let bare = self.data.bare;
                 ui.add_enabled(
                     !bare,
-                    egui::Checkbox::new(&mut self.autostash, "Auto stash"),
+                    egui::Checkbox::new(&mut self.autostash, tr("Auto stash")),
                 )
-                .on_disabled_hover_text(bare::REASON);
+                .on_disabled_hover_text(tr(bare::REASON));
                 for (text, width, click) in [
-                    ("Stash changes", 132.0, DialogOutcome::StashChanges),
-                    ("Solve conflicts", 141.0, DialogOutcome::SolveConflicts),
+                    (tr("Stash changes"), 132.0, DialogOutcome::StashChanges),
+                    (tr("Solve conflicts"), 141.0, DialogOutcome::SolveConflicts),
                 ] {
                     let button = egui::Button::new(text)
                         .min_size(vec2(width, metrics::DIALOG_BUTTON_HEIGHT));
                     let button = ui.add_enabled(!bare, button);
-                    if button.on_disabled_hover_text(bare::REASON).clicked() {
+                    if button.on_disabled_hover_text(tr(bare::REASON)).clicked() {
                         clicked = Some(click);
                     }
                 }
@@ -548,36 +550,48 @@ impl PullDialog {
             self.remote.trim()
         };
         if self.from_url && source.is_empty() {
-            return DialogOutcome::Refuse("Error", "Please select a source directory".to_owned());
+            return DialogOutcome::Refuse(
+                tr("Error"),
+                tr("Please select a source directory").to_owned(),
+            );
         }
         if source.is_empty() {
-            return DialogOutcome::Refuse("Error", "Please select a remote repository".to_owned());
+            return DialogOutcome::Refuse(
+                tr("Error"),
+                tr("Please select a remote repository").to_owned(),
+            );
         }
         let fetch = self.action == PullAction::Fetch;
         let branch = self.branch.trim();
         if !fetch && branch == "*" {
             return DialogOutcome::Refuse(
-                "Error",
-                "You can only fetch all remote branches (*) without merge or rebase.\nIf you \
+                tr("Error"),
+                tr(
+                    "You can only fetch all remote branches (*) without merge or rebase.\nIf you \
                  want to fetch all remote branches, choose fetch.\nIf you want to fetch and \
-                 merge a branch, choose a specific branch."
-                    .to_owned(),
+                 merge a branch, choose a specific branch.",
+                )
+                .to_owned(),
             );
         }
         // git would take `theirs:mine` as a refspec, and move the local `mine` by force.
         if branch.contains(':') {
             return DialogOutcome::Refuse(
-                "Error",
-                format!(
-                    "\"{branch}\" is not the name of a remote branch: \":\" is not allowed here.\n\
-                     Enter only the name of the branch on the remote."
+                tr("Error"),
+                trf(
+                    "\"{0}\" is not the name of a remote branch: \":\" is not allowed here.\n\
+                     Enter only the name of the branch on the remote.",
+                    &[&branch],
                 ),
             );
         }
         let all = self.all();
         // Without any remote the box says "[ All ]", which only a fetch understands.
         if all && !fetch {
-            return DialogOutcome::Refuse("Error", "Please select a remote repository".to_owned());
+            return DialogOutcome::Refuse(
+                tr("Error"),
+                tr("Please select a remote repository").to_owned(),
+            );
         }
         DialogOutcome::Pull(PullPlan {
             source: source.to_owned(),
@@ -701,13 +715,13 @@ impl PushDialog {
         const LABEL: f32 = 110.0;
         let mut submit = enter;
         let mut manage = false;
-        group(ui, "Push to", |ui| {
+        group(ui, tr("Push to"), |ui| {
             let field = ui.available_width() - LABEL - 150.0 - 2.0 * ui.spacing().item_spacing.x;
             ui.horizontal(|ui| {
                 let radio = ui
                     .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(LABEL);
-                        widgets::radio_value(ui, &mut self.to_url, false, "Remote")
+                        widgets::radio_value(ui, &mut self.to_url, false, tr("Remote"))
                     })
                     .inner;
                 let items: Vec<String> = self.data.remotes.iter().map(|r| r.name.clone()).collect();
@@ -716,7 +730,7 @@ impl PushDialog {
                         ui,
                         &mut self.remote,
                         "push_remote",
-                        "Remote list",
+                        tr("Remote list"),
                         radio.id,
                         field,
                         &items,
@@ -728,7 +742,7 @@ impl PushDialog {
                 let radio = ui
                     .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(LABEL);
-                        widgets::radio_value(ui, &mut self.to_url, true, "Url")
+                        widgets::radio_value(ui, &mut self.to_url, true, tr("Url"))
                     })
                     .inner;
                 ui.add_enabled_ui(self.to_url, |ui| {
@@ -751,18 +765,18 @@ impl PushDialog {
         let tabs = [
             (
                 Some(PushTab::Branch),
-                "Push branches",
-                "Push branches and commits to remote repository.",
+                tr("Push branches"),
+                tr("Push branches and commits to remote repository."),
             ),
             (
                 Some(PushTab::Tag),
-                "Push tags",
-                "Push tags to remote repository",
+                tr("Push tags"),
+                tr("Push tags to remote repository"),
             ),
             (
                 Some(PushTab::Multiple),
-                "Push multiple branches",
-                "Push or delete several branches at once",
+                tr("Push multiple branches"),
+                tr("Push or delete several branches at once"),
             ),
         ];
         // The page starts where the headers end.
@@ -803,11 +817,15 @@ impl PushDialog {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 let size = vec2(101.0, metrics::DIALOG_BUTTON_HEIGHT);
-                pull = ui.add(egui::Button::new("Pull").min_size(size)).clicked();
+                pull = ui
+                    .add(egui::Button::new(tr("Pull")).min_size(size))
+                    .clicked();
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let button =
-                        egui::Button::image_and_text(icons::image(ui.ctx(), Icon::ArrowUp), "Push")
-                            .min_size(size);
+                    let button = egui::Button::image_and_text(
+                        icons::image(ui.ctx(), Icon::ArrowUp),
+                        tr("Push"),
+                    )
+                    .min_size(size);
                     // Rows that clash are chosen too: the push says what is wrong.
                     let nothing = self.tab == PushTab::Multiple
                         && self
@@ -832,7 +850,7 @@ impl PushDialog {
         const LABEL: f32 = 110.0;
         const TO: f32 = 20.0;
         let mut entered = false;
-        labeled(ui, "Branch to push", LABEL, |ui, label| {
+        labeled(ui, tr("Branch to push"), LABEL, |ui, label| {
             let width = (ui.available_width() - TO - 2.0 * ui.spacing().item_spacing.x) / 2.0;
             let mut items = vec![ALL_REFS.to_owned(), HEAD.to_owned()];
             items.extend(self.data.locals().map(|b| b.name.clone()));
@@ -840,7 +858,7 @@ impl PushDialog {
                 ui,
                 &mut self.branch,
                 "push_branch",
-                "Branch list",
+                tr("Branch list"),
                 label,
                 width,
                 &items,
@@ -862,7 +880,7 @@ impl PushDialog {
                 ui,
                 &mut self.remote_branch,
                 "push_remote_branch",
-                "Remote branch list",
+                tr("Remote branch list"),
                 to.id,
                 width,
                 &items,
@@ -870,29 +888,29 @@ impl PushDialog {
             entered |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         });
         if !self.show_options {
-            if ui.link("Show options").clicked() {
+            if ui.link(tr("Show options")).clicked() {
                 self.show_options = true;
             }
             return entered;
         }
         ui.horizontal(|ui| {
             if ui
-                .checkbox(&mut self.force_with_lease, "Force with lease")
-                .on_hover_text(
+                .checkbox(&mut self.force_with_lease, tr("Force with lease"))
+                .on_hover_text(tr(
                     "Force with lease is a safer way to force push. It ensures you only \
                      overwrite work that you have seen in your local repository",
-                )
+                ))
                 .changed()
                 && self.force_with_lease
             {
                 self.force = false;
             }
             ui.add_space(6.0);
-            if ui.checkbox(&mut self.force, "Force push").changed() && self.force {
+            if ui.checkbox(&mut self.force, tr("Force push")).changed() && self.force {
                 self.force_with_lease = false;
             }
             ui.add_space(6.0);
-            let label = ui.label("Recursive submodules");
+            let label = ui.label(tr("Recursive submodules"));
             egui::ComboBox::from_id_salt("push_recurse_submodules")
                 .selected_text(recurse_label(self.recurse_submodules))
                 .show_ui(ui, |ui| {
@@ -908,12 +926,12 @@ impl PushDialog {
                 .response
                 .labelled_by(label.id);
         });
-        ui.checkbox(&mut self.replace_tracking, "Replace tracking reference");
+        ui.checkbox(&mut self.replace_tracking, tr("Replace tracking reference"));
         if let Some(on_github) = self.data.on_github {
             ui.add_enabled_ui(on_github, |ui| {
-                let text = "Create pull request after push";
+                let text = tr("Create pull request after push");
                 ui.checkbox(&mut self.create_pull_request, text)
-                    .on_disabled_hover_text("No remote of this repository is on GitHub.");
+                    .on_disabled_hover_text(tr("No remote of this repository is on GitHub."));
             });
         }
         entered
@@ -922,14 +940,14 @@ impl PushDialog {
     fn tag_tab(&mut self, ui: &mut Ui) -> bool {
         const LABEL: f32 = 110.0;
         let mut entered = false;
-        labeled(ui, "Tag to push", LABEL, |ui, label| {
+        labeled(ui, tr("Tag to push"), LABEL, |ui, label| {
             let mut items = vec![ALL_REFS.to_owned()];
             items.extend(self.data.tags.iter().cloned());
             let field = combo_box(
                 ui,
                 &mut self.tag,
                 "push_tag",
-                "Tag list",
+                tr("Tag list"),
                 label,
                 280.0,
                 &items,
@@ -937,7 +955,7 @@ impl PushDialog {
             entered |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         });
         labeled(ui, "", LABEL, |ui, _| {
-            ui.checkbox(&mut self.force_tags, "Force push");
+            ui.checkbox(&mut self.force_tags, tr("Force push"));
         });
         entered
     }
@@ -947,15 +965,15 @@ impl PushDialog {
         self.propose();
         if self.to_url && self.url.trim().is_empty() {
             return DialogOutcome::Refuse(
-                "Error",
-                "Please select a destination directory".to_owned(),
+                tr("Error"),
+                tr("Please select a destination directory").to_owned(),
             );
         }
         if !self.to_url && self.data.remotes.is_empty() {
             return DialogOutcome::Refuse(
-                "Push to remote",
-                "Please configure a remote repository first.\n\nAdd one with the \"Manage remotes\" \
-                 button of this dialog."
+                tr("Push to remote"),
+                tr("Please configure a remote repository first.\n\nAdd one with the \"Manage remotes\" \
+                 button of this dialog.")
                     .to_owned(),
             );
         }
@@ -965,7 +983,10 @@ impl PushDialog {
             self.remote.trim()
         };
         if destination.is_empty() {
-            return DialogOutcome::Refuse("Error", "Please select a remote repository".to_owned());
+            return DialogOutcome::Refuse(
+                tr("Error"),
+                tr("Please select a remote repository").to_owned(),
+            );
         }
         let (what, force) = match self.tab {
             PushTab::Branch => {
@@ -973,8 +994,8 @@ impl PushDialog {
                 let remote_branch = self.remote_branch.trim();
                 if local != ALL_REFS && (local.is_empty() || remote_branch.is_empty()) {
                     return DialogOutcome::Refuse(
-                        "Error",
-                        "No branch is selected, cannot push.".to_owned(),
+                        tr("Error"),
+                        tr("No branch is selected, cannot push.").to_owned(),
                     );
                 }
                 let force = if self.force {
@@ -987,7 +1008,7 @@ impl PushDialog {
                 if local != ALL_REFS
                     && let Some(why) = remote_branch_refusal(remote_branch)
                 {
-                    return DialogOutcome::Refuse("Push", why);
+                    return DialogOutcome::Refuse(tr("Push"), why);
                 }
                 let what = PushWhat::Branch {
                     local: local.to_owned(),
@@ -999,8 +1020,9 @@ impl PushDialog {
                 let tag = self.tag.trim();
                 if tag.is_empty() {
                     return DialogOutcome::Refuse(
-                        "Error",
-                        "You need to select a tag to push or select \"Push all tags\".".to_owned(),
+                        tr("Error"),
+                        tr("You need to select a tag to push or select \"Push all tags\".")
+                            .to_owned(),
                     );
                 }
                 // Tags cannot be pushed with force-with-lease.
@@ -1015,7 +1037,7 @@ impl PushDialog {
             PushTab::Multiple => match self.multiple.pushes(destination) {
                 Ok(branches) if branches.is_empty() => return DialogOutcome::Open,
                 Ok(branches) => (PushWhat::Multiple(branches), ForceMode::None),
-                Err(why) => return DialogOutcome::Refuse("Push", why),
+                Err(why) => return DialogOutcome::Refuse(tr("Push"), why),
             },
         };
         DialogOutcome::Push(PushPlan {
@@ -1042,11 +1064,14 @@ impl PushDialog {
 /// `HEAD`, and takes a full ref for what it says, a tag too.
 pub(crate) fn remote_branch_refusal(name: &str) -> Option<String> {
     if name == "HEAD" {
-        Some("\"HEAD\" cannot be the name of the remote branch. Enter a branch name.".to_owned())
+        Some(
+            tr("\"HEAD\" cannot be the name of the remote branch. Enter a branch name.").to_owned(),
+        )
     } else if name.starts_with("refs/") {
-        Some(format!(
-            "\"{name}\" is a full ref name. Enter the name of the remote branch alone, \"main\" \
-             rather than \"refs/heads/main\"."
+        Some(trf(
+            "\"{0}\" is a full ref name. Enter the name of the remote branch alone, \"main\" \
+             rather than \"refs/heads/main\".",
+            &[&name],
         ))
     } else {
         None
@@ -1073,7 +1098,7 @@ impl DeleteRemoteDialog {
         const LABEL: f32 = 95.0;
         const MAX_SHOWN: usize = 8;
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
-        let field = labeled(ui, "Select branches", LABEL, |ui, label| {
+        let field = labeled(ui, tr("Select branches"), LABEL, |ui, label| {
             let mut margin = widgets::TEXT_BOX_MARGIN;
             margin.right += COMBO_ARROW_WIDTH as i8;
             ui.add_sized(
@@ -1093,29 +1118,29 @@ impl DeleteRemoteDialog {
         }
         ui.checkbox(
             &mut self.delete_remote,
-            "Delete branch(es) from remote repository",
+            tr("Delete branch(es) from remote repository"),
         );
         let tracking = self.tracking();
         ui.add_enabled(
             !tracking.is_empty(),
             egui::Checkbox::new(
                 &mut self.delete_local,
-                "Delete local tracking branch (if available)",
+                tr("Delete local tracking branch (if available)"),
             ),
         );
         if tracking.is_empty() {
             self.delete_local = false;
         } else {
-            let mut text = "Local tracking branche(s) candidate to deletion:".to_owned();
+            let mut text = tr("Local tracking branche(s) candidate to deletion:").to_owned();
             for name in tracking.iter().take(MAX_SHOWN) {
                 text += &format!("\n - {name}");
             }
             if tracking.len() > MAX_SHOWN {
-                text += &format!("\nand {} more...", tracking.len() - MAX_SHOWN);
+                text += &trf("\nand {0} more...", &[&(tracking.len() - MAX_SHOWN)]);
             }
             ui.label(text);
         }
-        let clicked = default_button(ui, None, "Delete", 75.0, self.delete_remote);
+        let clicked = default_button(ui, None, tr("Delete"), 75.0, self.delete_remote);
         if (clicked || enter) && self.delete_remote {
             self.submit()
         } else {
@@ -1124,7 +1149,12 @@ impl DeleteRemoteDialog {
     }
 
     fn check_list(&mut self, ui: &mut Ui, field: Rect) {
-        let arrow = combo_arrow(ui, field, Id::unique("delete_remote_arrow"), "Branch list");
+        let arrow = combo_arrow(
+            ui,
+            field,
+            Id::unique("delete_remote_arrow"),
+            tr("Branch list"),
+        );
         let p = palette();
         Popup::from_toggle_button_response(&arrow)
             .anchor(field)
@@ -1169,7 +1199,7 @@ impl DeleteRemoteDialog {
                 .find(|b| b.is_remote && b.name == name);
             let split = known.and_then(|b| Some((b, self.data.split_remote(name)?)));
             let Some((branch, (remote, short))) = split else {
-                self.error = Some(format!("“{name}” is not a remote branch."));
+                self.error = Some(trf("“{0}” is not a remote branch.", &[&name]));
                 return DialogOutcome::Open;
             };
             plan.unmerged |= !self.data.merged_remotes.contains(&branch.full_ref);
@@ -1191,8 +1221,8 @@ impl DeleteRemoteDialog {
 /// GE's entries of "Recursive submodules".
 fn recurse_label(recurse: RecurseSubmodules) -> &'static str {
     match recurse {
-        RecurseSubmodules::None => "None",
-        RecurseSubmodules::Check => "Check",
+        RecurseSubmodules::None => tr("None"),
+        RecurseSubmodules::Check => tr("Check"),
         RecurseSubmodules::OnDemand => "On-demand",
     }
 }

@@ -3,6 +3,7 @@
 //! a server; neither is done here. `$(AVATARS)` in the arguments stands for a folder of the
 //! user's own pictures (`<author>.png`), and without one it goes with `--user-image-dir`.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Ui, vec2};
@@ -85,13 +86,14 @@ fn field(ui: &mut Ui, caption: &str, value: &mut String) -> bool {
 pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
     let mut enter = false;
     let prefs = &mut settings.gource;
-    group(ui, "Gource", |ui| {
-        enter |= field(ui, "Path to Gource", &mut prefs.path);
-        enter |= field(ui, "Arguments", &mut prefs.arguments);
-        enter |= field(ui, "Avatar folder", &mut prefs.avatars);
-        ui.label(format!(
-            "The folder holds pictures named after the authors and replaces {AVATARS} in the \
-             arguments. Avatars are not downloaded."
+    group(ui, tr("Gource"), |ui| {
+        enter |= field(ui, tr("Path to Gource"), &mut prefs.path);
+        enter |= field(ui, tr("Arguments"), &mut prefs.arguments);
+        enter |= field(ui, tr("Avatar folder"), &mut prefs.avatars);
+        ui.label(trf(
+            "The folder holds pictures named after the authors and replaces {0} in the \
+             arguments. Avatars are not downloaded.",
+            &[&AVATARS],
         ));
     });
     enter
@@ -161,51 +163,53 @@ impl GourceWindow {
 impl PluginWindow for GourceWindow {
     fn show(&mut self, ctx: &Context, _keep_open: bool) -> Outcome {
         let mut outcome = Outcome::default();
-        let title = PluginId::Gource.plugin().name;
+        let title = tr(PluginId::Gource.plugin().name);
         let width = (ctx.content_rect().width() - 40.0).min(574.0);
         let program = self.program();
         let mut start = false;
         let ((), close) = dialogs::dialog(ctx, "gource", title, width, |ui| {
-            let mut enter = field(ui, "Path to Gource", &mut self.prefs.path);
-            enter |= field(ui, "Repository", &mut self.repository);
-            enter |= field(ui, "Arguments", &mut self.prefs.arguments);
+            let mut enter = field(ui, tr("Path to Gource"), &mut self.prefs.path);
+            enter |= field(ui, tr("Repository"), &mut self.repository);
+            enter |= field(ui, tr("Arguments"), &mut self.prefs.arguments);
             let path = self.prefs.path.trim().to_owned();
             if program.is_none() {
                 if path.is_empty() {
                     error_line(
                         ui,
-                        "Gource is not installed. Install the package 'gource' (for example \
+                        tr(
+                            "Gource is not installed. Install the package 'gource' (for example \
                          'sudo dnf install gource' or 'sudo apt install gource'), or enter the \
                          path of the program.",
+                        ),
                     );
                 } else {
                     error_line(
                         ui,
-                        &format!("Cannot find Gource in the configured path: {path}."),
+                        &trf("Cannot find Gource in the configured path: {0}.", &[&path]),
                     );
-                    if ui.button("Reset path").clicked() {
+                    if ui.button(tr("Reset path")).clicked() {
                         self.prefs.path.clear();
                     }
                 }
             }
             let folder = Path::new(&self.repository).is_dir();
             if !folder {
-                error_line(ui, "The repository folder was not found.");
+                error_line(ui, tr("The repository folder was not found."));
             }
             let ready = program.is_some() && folder;
             start |= enter && ready;
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.link("Gource project").clicked() {
+                if ui.link(tr("Gource project")).clicked() {
                     open_url(ui.ctx(), PROJECT);
                 }
-                if ui.link("Gource command line").clicked() {
+                if ui.link(tr("Gource command line")).clicked() {
                     open_url(ui.ctx(), MANUAL);
                 }
                 let right = egui::Layout::right_to_left(egui::Align::Center);
                 ui.with_layout(right, |ui| {
                     let size = vec2(90.0, metrics::DIALOG_BUTTON_HEIGHT);
-                    let button = egui::Button::new("Start").min_size(size);
+                    let button = egui::Button::new(tr("Start")).min_size(size);
                     start |= ui.add_enabled(ready, button).clicked();
                 });
             });

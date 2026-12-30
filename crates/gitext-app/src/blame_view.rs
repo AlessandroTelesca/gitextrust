@@ -7,6 +7,7 @@
 //!
 //! Dropping the view (closing its window) kills a running `git blame`.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -200,11 +201,11 @@ impl BlameView {
                 None
             }
             None => {
-                note(ui, "Loading commit…");
+                note(ui, tr("Loading commit…"));
                 loader.request(Slot::Revision, move |runner, cache| {
                     let revision = match read_revision(runner, cache, &id, true) {
                         Ok(Some(rev)) => Ok(Arc::new(rev)),
-                        Ok(None) => Err("Commit not found".to_owned()),
+                        Ok(None) => Err(tr("Commit not found").to_owned()),
                         Err(e) => Err(e.to_string()),
                     };
                     Loaded::Revision(id, revision)
@@ -228,7 +229,7 @@ impl BlameView {
                 return None;
             }
             None => {
-                note(ui, "Loading blame…");
+                note(ui, tr("Loading blame…"));
                 let key = key.clone();
                 let force = self.forced.contains(&key);
                 let token = CancelToken::new();
@@ -279,7 +280,7 @@ impl BlameView {
         }
         let source = self.menu_line.and_then(|line| doc.lines.get(line));
         context_menu(&out.response, |ui| {
-            let this = menu_item(ui, None, "Blame this revision", None, source.is_some());
+            let this = menu_item(ui, None, tr("Blame this revision"), None, source.is_some());
             if this.clicked()
                 && let Some(s) = source
             {
@@ -292,17 +293,23 @@ impl BlameView {
                 });
             }
             let before = source.and_then(previous);
-            let item = menu_item(ui, None, "Blame previous revision", None, before.is_some());
+            let item = menu_item(
+                ui,
+                None,
+                tr("Blame previous revision"),
+                None,
+                before.is_some(),
+            );
             if item.clicked() {
                 command = before;
             }
             menu_separator(ui);
-            submenu(ui, None, "Copy to clipboard", |ui| {
+            submenu(ui, None, tr("Copy to clipboard"), |ui| {
                 let commit = source.and_then(|s| Some((s, doc.commits.get(&s.commit)?)));
                 let enabled = commit.is_some();
-                let hash = menu_item(ui, None, "Commit hash", None, enabled).clicked();
-                let message = menu_item(ui, None, "Commit message", None, enabled).clicked();
-                let all = menu_item(ui, None, "All commit info", None, enabled).clicked();
+                let hash = menu_item(ui, None, tr("Commit hash"), None, enabled).clicked();
+                let message = menu_item(ui, None, tr("Commit message"), None, enabled).clicked();
+                let all = menu_item(ui, None, tr("All commit info"), None, enabled).clicked();
                 if let Some((s, commit)) = commit {
                     if hash {
                         ui.ctx().copy_text(commit.id.to_hex());
@@ -330,23 +337,23 @@ fn previous(source: &LineSource) -> Option<BlameCommand> {
 
 /// The tooltip of a block (`GitBlameCommit.ToString`).
 fn details(commit: &BlameCommit, path: &Path) -> String {
-    let mut text = format!(
-        "Author: {}\nAuthor date: {}\n",
-        commit.author,
-        fmt::full_date(commit.author_time)
+    let mut text = trf(
+        "Author: {0}\nAuthor date: {1}\n",
+        &[&commit.author, &fmt::full_date(commit.author_time)],
     );
     if commit.author != commit.committer || commit.author_time != commit.committer_time {
-        text.push_str(&format!(
-            "Committer: {}\nCommit date: {}\n",
-            commit.committer,
-            fmt::full_date(commit.committer_time)
+        text.push_str(&trf(
+            "Committer: {0}\nCommit date: {1}\n",
+            &[&commit.committer, &fmt::full_date(commit.committer_time)],
         ));
     }
-    text.push_str(&format!(
-        "Commit hash: {}\nSummary: {}\n\nFileName: {}",
-        commit.id.short(SHORT_ID_LEN),
-        commit.summary,
-        display(path)
+    text.push_str(&trf(
+        "Commit hash: {0}\nSummary: {1}\n\nFileName: {2}",
+        &[
+            &commit.id.short(SHORT_ID_LEN),
+            &commit.summary,
+            &display(path),
+        ],
     ));
     text
 }

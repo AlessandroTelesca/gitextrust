@@ -6,6 +6,7 @@
 //! Colours and sizes are quoted from `Styles/GitExtensionsVisualParity.axaml`
 //! (`TreeView.gitextensions-native-tree` / `gitextensions-explorer-tree`) and the axaml above.
 
+use gitext_i18n::tr;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
@@ -91,9 +92,9 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Section::Branches => "Branches",
-            Section::Remotes => "Remotes",
-            Section::Tags => "Tags",
+            Section::Branches => tr("Branches"),
+            Section::Remotes => tr("Remotes"),
+            Section::Tags => tr("Tags"),
         }
     }
 
@@ -316,7 +317,7 @@ fn push_submodules<'a>(st: &TreeState, view: &'a RepoView, out: &mut Vec<Row<'a>
         key: SUBMODULES_KEY.to_owned(),
         depth: 0,
         kind: Kind::Section,
-        name: "Submodules",
+        name: tr("Submodules"),
         icon: Icon::FolderSubmodule,
         expanded,
         has_children: top.is_some(),
@@ -385,33 +386,38 @@ fn submodule_menu(ui: &mut Ui, node: &PanelNode, actions: &mut Vec<Action>) {
             work_tree: work_tree.clone(),
             select: None,
         };
-        entry(ui, Some(Icon::FolderOpen), "Open", open);
+        entry(ui, Some(Icon::FolderOpen), tr("Open"), open);
     }
     let new = SubmoduleCommand::OpenNew(work_tree.clone());
-    entry(ui, None, "Open in a new window", new);
+    entry(ui, None, tr("Open in a new window"), new);
     menu_separator(ui);
     if node.current {
         let icon = Some(Icon::Submodules);
-        entry(ui, icon, "Manage...", SubmoduleCommand::Manage);
+        entry(ui, icon, tr("Manage..."), SubmoduleCommand::Manage);
     }
     if let Some((superproject, path)) = &node.parent {
         let update = SubmoduleCommand::Update {
             superproject: superproject.clone(),
             path: path.clone(),
         };
-        entry(ui, Some(Icon::SubmodulesUpdate), "Update", update);
+        entry(ui, Some(Icon::SubmodulesUpdate), tr("Update"), update);
     }
     if node.current {
         let icon = Some(Icon::SubmodulesSync);
-        entry(ui, icon, "Synchronize", SubmoduleCommand::SynchronizeAll);
+        entry(
+            ui,
+            icon,
+            tr("Synchronize"),
+            SubmoduleCommand::SynchronizeAll,
+        );
     }
     menu_separator(ui);
     let reset = SubmoduleCommand::Reset(work_tree.clone());
-    entry(ui, Some(Icon::ResetWorkingDirChanges), "Reset", reset);
+    entry(ui, Some(Icon::ResetWorkingDirChanges), tr("Reset"), reset);
     let stash = SubmoduleCommand::Stash(work_tree.clone());
-    entry(ui, Some(Icon::Stash), "Stash", stash);
+    entry(ui, Some(Icon::Stash), tr("Stash"), stash);
     let commit = SubmoduleCommand::Commit(work_tree.clone());
-    entry(ui, Some(Icon::CommitDirtySubmodules), "Commit", commit);
+    entry(ui, Some(Icon::CommitDirtySubmodules), tr("Commit"), commit);
 }
 
 fn inactive_remotes(view: &RepoView) -> Vec<&str> {
@@ -499,7 +505,7 @@ fn push_inactive<'a>(
     let row = folder(
         INACTIVE_KEY.to_owned(),
         1,
-        "Inactive",
+        tr("Inactive"),
         Icon::EyeClosed,
         true,
     );
@@ -543,7 +549,7 @@ fn push_stashes<'a>(st: &TreeState, view: &'a RepoView, out: &mut Vec<Row<'a>>) 
         key: STASHES_KEY.to_owned(),
         depth: 0,
         kind: Kind::Section,
-        name: "Stashes",
+        name: tr("Stashes"),
         icon: Icon::Stash,
         expanded,
         has_children: !view.stashes.is_empty(),
@@ -788,13 +794,13 @@ fn tool_strip(ui: &mut Ui, st: &mut TreeState, view: &RepoView, tree_id: Id) {
     ui.painter().rect_filled(strip, 0.0, palette().control_bg);
     let tree_had_focus = ui.memory(|m| m.has_focus(tree_id));
 
-    let collapse = strip_button(ui, strip, 0, "Collapse all", false, paint_collapse_all);
+    let collapse = strip_button(ui, strip, 0, tr("Collapse all"), false, paint_collapse_all);
     let mut clicked = collapse.clicked();
     if clicked {
         st.collapsed.extend(all_folder_keys(view));
     }
     for (i, (label, icon)) in TOGGLES.iter().enumerate() {
-        let resp = strip_button(ui, strip, i + 1, label, !st.hidden[i], |ui, r| {
+        let resp = strip_button(ui, strip, i + 1, tr(label), !st.hidden[i], |ui, r| {
             icons::image(ui.ctx(), *icon).paint_at(ui, r);
         });
         if resp.clicked() {
@@ -864,7 +870,7 @@ fn search_row(ui: &mut Ui, st: &mut TreeState, view: &RepoView, go: &mut Option<
     let mut box_ui = ui.new_child(UiBuilder::new().max_rect(box_rect));
     let resp = box_ui
         .add(edit)
-        .accessible_name("Search branches, remotes and tags");
+        .accessible_name(tr("Search branches, remotes and tags"));
     if resp.changed() {
         st.search_changed = true;
     }
@@ -881,8 +887,8 @@ fn search_row(ui: &mut Ui, st: &mut TreeState, view: &RepoView, go: &mut Option<
 
     let button = ui
         .interact(button_rect, edit_id.with("button"), Sense::CLICK)
-        .on_hover_text("Search");
-    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Search"));
+        .on_hover_text(tr("Search"));
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, tr("Search")));
     if button.hovered() || button.is_pointer_button_down_on() {
         let bg = if button.is_pointer_button_down_on() {
             p.toolbar_pressed_bg

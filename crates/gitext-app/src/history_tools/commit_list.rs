@@ -1,6 +1,7 @@
 //! The commits of the revision grid as a list to pick from: GE's `FormChooseCommit` and the grid
 //! of `FormFormatPatch`.
 
+use gitext_i18n::tr;
 use std::borrow::Cow;
 
 use egui::{Align, Layout, Modifiers, Ui, vec2};
@@ -83,7 +84,7 @@ impl CommitList {
         height: f32,
     ) -> bool {
         ui.horizontal(|ui| {
-            let label = ui.label("Filter:").id;
+            let label = ui.label(tr("Filter:")).id;
             let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
             ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
                 ui.add_sized(size, widgets::text_box(&mut self.filter))
@@ -98,10 +99,10 @@ impl CommitList {
                 .position(|&i| self.selected.contains(&repo.revisions[i].id));
         }
         let columns = [
-            column("Message", 0.0),
-            column("Author", 120.0),
-            column("Date", 100.0),
-            mono("Commit", 74.0),
+            column(tr("Message"), 0.0),
+            column(tr("Author"), 120.0),
+            column(tr("Date"), 100.0),
+            mono(tr("Commit"), 74.0),
         ];
         let at = |id: Option<ObjectId>| {
             id.and_then(|id| self.shown.iter().position(|&i| repo.revisions[i].id == id))

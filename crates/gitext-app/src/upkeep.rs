@@ -3,6 +3,7 @@
 //! them at a time, on the repository shown; the windows are in `file_editor`, `ignore_dialog`,
 //! `sparse_window` and `lost_objects`, the git work in `gitext-git`.
 
+use gitext_i18n::{tr, trf};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -167,9 +168,9 @@ type Job = Box<dyn FnOnce(RemoteContext, &mut dyn FnMut(ProgressEvent)) -> Done 
 
 fn lost_title(command: &str) -> Window {
     Window {
-        title: "Verify database".to_owned(),
+        title: tr("Verify database").to_owned(),
         command: command.to_owned(),
-        aborted_text: "Aborted.",
+        aborted_text: tr("Aborted."),
     }
 }
 
@@ -183,7 +184,7 @@ impl Upkeep {
     pub(crate) fn unsaved(&self) -> Option<&'static str> {
         match &self.session.as_ref()?.view {
             View::Editor(editor) => editor.unsaved(),
-            View::Sparse(window) => window.dirty().then_some("Sparse Working Copy"),
+            View::Sparse(window) => window.dirty().then_some(tr("Sparse Working Copy")),
             _ => None,
         }
     }
@@ -239,7 +240,7 @@ impl Upkeep {
         let Some(session) = &self.session else { return };
         let wake = Arc::clone(&session.wake);
         if let Err(e) = self.runner.start(name, window, wake, job) {
-            out.message = Some(("Git Extensions", e, Icon::Warning));
+            out.message = Some((tr("Git Extensions"), e, Icon::Warning));
             self.session = None;
         }
     }
@@ -256,18 +257,18 @@ impl Upkeep {
         let view = match &command {
             &UpkeepCommand::Edit(what) => FileEditor::open(git.clone(), what, repo.is_bare())
                 .map(|e| View::Editor(Box::new(e)))
-                .map_err(|e| ("Cannot open", e)),
+                .map_err(|e| (tr("Cannot open"), e)),
             &UpkeepCommand::AddToIgnore(file, ref path) => {
                 ignore_patterns(std::slice::from_ref(path))
                     .map(|patterns| {
                         let dialog = IgnoreDialog::new(git.clone(), file, patterns);
                         View::Ignore(Box::new(dialog))
                     })
-                    .map_err(|e| ("Error", e))
+                    .map_err(|e| (tr("Error"), e))
             }
             UpkeepCommand::Sparse => SparseWindow::open(git.clone())
                 .map(|w| View::Sparse(Box::new(w)))
-                .map_err(|e| ("Sparse Working Copy", e)),
+                .map_err(|e| (tr("Sparse Working Copy"), e)),
             UpkeepCommand::LostObjects => {
                 let folder = repo.info.work_tree.clone().unwrap_or_else(|| {
                     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
@@ -297,9 +298,9 @@ impl Upkeep {
         match command {
             UpkeepCommand::Compress => {
                 let window = Window {
-                    title: "Compress git database".to_owned(),
+                    title: tr("Compress git database").to_owned(),
                     command: "git gc".to_owned(),
-                    aborted_text: "Aborted.",
+                    aborted_text: tr("Aborted."),
                 };
                 let job: Job = Box::new(move |context, on_event| {
                     let result = gc(&git, &context, on_event);
@@ -363,9 +364,9 @@ impl Upkeep {
         let Some(session) = &self.session else { return };
         let git = session.git.clone();
         let window = change.refresh.then(|| Window {
-            title: "Sparse Working Copy".to_owned(),
+            title: tr("Sparse Working Copy").to_owned(),
             command: "git sparse-checkout reapply".to_owned(),
-            aborted_text: "Aborted.",
+            aborted_text: tr("Aborted."),
         });
         let job: Job = Box::new(move |context, on_event| {
             let result = save_sparse_checkout(&git, &current, &change, &context, on_event);
@@ -472,7 +473,7 @@ impl Upkeep {
                 out.reload = true;
                 session.stale = true;
                 if let Err(e) = result {
-                    out.message = warning("Verify database", e);
+                    out.message = warning(tr("Verify database"), e);
                 }
             }
             Made::Tagged(made) => {
@@ -490,11 +491,11 @@ impl Upkeep {
                 self.session = None;
                 out.message = match found {
                     Ok(_) => Some((
-                        "Delete index.lock",
-                        "There is no index.lock file to delete.".to_owned(),
+                        tr("Delete index.lock"),
+                        tr("There is no index.lock file to delete.").to_owned(),
                         Icon::Information,
                     )),
-                    Err(e) => warning("Delete index.lock", e),
+                    Err(e) => warning(tr("Delete index.lock"), e),
                 };
             }
         }
@@ -605,31 +606,39 @@ impl Upkeep {
 /// GE deletes at once; here each lock is shown with its age and who may be using it. `None`
 /// while the question is open, then whether to delete.
 fn ask_about(ctx: &Context, lock: &IndexLock) -> Option<bool> {
-    let mut text = format!(
-        "Delete {}?\n\nIt was written {}.",
-        lock.path.display(),
-        lock.age.map_or_else(|| "just now".to_owned(), ago)
+    let mut text = trf(
+        "Delete {0}?\n\nIt was written {1}.",
+        &[
+            &lock.path.display(),
+            &lock.age.map_or_else(|| "just now".to_owned(), ago),
+        ],
     );
     let in_use = !lock.users.is_empty();
     if in_use {
         text.push_str("\n\ngit is running in this repository:");
         for user in &lock.users {
-            text.push_str(&format!("\n  process {}: {}", user.pid, user.command));
+            text.push_str(&trf("\n  process {0}: {1}", &[&user.pid, &user.command]));
         }
-        text.push_str("\n\nDeleting the lock of a running git can corrupt the index.");
+        text.push_str(tr(
+            "\n\nDeleting the lock of a running git can corrupt the index.",
+        ));
     } else {
-        text.push_str(
+        text.push_str(tr(
             "\n\nNo running git process seems to use it (only your own processes can be seen).",
-        );
+        ));
     }
-    let delete = if in_use { "Delete anyway" } else { "Delete" };
-    let buttons = [(delete, true), ("Cancel", true)];
+    let delete = if in_use {
+        tr("Delete anyway")
+    } else {
+        tr("Delete")
+    };
+    let buttons = [(delete, true), (tr("Cancel"), true)];
     let icon = if in_use {
         Icon::Warning
     } else {
         Icon::Information
     };
-    let answer = dialogs::choose(ctx, "Delete index.lock", &text, icon, None, &buttons, 1)?;
+    let answer = dialogs::choose(ctx, tr("Delete index.lock"), &text, icon, None, &buttons, 1)?;
     Some(answer == Some(0))
 }
 
@@ -638,8 +647,8 @@ fn delete(lock: &IndexLock, out: &mut Outcome) {
         Ok(_) => out.refresh = true,
         Err(e) => {
             out.message = Some((
-                "Delete index.lock",
-                format!("Failed to delete index.lock.\n\n{e}"),
+                tr("Delete index.lock"),
+                trf("Failed to delete index.lock.\n\n{0}", &[&e]),
                 Icon::Warning,
             ));
         }

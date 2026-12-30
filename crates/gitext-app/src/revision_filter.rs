@@ -4,6 +4,7 @@
 //! As there, every filter has a switch of its own: what was typed stays when the switch is off,
 //! for the dialog to show again.
 
+use gitext_i18n::{tr, trf};
 use std::path::PathBuf;
 
 use gitext_git::{Branches, FilterDate, LogFilter, LogOptions, MergeCommits};
@@ -62,9 +63,9 @@ impl BranchMode {
     /// GE's tooltip of the button.
     pub fn tooltip(self) -> &'static str {
         match self {
-            BranchMode::All => "Show all branches",
-            BranchMode::Current => "Show current branch only",
-            BranchMode::Filtered => "Show filtered branches",
+            BranchMode::All => tr("Show all branches"),
+            BranchMode::Current => tr("Show current branch only"),
+            BranchMode::Filtered => tr("Show filtered branches"),
         }
     }
 }
@@ -283,41 +284,41 @@ impl RevisionFilters {
     /// The tooltip of the advanced filter button (`FilterInfo.GetSummary`).
     pub fn summary(&self) -> String {
         let mut lines = Vec::new();
-        for (name, date) in [("Since", self.since), ("Until", self.until)] {
+        for (name, date) in [(tr("Since"), self.since), (tr("Until"), self.until)] {
             if let Some(date) = date.get() {
                 lines.push(format!("{name}: {}", date_text(date)));
             }
         }
         for (name, field) in [
-            ("Path filter", &self.path),
-            ("Author", &self.author),
-            ("Committer", &self.committer),
+            (tr("Path filter"), &self.path),
+            (tr("Author"), &self.author),
+            (tr("Committer"), &self.committer),
         ] {
             if field.is_set() {
                 lines.push(format!("{name}: {}", field.get()));
             }
         }
         if self.simplify_by_decoration {
-            lines.push("Simplify by decoration".to_owned());
+            lines.push(tr("Simplify by decoration").to_owned());
         }
         for (name, field) in [
-            ("Message", &self.message),
-            ("Diff contains", &self.diff_content),
+            (tr("Message"), &self.message),
+            (tr("Diff contains"), &self.diff_content),
         ] {
             if field.is_set() {
                 lines.push(format!("{name}: {}", field.get()));
             }
         }
         if self.first_parent {
-            lines.push("Show only first parent".to_owned());
+            lines.push(tr("Show only first parent").to_owned());
         }
         if self.reflog {
-            lines.push("Show reflog".to_owned());
+            lines.push(tr("Show reflog").to_owned());
         }
         if self.current_branch_only {
-            lines.push("Show current branch only".to_owned());
+            lines.push(tr("Show current branch only").to_owned());
         } else if self.branches.is_set() {
-            lines.push(format!("Branches: {}", self.branches.get()));
+            lines.push(trf("Branches: {0}", &[&self.branches.get()]));
         }
         lines.join("\n")
     }

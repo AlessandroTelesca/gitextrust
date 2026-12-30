@@ -5,6 +5,7 @@
 //! unless it is configured to ask). That also is what "Force" and "Delete" hold the remote to:
 //! neither changes a branch that moved since the rows were read.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 
 use egui::{
@@ -174,7 +175,7 @@ impl Listing {
         for row in self.rows.iter().filter(|r| r.chosen()) {
             let to = row.destination();
             if !seen.insert(to) {
-                return Err(format!("Two rows push to the remote branch \"{to}\"."));
+                return Err(trf("Two rows push to the remote branch \"{0}\".", &[&to]));
             }
             if !row.delete
                 && let Some(why) = remote_branch_refusal(to)
@@ -293,27 +294,27 @@ impl MultiPush {
             match &mut self.state {
                 State::Listed(listing) => show_rows(ui, listing, height),
                 State::Nowhere => {
-                    ui.label("Choose a remote to see its branches.");
+                    ui.label(tr("Choose a remote to see its branches."));
                 }
                 State::Wanted | State::Reading => {
-                    ui.label(format!(
-                        "Reading the branches of {}…",
-                        gitext_git::redact_passwords(&self.of)
+                    ui.label(trf(
+                        "Reading the branches of {0}…",
+                        &[&gitext_git::redact_passwords(&self.of)],
                     ));
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         self.state = State::Cancelled;
                     }
                 }
                 State::Cancelled => {
-                    ui.label("The branches of the remote were not read.");
-                    if ui.button("Read again").clicked() {
+                    ui.label(tr("The branches of the remote were not read."));
+                    if ui.button(tr("Read again")).clicked() {
                         self.state = State::Wanted;
                     }
                 }
                 State::Failed(error) => {
                     let area = ScrollArea::vertical().max_height(height);
                     widgets::scroll_area(ui, area, |ui| error_line(ui, error));
-                    if ui.button("Read again").clicked() {
+                    if ui.button(tr("Read again")).clicked() {
                         self.state = State::Wanted;
                     }
                 }
@@ -348,12 +349,12 @@ fn header(ui: &mut Ui, width: f32) -> Option<Selection> {
     let stroke = Stroke::new(1.0, palette().control_border);
     let cells = cells(rect);
     let titles = [
-        "Local Branch",
-        "Remote Branch",
-        "Ahead/\nBehind",
+        tr("Local Branch"),
+        tr("Remote Branch"),
+        tr("Ahead/\nBehind"),
         "",
-        "Force",
-        "Delete Remote\nBranch",
+        tr("Force"),
+        tr("Delete Remote\nBranch"),
     ];
     for (column, (cell, title)) in cells.into_iter().zip(titles).enumerate() {
         ui.painter().rect_stroke(
@@ -370,17 +371,18 @@ fn header(ui: &mut Ui, width: f32) -> Option<Selection> {
     }
     let mut picked = None;
     let mut cell = child(ui, cells[3], "push_header_menu");
-    let text = egui::Button::new("Push").wrap_mode(egui::TextWrapMode::Extend);
+    let text = egui::Button::new(tr("Push")).wrap_mode(egui::TextWrapMode::Extend);
     let button = cell.add_sized(vec2(PUSH, ROW), text);
     // Not "Push", which the dialog's button is.
     let enabled = cell.is_enabled();
-    button.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Select branches to push"));
-    let button = button.on_hover_text("Select or unselect all branches");
+    button
+        .widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr("Select branches to push")));
+    let button = button.on_hover_text(tr("Select or unselect all branches"));
     Popup::menu(&button).style(popup_style).show(|ui| {
         for (selection, text) in [
-            (Selection::None, "Unselect all"),
-            (Selection::Tracked, "Select tracked"),
-            (Selection::All, "Select all"),
+            (Selection::None, tr("Unselect all")),
+            (Selection::Tracked, tr("Select tracked")),
+            (Selection::All, tr("Select all")),
         ] {
             if menu_item(ui, None, text, None, true).clicked() {
                 picked = Some(selection);
@@ -430,7 +432,7 @@ fn show_rows(ui: &mut Ui, listing: &mut Listing, height: f32) {
         listing.select(selection);
     }
     if listing.rows.is_empty() {
-        ui.label("There are no branches to push or delete.");
+        ui.label(tr("There are no branches to push or delete."));
         return;
     }
     let mut focusable: Vec<Focusable> = Vec::new();
@@ -462,7 +464,7 @@ fn show_rows(ui: &mut Ui, listing: &mut Listing, height: f32) {
                     .hint_text(local.name.clone())
                     .desired_width(f32::INFINITY);
                 let field = cell.add_sized(cells[1].size(), edit);
-                let label = format!("Remote branch of {name}");
+                let label = trf("Remote branch of {0}", &[&name]);
                 cell.ctx()
                     .accesskit_node_builder(field.id, |node| node.set_label(label));
                 keep_in_view(&field);
@@ -476,9 +478,9 @@ fn show_rows(ui: &mut Ui, listing: &mut Listing, height: f32) {
 
             let has_local = row.local.is_some();
             let boxes = [
-                (3, has_local, "Push"),
-                (4, has_local, "Force"),
-                (5, exists, "Delete"),
+                (3, has_local, tr("Push")),
+                (4, has_local, tr("Force")),
+                (5, exists, tr("Delete")),
             ];
             for (column, enabled, verb) in boxes {
                 let value = match column {

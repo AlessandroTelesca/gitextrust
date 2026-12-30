@@ -6,6 +6,7 @@
 //! first, and again, naming the files, before anything is forced. What a question said is read
 //! again once it is answered, and asked again if it changed.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -155,7 +156,7 @@ impl Default for WorktreeOps {
 }
 
 fn warning(text: impl Into<String>) -> Option<(&'static str, String, Icon)> {
-    Some((TITLE, dialogs::sentence(&text.into()), Icon::Warning))
+    Some((tr(TITLE), dialogs::sentence(&text.into()), Icon::Warning))
 }
 
 fn read_list(runner: &GitRunner) -> Result<Vec<Worktree>, String> {
@@ -204,17 +205,16 @@ fn unheld_head(runner: &GitRunner, worktree: &Worktree) -> Result<Option<ObjectI
 fn holds(runner: &GitRunner, path: &Path) -> Result<Holds, String> {
     let worktrees = read_list(runner)?;
     let worktree = find(&worktrees, path)
-        .ok_or_else(|| format!("{} is not a worktree any more.", path.display()))?;
+        .ok_or_else(|| trf("{0} is not a worktree any more.", &[&path.display()]))?;
     let canonical = |p: &Path| std::fs::canonicalize(p).ok();
     if let Some(target) = canonical(path)
         && let Some(inner) = worktrees
             .iter()
             .find(|w| canonical(&w.path).is_some_and(|p| p != target && p.starts_with(&target)))
     {
-        return Err(format!(
-            "{} holds the worktree {}. Delete or move that one first.",
-            path.display(),
-            inner.path.display()
+        return Err(trf(
+            "{0} holds the worktree {1}. Delete or move that one first.",
+            &[&path.display(), &inner.path.display()],
         ));
     }
     Ok(Holds {
@@ -227,33 +227,35 @@ fn holds(runner: &GitRunner, path: &Path) -> Result<Holds, String> {
 
 /// The first question before `path` is removed.
 fn delete_text(path: &Path, holds: &Holds) -> String {
-    let mut text = format!(
-        "Are you sure you want to delete the worktree\n{}?\n\nThe whole folder is deleted, \
+    let mut text = trf(
+        "Are you sure you want to delete the worktree\n{0}?\n\nThe whole folder is deleted, \
          ignored files included (build output, .env and the like). This cannot be undone.",
-        path.display()
+        &[&path.display()],
     );
     if let Some(branch) = &holds.branch {
-        text += &format!(" The branch '{branch}' stays.");
+        text += &trf(" The branch '{0}' stays.", &[&branch]);
     }
     let Some(record) = &holds.record else {
-        return text + "\n\nWhether an operation is in progress there could not be read.";
+        return text + tr("\n\nWhether an operation is in progress there could not be read.");
     };
     for operation in &record.operations {
-        text +=
-            &format!("\n\nA {operation} is in progress there: it is given up with the worktree.");
+        text += &trf(
+            "\n\nA {0} is in progress there: it is given up with the worktree.",
+            &[&operation],
+        );
     }
     for stash in &record.autostashes {
-        text += &format!(
-            "\n\nChanges an autostash set aside are in commit {}, which will be hard to find \
+        text += &trf(
+            "\n\nChanges an autostash set aside are in commit {0}, which will be hard to find \
              again.",
-            stash.short(10)
+            &[&stash.short(10)],
         );
     }
     if let Some(head) = holds.unheld {
-        text += &format!(
-            "\n\nIts HEAD is detached at {}: commits made there that no branch or tag holds \
+        text += &trf(
+            "\n\nIts HEAD is detached at {0}: commits made there that no branch or tag holds \
              will be hard to find again.",
-            head.short(10)
+            &[&head.short(10)],
         );
     }
     text
@@ -279,11 +281,11 @@ fn named(files: &Result<Vec<StatusEntry>, String>) -> String {
             }
             if entries.len() > NAMED_FILES {
                 let more = entries.len() - NAMED_FILES;
-                text += &format!("\n    and {more} more");
+                text += &trf("\n    and {0} more", &[&more]);
             }
             text
         }
-        Err(e) => format!("\n    (they could not be listed: {e})"),
+        Err(e) => trf("\n    (they could not be listed: {0})", &[&e]),
     }
 }
 
@@ -298,23 +300,26 @@ fn force_text(path: &Path, holds: &Holds, lost: &Lost, message: &str) -> String 
             .filter(|reason| !reason.is_empty())
             .map(|reason| format!(": {reason}"))
             .unwrap_or_default();
-        let mut text = format!("{shown} is locked{reason}.");
+        let mut text = trf("{0} is locked{1}.", &[&shown, &reason]);
         if !files.is_empty() {
-            text += &format!("\n\nIt has changes that are nowhere else:{files}");
+            text += &trf("\n\nIt has changes that are nowhere else:{0}", &[&files]);
         }
-        return text + "\n\nDelete it anyway? This cannot be undone.";
+        return text + tr("\n\nDelete it anyway? This cannot be undone.");
     }
     let mut text = if let Some(overlooked) = &lost.overlooked {
         format!("{overlooked}{files}")
     } else if files.is_empty() {
         format!("{shown}:\n{}", message.trim())
     } else {
-        format!("{shown} has changes that are nowhere else:{files}")
+        trf(
+            "{0} has changes that are nowhere else:{1}",
+            &[&shown, &files],
+        )
     };
     if lost.submodules {
-        text += "\n\nIt holds submodules: commits made in them and not pushed are lost too.";
+        text += tr("\n\nIt holds submodules: commits made in them and not pushed are lost too.");
     }
-    text + "\n\nDelete it anyway? They cannot be recovered."
+    text + tr("\n\nDelete it anyway? They cannot be recovered.")
 }
 
 const CHANGED: &str = "It has changed since you were asked.\n\n";
@@ -355,7 +360,7 @@ fn inspect(runner: &GitRunner, path: &Path) -> Result<Removal, String> {
 fn remove(runner: &GitRunner, path: &Path, shown: Shown) -> Result<Removal, String> {
     let holds = holds(runner, path)?;
     if holds != shown.holds {
-        let text = format!("{CHANGED}{}", delete_text(path, &holds));
+        let text = format!("{}{}", tr(CHANGED), delete_text(path, &holds));
         let shown = Shown { holds, lost: None };
         return Ok(Removal::Ask(Box::new(shown), text));
     }
@@ -368,7 +373,11 @@ fn remove(runner: &GitRunner, path: &Path, shown: Shown) -> Result<Removal, Stri
                 overlooked: lost.overlooked.clone(),
                 ..*lost
             };
-            let text = format!("{CHANGED}{}", force_text(path, &holds, &lost, message));
+            let text = format!(
+                "{}{}",
+                tr(CHANGED),
+                force_text(path, &holds, &lost, message)
+            );
             let shown = Shown {
                 holds,
                 lost: Some(lost),
@@ -417,34 +426,34 @@ fn read_gone(runner: &GitRunner) -> Result<Vec<Gone>, String> {
 }
 
 fn prune_text(gone: &[Gone]) -> String {
-    let mut text = "Forget the worktrees whose folder is gone?\n".to_owned();
+    let mut text = tr("Forget the worktrees whose folder is gone?\n").to_owned();
     let mut commits = false;
     for worktree in gone {
         text += &format!("\n    {}", worktree.path.display());
         if let Some(head) = worktree.unheld {
             commits = true;
-            text += &format!(
-                "\n        Its HEAD is at commit {}, which no branch or tag holds.",
-                head.short(10)
+            text += &trf(
+                "\n        Its HEAD is at commit {0}, which no branch or tag holds.",
+                &[&head.short(10)],
             );
         }
         let Some(record) = &worktree.record else {
-            text += "\n        What else its record holds could not be read.";
+            text += tr("\n        What else its record holds could not be read.");
             continue;
         };
         for operation in &record.operations {
-            text += &format!("\n        A {operation} is in progress there.");
+            text += &trf("\n        A {0} is in progress there.", &[&operation]);
         }
         for stash in &record.autostashes {
             commits = true;
-            text += &format!(
-                "\n        Changes an autostash set aside are in commit {}.",
-                stash.short(10)
+            text += &trf(
+                "\n        Changes an autostash set aside are in commit {0}.",
+                &[&stash.short(10)],
             );
         }
     }
     if commits {
-        text += "\n\nTo keep such a commit, cancel and create a branch at it first.";
+        text += tr("\n\nTo keep such a commit, cancel and create a branch at it first.");
     }
     text
 }
@@ -454,9 +463,9 @@ fn add(runner: &GitRunner, directory: &Path, target: &WorktreeTarget) -> Result<
     if let WorktreeTarget::Branch(branch) = target
         && let Some(holder) = branch_checked_out_in(runner, branch)?
     {
-        return Err(GitError::Io(std::io::Error::other(format!(
-            "The branch '{branch}' is checked out in {}.",
-            holder.display()
+        return Err(GitError::Io(std::io::Error::other(trf(
+            "The branch '{0}' is checked out in {1}.",
+            &[&branch, &holder.display()],
         ))));
     }
     add_worktree(runner, directory, target)?;
@@ -468,7 +477,7 @@ fn thread(name: &str, job: impl FnOnce() + Send + 'static) -> Result<(), String>
         .name(name.into())
         .spawn(job)
         .map(|_| ())
-        .map_err(|e| format!("Cannot start a thread: {e}"))
+        .map_err(|e| trf("Cannot start a thread: {0}", &[&e]))
 }
 
 impl WorktreeOps {
@@ -547,13 +556,17 @@ impl WorktreeOps {
 
     fn list_again(&mut self, out: &mut Outcome) {
         if self.session.as_ref().is_some_and(|s| s.manage.is_some()) {
-            self.start("Reading…", |runner| Event::Listed(read_list(runner)), out);
+            self.start(
+                tr("Reading…"),
+                |runner| Event::Listed(read_list(runner)),
+                out,
+            );
         }
     }
 
     fn create(&mut self, out: &mut Outcome) {
         self.start(
-            "Reading…",
+            tr("Reading…"),
             |runner| Event::ForCreate(read_for_create(runner).map_err(error_text)),
             out,
         );
@@ -561,7 +574,7 @@ impl WorktreeOps {
 
     fn prune(&mut self, out: &mut Outcome) {
         self.start(
-            "Reading…",
+            tr("Reading…"),
             |runner| Event::ToPrune(read_gone(runner), false),
             out,
         );
@@ -658,14 +671,14 @@ impl WorktreeOps {
             },
             Event::ToPrune(read, changed) => match read {
                 Ok(gone) if gone.is_empty() => {
-                    let text = "There are no deleted worktrees to prune.".to_owned();
-                    out.message = Some((TITLE, text, Icon::Information));
+                    let text = tr("There are no deleted worktrees to prune.").to_owned();
+                    out.message = Some((tr(TITLE), text, Icon::Information));
                     self.list_again(out);
                 }
                 Ok(gone) => {
                     let mut text = prune_text(&gone);
                     if changed {
-                        text.insert_str(0, CHANGED);
+                        text.insert_str(0, tr(CHANGED));
                     }
                     session.question = Some(Question::Prune(gone, text));
                 }
@@ -693,9 +706,9 @@ impl WorktreeOps {
                 match result {
                     Ok(()) => {
                         session.create = None;
-                        let text = format!(
-                            "The worktree was created.\nDo you want to switch to it?\n\n{}",
-                            path.display()
+                        let text = trf(
+                            "The worktree was created.\nDo you want to switch to it?\n\n{0}",
+                            &[&path.display()],
                         );
                         session.question = Some(Question::Switch(path, text));
                         self.list_again(out);
@@ -742,15 +755,15 @@ impl WorktreeOps {
             Some(ManageRequest::Prune) => self.prune(&mut out),
             Some(ManageRequest::Open(path)) => {
                 if let Some(session) = &mut self.session {
-                    let text = format!(
-                        "Do you want to switch to the worktree?\n\n{}",
-                        path.display()
+                    let text = trf(
+                        "Do you want to switch to the worktree?\n\n{0}",
+                        &[&path.display()],
                     );
                     session.question = Some(Question::Switch(path, text));
                 }
             }
             Some(ManageRequest::Delete(path)) => self.start(
-                "Checking…",
+                tr("Checking…"),
                 move |runner| {
                     let read = inspect(runner, &path);
                     Event::Removed(path, read)
@@ -766,7 +779,7 @@ impl WorktreeOps {
                 }
             }
             Some(CreateRequest::Create { directory, target }) => self.start(
-                "Creating the worktree…",
+                tr("Creating the worktree…"),
                 move |runner| {
                     let result = add(runner, &directory, &target).map_err(error_text);
                     Event::Added(directory, result)
@@ -787,17 +800,19 @@ impl WorktreeOps {
             None => return,
             Some(Question::Remove(_, shown, text)) => {
                 let yes = match shown.lost {
-                    Some(_) => "Delete anyway",
-                    None => "Delete",
+                    Some(_) => tr("Delete anyway"),
+                    None => tr("Delete"),
                 };
-                ("Delete worktree", text, Icon::Warning, yes, 1)
+                (tr("Delete worktree"), text, Icon::Warning, yes, 1)
             }
-            Some(Question::Prune(_, text)) => ("Prune worktrees", text, Icon::Warning, "Prune", 1),
+            Some(Question::Prune(_, text)) => {
+                (tr("Prune worktrees"), text, Icon::Warning, tr("Prune"), 1)
+            }
             Some(Question::Switch(_, text)) => {
-                ("Switch worktree", text, Icon::Information, "Yes", 0)
+                (tr("Switch worktree"), text, Icon::Information, tr("Yes"), 0)
             }
         };
-        let no = if default == 0 { "No" } else { "Cancel" };
+        let no = if default == 0 { tr("No") } else { tr("Cancel") };
         let buttons = [(yes, true), (no, true)];
         let answer = dialogs::choose(ctx, title, text, icon, None, &buttons, default);
         let Some(answer) = answer else {
@@ -810,7 +825,7 @@ impl WorktreeOps {
         }
         match question {
             Some(Question::Remove(path, shown, _)) => self.start(
-                "Deleting the worktree…",
+                tr("Deleting the worktree…"),
                 move |runner| {
                     let result = remove(runner, &path, *shown);
                     Event::Removed(path, result)
@@ -818,7 +833,7 @@ impl WorktreeOps {
                 out,
             ),
             Some(Question::Prune(gone, _)) => self.start(
-                "Pruning…",
+                tr("Pruning…"),
                 move |runner| match read_gone(runner) {
                     Ok(now) if now != gone => Event::ToPrune(Ok(now), true),
                     Ok(_) => Event::Pruned(prune_worktrees(runner).map(drop).map_err(error_text)),

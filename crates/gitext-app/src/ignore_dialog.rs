@@ -2,6 +2,7 @@
 //! patterns, and a preview of the files they match. Used by the main window, the commit window
 //! and the editor of those files.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
@@ -27,11 +28,13 @@ const UPDATING: &str = "Updating ...";
 /// `EscapeGitIgnorePath`), or why there is none.
 pub(crate) fn ignore_pattern(path: &Path) -> Result<String, String> {
     let Some(path) = path.to_str() else {
-        return Err("The name of the file is not UTF-8: type a pattern for it instead.".to_owned());
+        return Err(
+            tr("The name of the file is not UTF-8: type a pattern for it instead.").to_owned(),
+        );
     };
     if path.contains(['\r', '\n']) {
         return Err(
-            "Git ignore rules cannot represent filenames containing line breaks.".to_owned(),
+            tr("Git ignore rules cannot represent filenames containing line breaks.").to_owned(),
         );
     }
     let mut pattern = String::from("/");
@@ -141,7 +144,7 @@ impl IgnoreDialog {
             });
         match spawned {
             Ok(_) => self.reading = Some(rx),
-            Err(e) => self.matched = Some(Err(format!("Cannot start a thread: {e}"))),
+            Err(e) => self.matched = Some(Err(trf("Cannot start a thread: {0}", &[&e]))),
         }
     }
 
@@ -163,9 +166,9 @@ impl IgnoreDialog {
         match add_ignore_patterns(&self.runner, self.file, &patterns) {
             Ok(SaveOutcome::Saved(_)) => return Some(true),
             Ok(SaveOutcome::ChangedOnDisk(_)) => {
-                self.error = Some(format!(
-                    "{} was changed on disk just now. Try again.",
-                    self.name()
+                self.error = Some(trf(
+                    "{0} was changed on disk just now. Try again.",
+                    &[&self.name()],
                 ));
             }
             Err(e) => self.error = Some(e.to_string()),
@@ -177,7 +180,7 @@ impl IgnoreDialog {
     pub(crate) fn show(&mut self, ctx: &Context) -> Option<bool> {
         self.update_preview(ctx);
         let width = (ctx.content_rect().width() - 40.0).min(575.0);
-        let title = format!("Add file(s) to {}", self.name());
+        let title = trf("Add file(s) to {0}", &[&self.name()]);
         let covered = self.error.is_some();
         let mut ignore = false;
         let mut cancel = false;
@@ -188,11 +191,11 @@ impl IgnoreDialog {
             if let Some(target) = &self.link {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(icons::image(ui.ctx(), Icon::Warning));
-                    let text = format!("{} is a link to {}.", self.name(), target.display());
+                    let text = trf("{0} is a link to {1}.", &[&self.name(), &target.display()]);
                     ui.label(text);
                 });
             }
-            group(ui, "Enter a file pattern to ignore:", |ui| {
+            group(ui, tr("Enter a file pattern to ignore:"), |ui| {
                 let area = ScrollArea::vertical()
                     .id_salt("ignore_pattern_scroll")
                     .max_height(66.0);
@@ -200,21 +203,23 @@ impl IgnoreDialog {
                     let field = TextEdit::multiline(&mut self.text)
                         .desired_rows(4)
                         .desired_width(f32::INFINITY);
-                    let response = ui.add(field).accessible_name("File pattern");
+                    let response = ui.add(field).accessible_name(tr("File pattern"));
                     if response.changed() {
                         self.typed_at = ui.input(|i| i.time);
                     }
                 });
             });
-            group(ui, "Preview", |ui| self.preview(ui));
+            group(ui, tr("Preview"), |ui| self.preview(ui));
             ui.add_space(8.0);
             let size = egui::vec2(110.0, metrics::DIALOG_BUTTON_HEIGHT);
             // A row of its own height, or the dialog would grow with every frame.
             let row = egui::vec2(ui.available_width(), size.y);
             let layout = egui::Layout::right_to_left(egui::Align::Center);
             ui.allocate_ui_with_layout(row, layout, |ui| {
-                cancel = ui.add(egui::Button::new("Cancel").min_size(size)).clicked();
-                let response = ui.add(egui::Button::new("Ignore").min_size(size));
+                cancel = ui
+                    .add(egui::Button::new(tr("Cancel")).min_size(size))
+                    .clicked();
+                let response = ui.add(egui::Button::new(tr("Ignore")).min_size(size));
                 dialogs::default_focus(ui, &response, "ignore_dialog");
                 ignore = response.clicked();
             });
@@ -245,10 +250,10 @@ impl IgnoreDialog {
             ui.set_min_size(size);
             match &self.matched {
                 _ if stale => {
-                    ui.label(UPDATING);
+                    ui.label(tr(UPDATING));
                 }
                 None => {
-                    ui.label(UPDATING);
+                    ui.label(tr(UPDATING));
                 }
                 Some(Err(e)) => {
                     crate::branch_dialogs::error_line(ui, e);
@@ -258,8 +263,9 @@ impl IgnoreDialog {
                     if files.is_empty() {
                         ui.horizontal(|ui| {
                             ui.add(icons::image(ui.ctx(), Icon::Warning));
-                            let text = egui::RichText::new("No existing files match that pattern.")
-                                .color(palette().text_muted);
+                            let text =
+                                egui::RichText::new(tr("No existing files match that pattern."))
+                                    .color(palette().text_muted);
                             ui.label(text);
                         });
                     } else {
@@ -286,7 +292,10 @@ impl IgnoreDialog {
         let row = egui::vec2(ui.available_width(), ROW_HEIGHT);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(row, layout, |ui| {
-            ui.label(count.map_or_else(|| UPDATING.to_owned(), |n| format!("{n} file(s) matched")));
+            ui.label(count.map_or_else(
+                || tr(UPDATING).to_owned(),
+                |n| trf("{0} file(s) matched", &[&n]),
+            ));
         });
     }
 }

@@ -16,7 +16,7 @@
 use std::sync::{Arc, OnceLock};
 
 use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider};
-use egui::{Context, FontData, FontDefinitions, FontFamily};
+use egui::{Context, FontData, FontDefinitions, FontFamily, Id};
 use egui_system_font_provider::SystemFontProvider;
 
 static SELAWIK_REGULAR: &[u8] = include_bytes!("../assets/fonts/Selawik-Regular.ttf");
@@ -91,13 +91,26 @@ pub fn definitions() -> FontDefinitions {
 /// Install Selawik and Cascadia Mono into the context. Call once at start-up.
 pub fn install(ctx: &Context) {
     ctx.set_fonts(definitions());
-    set_locale(ctx, None);
+    // Tests install the fonts anew on every pass, and a language's choice stays.
+    if ctx.data(|d| d.get_temp::<Arc<SystemFonts>>(system_fonts_id()).is_none()) {
+        set_locale(ctx, None);
+    }
+}
+
+/// Where the context keeps the provider it was given last.
+fn system_fonts_id() -> Id {
+    Id::new("gitext_system_fonts")
 }
 
 /// Take the system fonts for the language `locale` (a BCP 47 tag such as `ja` or `zh-Hant`) from
 /// now on; `None` follows the system's locale and reads no fonts before one is needed. With a
 /// locale the fonts are listed at once, on a thread of their own.
 pub fn set_locale(ctx: &Context, locale: Option<&str>) -> Arc<SystemFonts> {
+    // Setting the providers again would read every font anew and repaint.
+    let current = ctx.data(|d| d.get_temp::<Arc<SystemFonts>>(system_fonts_id()));
+    if let Some(current) = current.filter(|c| c.locale.as_deref() == locale) {
+        return current;
+    }
     let fonts = Arc::new(SystemFonts {
         locale: locale.map(str::to_owned),
         provider: OnceLock::new(),
@@ -107,6 +120,7 @@ pub fn set_locale(ctx: &Context, locale: Option<&str>) -> Arc<SystemFonts> {
     }
     let provider: Arc<dyn FontProvider> = fonts.clone();
     ctx.set_font_providers(vec![provider]);
+    ctx.data_mut(|d| d.insert_temp(system_fonts_id(), fonts.clone()));
     fonts
 }
 

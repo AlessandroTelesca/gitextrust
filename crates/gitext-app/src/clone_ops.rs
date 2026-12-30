@@ -4,6 +4,7 @@
 //! It needs no open repository. The clone and the listing of the branches of the source each
 //! run on a [`CommandRunner`]: the clone with a process window, both with password questions.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -386,7 +387,7 @@ impl CloneOps {
                 session.dialog.loading = false;
                 match result {
                     Some(Ok(branches)) => session.dialog.set_branches(source, branches),
-                    Some(Err(error)) => out.message = message("Clone", error),
+                    Some(Err(error)) => out.message = message(tr("Clone"), error),
                     None => {}
                 }
             }
@@ -410,9 +411,9 @@ impl CloneOps {
                         keep_choice(&mut p.destination, destination.clone(), &shown);
                     });
                 } else if let Some(partial) = done.partial {
-                    let text = format!(
-                        "A partial clone was left in {}. Delete it before you clone there again.",
-                        partial.directory.display()
+                    let text = trf(
+                        "A partial clone was left in {0}. Delete it before you clone there again.",
+                        &[&partial.directory.display()],
                     );
                     self.runner.note(&text);
                     session.dialog.note = Some((partial.directory, text));
@@ -476,15 +477,15 @@ impl CloneOps {
         } else if let Some(path) = session.cloned.as_ref().filter(|_| question) {
             answer = dialogs::choose(
                 ctx,
-                "Open",
-                &format!(
+                tr("Open"),
+                &trf(
                     "The repository has been cloned successfully.\nDo you want to open the new \
-                     repository \"{}\" now?",
-                    path.display()
+                     repository \"{0}\" now?",
+                    &[&path.display()],
                 ),
                 Icon::Information,
                 None,
-                &[("Yes", true), ("No", true)],
+                &[(tr("Yes"), true), (tr("No"), true)],
                 0,
             );
         } else {
@@ -525,7 +526,7 @@ impl CloneOps {
         let options = match session.dialog.options() {
             Ok(options) => options,
             Err(e) => {
-                out.message = message("Clone Failed", e);
+                out.message = message(tr("Clone Failed"), e);
                 return;
             }
         };
@@ -538,9 +539,9 @@ impl CloneOps {
         let runner = GitRunner::new(start_folder(session.dialog.destination()));
         let command = command_line(&options);
         let window = Window {
-            title: "Clone".to_owned(),
+            title: tr("Clone").to_owned(),
             command,
-            aborted_text: "Aborted",
+            aborted_text: tr("Aborted"),
         };
         session.cloning = Some(options.clone());
         let spawned = self.runner.start(
@@ -551,7 +552,7 @@ impl CloneOps {
         );
         if let Err(e) = spawned {
             session.cloning = None;
-            out.message = message("Clone Failed", e);
+            out.message = message(tr("Clone Failed"), e);
         }
         self.remember(|p| keep_choice(&mut p.submodules, submodules, &shown_submodules));
     }
@@ -581,7 +582,7 @@ impl CloneOps {
         if let Err(e) = spawned {
             session.listing = None;
             session.dialog.loading = false;
-            out.message = message("Clone", e);
+            out.message = message(tr("Clone"), e);
         }
     }
 }

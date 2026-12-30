@@ -6,6 +6,7 @@ use egui::{
     Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use gitext_git::{RefKind, RefsSnapshot};
+use gitext_i18n::tr;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
@@ -71,13 +72,13 @@ fn entry(
 /// The drop-down of the advanced filter button.
 fn advanced_menu(ui: &mut Ui, state: &FilterState, actions: &mut Vec<Action>) {
     let path = !state.filters.path.get().is_empty();
-    let text = ("Reset path filter", "Ctrl+Shift+H");
+    let text = (tr("Reset path filter"), "Ctrl+Shift+H");
     entry(ui, None, text, path, FilterCommand::ResetPath, actions);
     let any = state.filters.has_filter();
-    let text = ("Reset revision filters", "Ctrl+Shift+I");
+    let text = (tr("Reset revision filters"), "Ctrl+Shift+I");
     entry(ui, None, text, any, FilterCommand::ResetAll, actions);
     menu_separator(ui);
-    let text = ("Advanced filter", "Ctrl+I");
+    let text = (tr("Advanced filter"), "Ctrl+I");
     entry(ui, None, text, true, FilterCommand::Dialog, actions);
 }
 
@@ -101,16 +102,16 @@ fn advanced_button(ui: &mut Ui, state: &FilterState, actions: &mut Vec<Action>) 
     let id = ui.scope_id().with("advanced_filter");
     let summary = state.filters.summary();
     let tooltip = if summary.is_empty() {
-        "Advanced filter (Ctrl+I)"
+        tr("Advanced filter (Ctrl+I)")
     } else {
         &summary
     };
     let main = ui
         .interact(main_rect, id, Sense::click())
         .on_hover_text(tooltip);
-    main.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Advanced filter"));
+    main.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr("Advanced filter")));
     let arrow = ui.interact(arrow_rect, id.with("arrow"), Sense::click());
-    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Advanced filter options"));
+    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr("Advanced filter options")));
     let shown = if arrow.hovered() || arrow.is_pointer_button_down_on() {
         &arrow
     } else {
@@ -133,19 +134,19 @@ fn branches_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
     for (icon, text, keys, mode) in [
         (
             Icon::BranchLocal,
-            "All branches",
+            tr("All branches"),
             "Ctrl+Shift+A",
             BranchMode::All,
         ),
         (
             Icon::BranchFilter,
-            "Current branch only",
+            tr("Current branch only"),
             "Ctrl+Shift+U",
             BranchMode::Current,
         ),
         (
             Icon::BranchFilter,
-            "Filtered branches",
+            tr("Filtered branches"),
             "Ctrl+Shift+T",
             BranchMode::Filtered,
         ),
@@ -157,9 +158,9 @@ fn branches_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
 
 fn branch_type_menu(ui: &mut Ui, types: &mut BranchTypes) {
     for (text, on) in [
-        ("Local", &mut types.local),
-        ("Remote", &mut types.remote),
-        ("Tag", &mut types.tag),
+        (tr("Local"), &mut types.local),
+        (tr("Remote"), &mut types.remote),
+        (tr("Tag"), &mut types.tag),
     ] {
         if menu_check(ui, text, *on).clicked() {
             *on = !*on;
@@ -172,10 +173,10 @@ fn filter_type_menu(ui: &mut Ui, state: &mut FilterState, actions: &mut Vec<Acti
     let apply = !state.revision_text.trim().is_empty();
     let types = &mut state.types;
     for (text, on) in [
-        ("Commit message", &mut types.message),
-        ("Committer", &mut types.committer),
-        ("Author", &mut types.author),
-        ("Diff contains (SLOW)", &mut types.diff_content),
+        (tr("Commit message"), &mut types.message),
+        (tr("Committer"), &mut types.committer),
+        (tr("Author"), &mut types.author),
+        (tr("Diff contains (SLOW)"), &mut types.diff_content),
     ] {
         if menu_check(ui, text, *on).clicked() {
             *on = !*on;
@@ -208,7 +209,7 @@ fn suggestions(refs: Option<&RefsSnapshot>, types: BranchTypes, typed: &str) -> 
         .map(str::to_owned)
         .collect();
     if names.is_empty() {
-        names.push(NO_RESULTS.to_owned());
+        names.push(tr(NO_RESULTS).to_owned());
     }
     names
 }
@@ -231,13 +232,13 @@ fn text_field(
 ) -> (Response, bool) {
     let (name, tooltip, apply) = match which {
         FilterBox::Branch => (
-            "Branch filter",
-            "Branch filter",
+            tr("Branch filter"),
+            tr("Branch filter"),
             FilterCommand::ApplyBranchText,
         ),
         FilterBox::Revision => (
-            "Revision filter",
-            "Text filter (Ctrl+E)",
+            tr("Revision filter"),
+            tr("Text filter (Ctrl+E)"),
             FilterCommand::ApplyRevisionText,
         ),
     };
@@ -296,8 +297,8 @@ fn filter_box(
     );
     paint_box(ui, rect);
     let (id, list_name) = match which {
-        FilterBox::Branch => ("branch_filter_list", "Branch filter suggestions"),
-        FilterBox::Revision => ("revision_filter_list", "Revision filter history"),
+        FilterBox::Branch => ("branch_filter_list", tr("Branch filter suggestions")),
+        FilterBox::Revision => ("revision_filter_list", tr("Revision filter history")),
     };
     let arrow = combo_arrow(ui, rect, Id::unique(id), list_name);
     let text_rect = Rect::from_min_max(rect.min, pos2(arrow.rect.left(), rect.max.y)).shrink(1.0);
@@ -326,7 +327,7 @@ fn filter_box(
         let picked = items[picked].clone();
         // Picking does not filter: Enter does, as in GE.
         let text = box_text(state, which);
-        if picked == NO_RESULTS {
+        if picked == tr(NO_RESULTS) {
             text.clear();
         } else {
             *text = picked;
@@ -359,25 +360,25 @@ fn overflow_box(
 fn overflow(ui: &mut Ui, state: &mut FilterState, branch_fits: bool, actions: &mut Vec<Action>) {
     if !branch_fits {
         advanced_menu(ui, state, actions);
-        if menu_check(ui, "Show reflog", state.filters.reflog).clicked() {
+        if menu_check(ui, tr("Show reflog"), state.filters.reflog).clicked() {
             command(actions, FilterCommand::ToggleReflog);
             ui.close();
         }
-        submenu(ui, Some(Icon::BranchLocal), "Show branches", |ui| {
+        submenu(ui, Some(Icon::BranchLocal), tr("Show branches"), |ui| {
             branches_menu(ui, actions);
         });
-        overflow_box(ui, state, FilterBox::Branch, "Branches:", actions);
-        submenu(ui, Some(Icon::EditFilter), "Branch type", |ui| {
+        overflow_box(ui, state, FilterBox::Branch, tr("Branches:"), actions);
+        submenu(ui, Some(Icon::EditFilter), tr("Branch type"), |ui| {
             branch_type_menu(ui, &mut state.branch_types);
         });
         menu_separator(ui);
     }
-    overflow_box(ui, state, FilterBox::Revision, "Filter:", actions);
-    submenu(ui, Some(Icon::EditFilter), "Filter type", |ui| {
+    overflow_box(ui, state, FilterBox::Revision, tr("Filter:"), actions);
+    submenu(ui, Some(Icon::EditFilter), tr("Filter type"), |ui| {
         filter_type_menu(ui, state, actions);
     });
     let on = state.filters.first_parent;
-    if menu_check(ui, "Show only first parent", on).clicked() {
+    if menu_check(ui, tr("Show only first parent"), on).clicked() {
         command(actions, FilterCommand::ToggleFirstParent);
         ui.close();
     }
@@ -408,7 +409,7 @@ pub(super) fn filter_strip(
     let enabled = ui.is_enabled();
     if branch_fits {
         advanced_button(ui, state, actions);
-        let tooltip = "Show reflog (Ctrl+Shift+L)";
+        let tooltip = tr("Show reflog (Ctrl+Shift+L)");
         if toggle(ui, Icon::Book, tooltip, state.filters.reflog) {
             command(actions, FilterCommand::ToggleReflog);
         }
@@ -421,9 +422,9 @@ pub(super) fn filter_strip(
         Popup::menu(&button)
             .style(popup_style)
             .show(|ui| branches_menu(ui, actions));
-        filter_label(ui, "Branches:", "Branch filter");
+        filter_label(ui, tr("Branches:"), tr("Branch filter"));
         filter_box(ui, state, FilterBox::Branch, refs, actions);
-        let button = split_button(ui, Icon::EditFilter, None, "Branch type");
+        let button = split_button(ui, Icon::EditFilter, None, tr("Branch type"));
         Popup::menu(&button)
             .style(popup_style)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
@@ -432,14 +433,14 @@ pub(super) fn filter_strip(
     let text_fits = branch_fits && ui.available_width() >= GROUP_TEXT + reserved;
     if text_fits {
         widgets::toolbar_separator(ui);
-        filter_label(ui, "Filter:", "Text filter (Ctrl+E)");
+        filter_label(ui, tr("Filter:"), tr("Text filter (Ctrl+E)"));
         filter_box(ui, state, FilterBox::Revision, refs, actions);
-        let button = split_button(ui, Icon::EditFilter, None, "Filter type");
+        let button = split_button(ui, Icon::EditFilter, None, tr("Filter type"));
         Popup::menu(&button)
             .style(popup_style)
             .show(|ui| filter_type_menu(ui, state, actions));
         let on = state.filters.first_parent;
-        let tooltip = "Show only first parent (Ctrl+Shift+S)";
+        let tooltip = tr("Show only first parent (Ctrl+Shift+S)");
         if toggle(ui, Icon::ShowOnlyFirstParent, tooltip, on) {
             command(actions, FilterCommand::ToggleFirstParent);
         }
@@ -454,7 +455,7 @@ pub(super) fn filter_strip(
         vec2(OVERFLOW_WIDTH, metrics::TOOLBAR_BUTTON_HEIGHT),
     );
     let button = ui.interact(rect, ui.scope_id().with("overflow"), Sense::click());
-    button.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "More toolbar items"));
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr("More toolbar items")));
     let p = palette();
     let hot = enabled && (button.hovered() || button.has_focus());
     let bg = if hot { p.toolbar_hover_bg } else { p.window_bg };

@@ -2,6 +2,7 @@
 
 use egui::Ui;
 use gitext_git::GitTextFile;
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 
 use crate::external_ops::ExternalCommand;
@@ -16,17 +17,17 @@ fn submodule_entries(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
     let entries = [
         (
             Icon::Submodules,
-            "Manage submodules...",
+            tr("Manage submodules..."),
             SubmoduleCommand::Manage,
         ),
         (
             Icon::SubmodulesUpdate,
-            "Update all submodules",
+            tr("Update all submodules"),
             SubmoduleCommand::UpdateAll,
         ),
         (
             Icon::SubmodulesSync,
-            "Synchronize all submodules",
+            tr("Synchronize all submodules"),
             SubmoduleCommand::SynchronizeAll,
         ),
     ];
@@ -39,12 +40,20 @@ fn submodule_entries(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
 }
 
 pub(super) fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
-    if menu_item(ui, Some(Icon::Refresh), "Refresh", Some("F5"), has_repo).clicked() {
+    if menu_item(ui, Some(Icon::Refresh), tr("Refresh"), Some("F5"), has_repo).clicked() {
         actions.push(Action::Refresh);
         ui.close();
     }
     let icon = Some(Icon::FileExplorer);
-    if menu_item(ui, icon, "File Explorer", Some("Ctrl+Shift+O"), has_repo).clicked() {
+    if menu_item(
+        ui,
+        icon,
+        tr("File Explorer"),
+        Some("Ctrl+Shift+O"),
+        has_repo,
+    )
+    .clicked()
+    {
         actions.push(Action::External(ExternalCommand::FileExplorer(None)));
         ui.close();
     }
@@ -58,19 +67,19 @@ pub(super) fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Act
     let edit = |file| UpkeepCommand::Edit(Edited::File(file));
     let ignore = Some(Icon::EditGitIgnore);
     let entries = [
-        (ignore, "Edit .gitignore", edit(GitTextFile::GitIgnore)),
+        (ignore, tr("Edit .gitignore"), edit(GitTextFile::GitIgnore)),
         (
             None,
-            "Edit .git/info/exclude",
+            tr("Edit .git/info/exclude"),
             edit(GitTextFile::InfoExclude),
         ),
         (
             None,
-            "Edit .gitattributes",
+            tr("Edit .gitattributes"),
             edit(GitTextFile::GitAttributes),
         ),
-        (None, "Edit .mailmap", edit(GitTextFile::MailMap)),
-        (None, "Sparse Working Copy", UpkeepCommand::Sparse),
+        (None, tr("Edit .mailmap"), edit(GitTextFile::MailMap)),
+        (None, tr("Sparse Working Copy"), UpkeepCommand::Sparse),
     ];
     for (icon, text, command) in entries {
         upkeep_item(ui, icon, text, has_repo, command, actions);
@@ -82,13 +91,13 @@ pub(super) fn repository_menu(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Act
     upkeep_item(
         ui,
         icon,
-        "Repository settings...",
+        tr("Repository settings..."),
         has_repo,
         settings,
         actions,
     );
     menu_separator(ui);
-    if menu_item(ui, None, "Close (go to Dashboard)", None, has_repo).clicked() {
+    if menu_item(ui, None, tr("Close (go to Dashboard)"), None, has_repo).clicked() {
         actions.push(Action::CloseRepo);
         ui.close();
     }
@@ -113,29 +122,29 @@ fn upkeep_item(
 fn maintenance(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
     let icon = Some(Icon::Maintenance);
     if !has_repo {
-        disabled_submenu(ui, icon, "Git maintenance");
+        disabled_submenu(ui, icon, tr("Git maintenance"));
         return;
     }
-    submenu(ui, icon, "Git maintenance", |ui| {
+    submenu(ui, icon, tr("Git maintenance"), |ui| {
         let entries = [
             (
                 Icon::CompressGitDatabase,
-                "Compress git database",
+                tr("Compress git database"),
                 UpkeepCommand::Compress,
             ),
             (
                 Icon::RecoverLostObjects,
-                "Recover lost objects...",
+                tr("Recover lost objects..."),
                 UpkeepCommand::LostObjects,
             ),
             (
                 Icon::DeleteIndexLock,
-                "Delete index.lock",
+                tr("Delete index.lock"),
                 UpkeepCommand::DeleteIndexLock,
             ),
             (
                 Icon::EditGitConfig,
-                "Edit .git/config",
+                tr("Edit .git/config"),
                 UpkeepCommand::Edit(Edited::Config),
             ),
         ];

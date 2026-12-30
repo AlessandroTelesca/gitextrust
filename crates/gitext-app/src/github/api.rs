@@ -5,6 +5,7 @@
 
 mod pulls;
 
+use gitext_i18n::{tr, trf};
 use serde_json::{Value, json};
 
 pub(crate) use pulls::{Discussion, Entry, NewPullRequest, PullRequest};
@@ -74,12 +75,12 @@ impl Failure {
             Error::Cancelled => {
                 return Self {
                     kind: Kind::Cancelled,
-                    text: "Cancelled.".to_owned(),
+                    text: tr("Cancelled.").to_owned(),
                 };
             }
-            Error::Timeout => "GitHub did not answer in time.".to_owned(),
-            Error::Network(why) => format!("Could not reach GitHub: {why}"),
-            other => format!("GitHub could not be asked: {other}."),
+            Error::Timeout => tr("GitHub did not answer in time.").to_owned(),
+            Error::Network(why) => trf("Could not reach GitHub: {0}", &[&why]),
+            other => trf("GitHub could not be asked: {0}.", &[&other]),
         };
         Self::other(text)
     }
@@ -280,7 +281,7 @@ impl Api {
 
     /// The repositories of another account.
     pub(crate) fn user_repositories(&self, user: &str) -> Result<Listed<Repository>, Failure> {
-        let not_found = || Failure::other("User not found!");
+        let not_found = || Failure::other(tr("User not found!"));
         if !remotes::valid_owner(user) {
             return Err(not_found());
         }
@@ -319,7 +320,7 @@ impl Api {
 }
 
 fn unreadable() -> Failure {
-    Failure::other("GitHub's answer could not be read.")
+    Failure::other(tr("GitHub's answer could not be read."))
 }
 
 fn json_of(answer: &Response) -> Result<Value, Failure> {
@@ -348,7 +349,7 @@ fn refusal(answer: &Response, now: i64) -> Failure {
     let said = if message.is_empty() {
         String::new()
     } else {
-        format!(" GitHub says: {message}")
+        trf(" GitHub says: {0}", &[&message])
     };
     let status = answer.status;
     let used_up = answer.header("x-ratelimit-remaining") == Some("0");
@@ -359,22 +360,36 @@ fn refusal(answer: &Response, now: i64) -> Failure {
         let reset = || number(answer.header("x-ratelimit-reset")).filter(|_| used_up);
         let seconds = number(after).or_else(|| reset().map(|reset| reset - now));
         let when = match seconds {
-            Some(seconds) if seconds > 60 => format!("in {} minutes", (seconds + 59) / 60),
-            _ => "in a minute".to_owned(),
+            Some(seconds) if seconds > 60 => trf("in {0} minutes", &[&((seconds + 59) / 60)]),
+            _ => tr("in a minute").to_owned(),
         };
-        return Failure::other(format!(
-            "GitHub's rate limit is reached. Try again {when}.{said}"
+        return Failure::other(trf(
+            "GitHub's rate limit is reached. Try again {0}.{1}",
+            &[&when, &said],
         ));
     }
     let text = match status {
-        401 => format!("GitHub refused the token: it is wrong, expired or revoked.{said}"),
-        403 if answer.header("x-github-sso").is_some() => format!(
-            "The organisation wants the token to be authorised for single sign-on (on \
-             GitHub's token page, \"Configure SSO\").{said}"
+        401 => trf(
+            "GitHub refused the token: it is wrong, expired or revoked.{0}",
+            &[&said],
         ),
-        403 => format!("GitHub does not allow this; check the scopes of the token.{said}"),
-        404 => format!("GitHub has nothing there, or the token may not see it.{said}"),
-        406 => format!("GitHub does not send this, it may be too large.{said}"),
+        403 if answer.header("x-github-sso").is_some() => trf(
+            "The organisation wants the token to be authorised for single sign-on (on \
+             GitHub's token page, \"Configure SSO\").{0}",
+            &[&said],
+        ),
+        403 => trf(
+            "GitHub does not allow this; check the scopes of the token.{0}",
+            &[&said],
+        ),
+        404 => trf(
+            "GitHub has nothing there, or the token may not see it.{0}",
+            &[&said],
+        ),
+        406 => trf(
+            "GitHub does not send this, it may be too large.{0}",
+            &[&said],
+        ),
         422 => {
             let detail = |e: &Value| {
                 let text = line(&e["message"]);
@@ -392,9 +407,9 @@ fn refusal(answer: &Response, now: i64) -> Failure {
                 .map(|all| all.iter().take(5).map(detail).collect())
                 .unwrap_or_default();
             let details = details.join("; ");
-            format!("GitHub did not accept this.{said} {details}")
+            trf("GitHub did not accept this.{0} {1}", &[&said, &details])
         }
-        status => format!("GitHub answered with status {status}.{said}"),
+        status => trf("GitHub answered with status {0}.{1}", &[&status, &said]),
     };
     Failure {
         kind: if status == 401 {

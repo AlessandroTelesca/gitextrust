@@ -1,5 +1,6 @@
 //! Jenkins: the builds of one or more jobs, with their commits and test results.
 
+use gitext_i18n::{tr, trf};
 use std::collections::HashMap;
 
 use regex::Regex;
@@ -154,7 +155,7 @@ impl Jenkins {
     pub(super) fn new(setup: &Setup<'_>) -> Result<Self, Fail> {
         let address = with_scheme(setup.address);
         if address.is_empty() {
-            return Err(Fail::Other("the server URL is not set".to_owned()));
+            return Err(Fail::Other(tr("the server URL is not set").to_owned()));
         }
         let mut headers = Vec::new();
         match setup.login {
@@ -167,7 +168,9 @@ impl Jenkins {
         let ignore = match setup.settings.get(JENKINS_IGNORE).trim() {
             "" => None,
             pattern => Some(Regex::new(pattern).map_err(|_| {
-                Fail::Other("\"Ignore build for branch\" is not a regular expression".to_owned())
+                Fail::Other(
+                    tr("\"Ignore build for branch\" is not a regular expression").to_owned(),
+                )
             })?),
         };
         let jobs = setup
@@ -238,9 +241,9 @@ impl Adapter for Jenkins {
             match Self::job(&self.server, self.ignore.as_ref(), job, &mut shown, emit) {
                 Ok(job_running) => running |= job_running,
                 Err(Fail::NotFound(_)) => {
-                    failed = Some(Fail::NotFound(format!(
-                        "there is no job \"{}\" on the server (404)",
-                        job.name
+                    failed = Some(Fail::NotFound(trf(
+                        "there is no job \"{0}\" on the server (404)",
+                        &[&job.name],
                     )));
                 }
                 Err(fail) => return Err(fail),

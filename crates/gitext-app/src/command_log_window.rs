@@ -2,6 +2,7 @@
 //! program started, the newest last, and everything about the selected one below. Its
 //! "Command cache" tab is not ported: each repository view has a cache of its own.
 
+use gitext_i18n::tr;
 use std::time::{Duration, UNIX_EPOCH};
 
 use egui::{
@@ -150,7 +151,7 @@ impl LogWindow {
             .show_separator_line(false)
             .frame(Frame::NONE.fill(p.control_bg).inner_margin(Margin::same(4)))
             .show(ui, |ui| {
-                ui.checkbox(&mut self.wrap, "Word wrap");
+                ui.checkbox(&mut self.wrap, tr("Word wrap"));
             });
         Panel::bottom("command_log_detail")
             .resizable(true)
@@ -208,12 +209,12 @@ impl LogWindow {
                     picked = Some(row);
                 }
                 context_menu(&response, |ui| {
-                    let copy = "Copy full command line";
+                    let copy = tr("Copy full command line");
                     if menu_item(ui, None, copy, Some("Ctrl+C"), true).clicked() {
                         ui.ctx().copy_text(command_line(entry));
                         ui.close();
                     }
-                    if menu_item(ui, None, "Clear", Some("Ctrl+L"), true).clicked() {
+                    if menu_item(ui, None, tr("Clear"), Some("Ctrl+L"), true).clicked() {
                         action = Some(());
                         ui.close();
                     }

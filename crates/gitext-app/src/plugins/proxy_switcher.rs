@@ -4,6 +4,7 @@
 
 use egui::{Context, Ui, vec2};
 use gitext_git::{ConfigLevel, GitRunner, read_git_config, redact_proxy, set_git_config};
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
 
@@ -115,14 +116,14 @@ fn proxy_value(prefs: &ProxyPrefs) -> String {
 pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
     let prefs = &mut settings.proxy;
     let mut enter = false;
-    group(ui, "Proxy Switcher", |ui| {
+    group(ui, tr("Proxy Switcher"), |ui| {
         // A password typed into the address is not to be read off the screen either.
         let hidden_host = redact_proxy(&prefs.host) != prefs.host.as_str();
         for (caption, text, secret) in [
-            ("Username", &mut prefs.username, false),
-            ("Password", &mut prefs.password, true),
-            ("HTTP proxy", &mut prefs.host, hidden_host),
-            ("HTTP proxy port", &mut prefs.port, false),
+            (tr("Username"), &mut prefs.username, false),
+            (tr("Password"), &mut prefs.password, true),
+            (tr("HTTP proxy"), &mut prefs.host, hidden_host),
+            (tr("HTTP proxy port"), &mut prefs.port, false),
         ] {
             labeled(ui, caption, 150.0, |ui, label| {
                 let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
@@ -133,10 +134,10 @@ pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
             });
         }
     });
-    ui.label(
+    ui.label(tr(
         "The password is stored in plain text: here in the program's settings, and in git's \
          configuration once the proxy is set.",
-    );
+    ));
     enter
 }
 
@@ -184,7 +185,7 @@ impl ProxyWindow {
                 };
                 self.global = shown(config.values(ConfigLevel::Global, KEY).last().copied());
             }
-            Err(e) => self.error = Some(format!("Cannot read the git configuration:\n{e}")),
+            Err(e) => self.error = Some(trf("Cannot read the git configuration:\n{0}", &[&e])),
         }
     }
 
@@ -203,12 +204,12 @@ impl ProxyWindow {
 impl PluginWindow for ProxyWindow {
     fn show(&mut self, ctx: &Context, _: bool) -> Outcome {
         let mut outcome = Outcome::default();
-        let title = PluginId::ProxySwitcher.plugin().name;
+        let title = tr(PluginId::ProxySwitcher.plugin().name);
         let mut write = None;
         let ((), close) = dialogs::dialog(ctx, "proxy_switcher", title, 420.0, |ui| {
             for (caption, value) in [
-                ("Local http.proxy:", &self.local),
-                ("Global http.proxy:", &self.global),
+                (tr("Local http.proxy:"), &self.local),
+                (tr("Global http.proxy:"), &self.global),
             ] {
                 labeled(ui, caption, 130.0, |ui, label| {
                     let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
@@ -219,13 +220,13 @@ impl PluginWindow for ProxyWindow {
             }
             ui.add_enabled(
                 self.in_repository,
-                egui::Checkbox::new(&mut self.globally, "Apply globally"),
+                egui::Checkbox::new(&mut self.globally, tr("Apply globally")),
             );
             if !self.configured {
-                ui.label(
+                ui.label(tr(
                     "There is no proxy configured. Please set the proxy host in the plugin \
                      settings.",
-                );
+                ));
             }
             ui.label("git stores the address, password included, in plain text.");
             if let Some(error) = &self.error {
@@ -235,18 +236,18 @@ impl PluginWindow for ProxyWindow {
             ui.horizontal(|ui| {
                 let size = vec2(100.0, metrics::DIALOG_BUTTON_HEIGHT);
                 if ui
-                    .add(egui::Button::new("Plugin settings...").min_size(size))
+                    .add(egui::Button::new(tr("Plugin settings...")).min_size(size))
                     .clicked()
                 {
                     outcome.close = true;
                     outcome.then = Some(PluginCommand::Settings(Some(PluginId::ProxySwitcher)));
                 }
-                let set = egui::Button::new("Set proxy").min_size(size);
+                let set = egui::Button::new(tr("Set proxy")).min_size(size);
                 if ui.add_enabled(self.configured, set).clicked() {
                     write = Some(true);
                 }
                 if ui
-                    .add(egui::Button::new("Unset proxy").min_size(size))
+                    .add(egui::Button::new(tr("Unset proxy")).min_size(size))
                     .clicked()
                 {
                     write = Some(false);

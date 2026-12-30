@@ -4,6 +4,7 @@
 //! newly finished ones. A failure makes the pause longer, up to an hour; a refused login stops
 //! it until the user gives another one.
 
+use gitext_i18n::trf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -85,7 +86,7 @@ impl Watcher {
                 };
                 run(&spec, &poked, &tokens.0, &tokens.1, &tell);
             })
-            .map_err(|e| format!("Cannot start a thread: {e}"))?;
+            .map_err(|e| trf("Cannot start a thread: {0}", &[&e]))?;
         Ok(Self {
             news,
             poke,

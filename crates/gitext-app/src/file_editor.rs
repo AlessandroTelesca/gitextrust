@@ -8,6 +8,7 @@
 //! Where this differs from GE: all five have "Save" and "Cancel", no newline is added at the end
 //! of the file, and `.git/config` is only saved if git can read it.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Key, Modifiers, ScrollArea, TextEdit, Ui, vec2};
@@ -84,13 +85,13 @@ const IGNORE_GENERATE_URL: &str = "https://www.gitignore.io/";
 /// Read the file at `path` for an editor. A repository can bring a link to anything: only a file
 /// of a reasonable size is read.
 pub(crate) fn read_editable(path: &Path) -> Result<TextFile, String> {
-    let refused = |why: &str| Err(format!("Cannot open {}: {why}", path.display()));
+    let refused = |why: &str| Err(trf("Cannot open {0}: {1}", &[&path.display(), &why]));
     match std::fs::metadata(path) {
-        Ok(meta) if !meta.is_file() => return refused("it is not a regular file."),
-        Ok(meta) if meta.len() > SIZE_LIMIT => return refused("it is too large to edit here."),
+        Ok(meta) if !meta.is_file() => return refused(tr("it is not a regular file.")),
+        Ok(meta) if meta.len() > SIZE_LIMIT => return refused(tr("it is too large to edit here.")),
         _ => {}
     }
-    read_text_file(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))
+    read_text_file(path).map_err(|e| trf("Cannot open {0}: {1}", &[&path.display(), &e]))
 }
 
 /// What comes after a save.
@@ -160,7 +161,7 @@ impl FileEditor {
     }
 
     fn title(&self) -> String {
-        format!("Edit {}", self.what.name())
+        trf("Edit {0}", &[&self.what.name()])
     }
 
     fn dirty(&self) -> bool {
@@ -193,14 +194,14 @@ impl FileEditor {
         let out = self
             .runner
             .run_with_input(["config", "--file", "-", "--list"], bytes)
-            .map_err(|e| format!("Cannot check the file, it was not saved: {e}"))?;
+            .map_err(|e| trf("Cannot check the file, it was not saved: {0}", &[&e]))?;
         if out.success() {
             Ok(())
         } else {
-            Err(format!(
+            Err(trf(
                 "Not saved: git cannot read this configuration, and the repository would be \
-                 unusable with it.\n\n{}",
-                out.stderr_lossy()
+                 unusable with it.\n\n{0}",
+                &[&out.stderr_lossy()],
             ))
         }
     }
@@ -237,9 +238,9 @@ impl FileEditor {
             }
             Ok(SaveOutcome::ChangedOnDisk(now)) => self.ask = Some(Ask::Changed(now, after)),
             Err(e) => {
-                self.error = Some(format!(
-                    "Failed to save {}. Check if the file is accessible.\n\n{e}",
-                    self.what.name()
+                self.error = Some(trf(
+                    "Failed to save {0}. Check if the file is accessible.\n\n{1}",
+                    &[&self.what.name(), &e],
                 ));
             }
         }
@@ -292,10 +293,9 @@ impl FileEditor {
             if let Some(target) = &self.base.symlink_target {
                 ui.horizontal_wrapped(|ui| {
                     ui.add(icons::image(ui.ctx(), Icon::Warning));
-                    ui.label(format!(
-                        "{} is a link to {}. Saving writes there.",
-                        self.what.name(),
-                        target.display()
+                    ui.label(trf(
+                        "{0} is a link to {1}. Saving writes there.",
+                        &[&self.what.name(), &target.display()],
                     ));
                 });
             }
@@ -318,23 +318,23 @@ impl FileEditor {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if self.what.ignores().is_some() {
-                    if button(ui, "Add default ignores", 140.0) {
+                    if button(ui, tr("Add default ignores"), 140.0) {
                         self.add_defaults();
                     }
-                    let add = egui::Button::new("Add pattern")
+                    let add = egui::Button::new(tr("Add pattern"))
                         .min_size(vec2(110.0, metrics::DIALOG_BUTTON_HEIGHT));
                     let response = ui.add_enabled(!self.bare, add);
                     if response.clicked() {
                         save = Some(After::AddPattern);
                     }
-                    response.on_disabled_hover_text(crate::bare::REASON);
+                    response.on_disabled_hover_text(tr(crate::bare::REASON));
                 }
                 let buttons = 2.0 * 84.0 + 2.0 * ui.spacing().item_spacing.x;
                 ui.add_space((ui.available_width() - buttons).max(0.0));
-                if button(ui, "Cancel", 84.0) {
+                if button(ui, tr("Cancel"), 84.0) {
                     close = true;
                 }
-                if button(ui, "Save", 84.0) {
+                if button(ui, tr("Save"), 84.0) {
                     save = Some(After::Close);
                 }
             });
@@ -375,7 +375,7 @@ impl FileEditor {
                     .frame(egui::Frame::NONE)
                     .desired_rows(rows)
                     .desired_width(f32::INFINITY);
-                let name = format!("Content of {}", self.what.name());
+                let name = trf("Content of {0}", &[&self.what.name()]);
                 let response = ui.add(field).accessible_name(name);
                 if std::mem::take(&mut self.focus) {
                     response.request_focus();
@@ -391,18 +391,25 @@ impl FileEditor {
             .auto_shrink([false, false]);
         widgets::scroll_area(ui, area, |ui| {
             let text = match self.what {
-                Edited::File(GitTextFile::GitAttributes) => ATTRIBUTES_HELP.to_owned(),
-                Edited::File(GitTextFile::MailMap) => MAILMAP_HELP.to_owned(),
-                _ => format!("{IGNORE_HELP}\n{}", DEFAULT_IGNORE_PATTERNS.join("\n")),
+                Edited::File(GitTextFile::GitAttributes) => tr(ATTRIBUTES_HELP).to_owned(),
+                Edited::File(GitTextFile::MailMap) => tr(MAILMAP_HELP).to_owned(),
+                _ => format!(
+                    "{}\n{}",
+                    tr(IGNORE_HELP),
+                    DEFAULT_IGNORE_PATTERNS.join("\n")
+                ),
             };
             ui.add(egui::Label::new(text).wrap());
         });
         if self.what.ignores().is_some() {
             let ctx = ui.ctx().clone();
-            if ui.link("Generate a custom ignore file for git").clicked() {
+            if ui
+                .link(tr("Generate a custom ignore file for git"))
+                .clicked()
+            {
                 open_url(&ctx, IGNORE_GENERATE_URL);
             }
-            if ui.link("Example ignore patterns").clicked() {
+            if ui.link(tr("Example ignore patterns")).clicked() {
                 open_url(&ctx, IGNORE_PATTERNS_URL);
             }
         }
@@ -444,34 +451,39 @@ impl FileEditor {
         }
         let Some(ask) = &self.ask else { return };
         let name = self.what.name();
-        let yes_no_cancel = [("Yes", true), ("No", true), ("Cancel", true)];
+        let yes_no_cancel = [(tr("Yes"), true), (tr("No"), true), (tr("Cancel"), true)];
         let (title, text, icon, buttons, default) = match ask {
             Ask::Unsaved => (
-                "Save changes?",
-                format!("Save changes to {name}?"),
+                tr("Save changes?"),
+                trf("Save changes to {0}?", &[&name]),
                 Icon::Information,
                 yes_no_cancel,
                 0,
             ),
             Ask::Changed(..) => (
-                "File changed on disk",
-                format!(
-                    "{name} was changed on disk since it was opened.\n\nOverwrite it with your \
-                     text, or reload it and lose your changes?"
+                tr("File changed on disk"),
+                trf(
+                    "{0} was changed on disk since it was opened.\n\nOverwrite it with your \
+                     text, or reload it and lose your changes?",
+                    &[&name],
                 ),
                 Icon::Warning,
-                [("Overwrite", true), ("Reload", true), ("Cancel", true)],
+                [
+                    (tr("Overwrite"), true),
+                    (tr("Reload"), true),
+                    (tr("Cancel"), true),
+                ],
                 2,
             ),
             Ask::Outside(target, _) => (
-                "Save through a link?",
-                format!(
-                    "{name} is a link that leads out of the repository's files, to\n\n{}\n\nOverwrite \
+                tr("Save through a link?"),
+                trf(
+                    "{0} is a link that leads out of the repository's files, to\n\n{1}\n\nOverwrite \
                      that file?",
-                    target.display()
+                    &[&name, &target.display()],
                 ),
                 Icon::Warning,
-                [("Yes", true), ("No", true), ("Cancel", true)],
+                [(tr("Yes"), true), (tr("No"), true), (tr("Cancel"), true)],
                 2,
             ),
         };
@@ -506,7 +518,7 @@ fn warning(ui: &mut Ui) {
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            error_line(ui, WARNING);
+            error_line(ui, tr(WARNING));
         });
     ui.add_space(4.0);
 }

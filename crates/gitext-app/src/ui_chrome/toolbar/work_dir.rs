@@ -1,5 +1,6 @@
 //! The working directory button and its drop-down.
 
+use gitext_i18n::tr;
 use std::path::PathBuf;
 
 use egui::{Popup, Ui};
@@ -48,7 +49,7 @@ fn work_dir_dropdown(
     if !recent.is_empty() {
         menu_separator(ui);
     }
-    if menu_item(ui, Some(Icon::FolderOpen), "Open...", None, true).clicked() {
+    if menu_item(ui, Some(Icon::FolderOpen), tr("Open..."), None, true).clicked() {
         actions.push(Action::OpenDialog);
         ui.close();
     }

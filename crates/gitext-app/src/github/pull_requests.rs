@@ -4,6 +4,7 @@
 //! The discussion is shown as the plain text it was written as: nothing of it is rendered, and
 //! nothing it names is loaded.
 
+use gitext_i18n::{tr, trf};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
@@ -109,9 +110,10 @@ fn fetch_branch(
         .is_ok_and(|r| !r.success() && r.output_log.contains("[rejected]"));
     let mut done = Done::of(result);
     if rejected {
-        done.error = Some(format!(
-            "The local branch {local} has commits that the branch of the pull request lacks \
-             (yours, or it was force pushed). Rename or delete it, then fetch again."
+        done.error = Some(trf(
+            "The local branch {0} has commits that the branch of the pull request lacks \
+             (yours, or it was force pushed). Rename or delete it, then fetch again.",
+            &[&local],
         ));
     }
     done
@@ -146,17 +148,16 @@ fn add_and_fetch(
         let same = hosted::hosted(there, configured.as_deref(), &from.hosts)
             .is_some_and(|h| h.slug.is(&from.slug));
         if !same {
-            return Done::failed(format!(
-                "ERROR: Remote with name {name} already exists but it points to a different \
-                 repository!\nDetails: Is {} expected {}",
-                redact_passwords(&there.fetch_url),
-                from.url
+            return Done::failed(trf(
+                "ERROR: Remote with name {0} already exists but it points to a different \
+                 repository!\nDetails: Is {1} expected {2}",
+                &[&name, &redact_passwords(&there.fetch_url), &from.url],
             ));
         }
     } else if let Err(e) = add_remote(git, name, &from.url, None) {
-        return Done::failed(format!(
-            "Could not add remote with name {name} and URL {}\n{e}",
-            from.url
+        return Done::failed(trf(
+            "Could not add remote with name {0} and URL {1}\n{2}",
+            &[&name, &from.url, &e],
         ));
     }
     let local = format!("{name}/{}", from.branch);
@@ -165,7 +166,7 @@ fn add_and_fetch(
         let target = CheckoutTarget::Local(local);
         if let Err(e) = checkout(git, &target, LocalChanges::Keep, false) {
             done.success = false;
-            done.error = Some(format!("Could not check out the branch: {e}"));
+            done.error = Some(trf("Could not check out the branch: {0}", &[&e]));
         }
     }
     done
@@ -270,7 +271,7 @@ impl PullRequests {
                     .iter()
                     .position(|r| Some(&r.name) == preferred.as_ref());
                 if remotes.hosted.is_empty() {
-                    self.list_error = Some(NO_REMOTE.to_owned());
+                    self.list_error = Some(tr(NO_REMOTE).to_owned());
                 }
                 self.remotes = Some(remotes);
                 self.choose_remote(at.unwrap_or(0));
@@ -305,7 +306,7 @@ impl PullRequests {
             }
             Some(Err(failure)) => {
                 if let Some(why) = self.failed(ctx, env, failure) {
-                    self.list_error = Some(format!("Failed to fetch pull data!\n{why}"));
+                    self.list_error = Some(trf("Failed to fetch pull data!\n{0}", &[&why]));
                 }
             }
         }
@@ -317,7 +318,7 @@ impl PullRequests {
             }
             Some(Err(failure)) => {
                 if let Some(why) = self.failed(ctx, env, failure) {
-                    self.discussion_error = Some(format!("Could not load discussion!\n{why}"));
+                    self.discussion_error = Some(trf("Could not load discussion!\n{0}", &[&why]));
                 }
             }
         }
@@ -326,7 +327,7 @@ impl PullRequests {
             Some(Ok(files)) => self.files = Some(files),
             Some(Err(failure)) => {
                 if let Some(why) = self.failed(ctx, env, failure) {
-                    self.diff_error = Some(format!("Failed to load diff data!\n{why}"));
+                    self.diff_error = Some(trf("Failed to load diff data!\n{0}", &[&why]));
                 }
             }
         }
@@ -368,9 +369,9 @@ impl PullRequests {
                 }
                 Err(failure) => {
                     let what = if posted {
-                        "Failed to post discussion item!"
+                        tr("Failed to post discussion item!")
                     } else {
-                        "Failed to close pull request!"
+                        tr("Failed to close pull request!")
                     };
                     if let Some(why) = self.failed(ctx, env, failure) {
                         let of = change.slug.full_name();
@@ -412,7 +413,7 @@ impl PullRequests {
                 let diff = api.pull_request_diff(&slug, number)?;
                 let document = parse_patch_document(&diff);
                 if document.files.is_empty() && !diff.trim_ascii().is_empty() {
-                    return Err(Failure::other("Error: Unable to understand patch"));
+                    return Err(Failure::other(tr("Error: Unable to understand patch")));
                 }
                 Ok(PatchFiles::new(document))
             }));
@@ -421,26 +422,26 @@ impl PullRequests {
 
     /// The address and branch of where the pull request comes from, or why they cannot be had.
     fn source(&self) -> Result<(String, Slug, String), &'static str> {
-        let pull_request = self.pull_request().ok_or("No pull request is selected.")?;
-        let repository = pull_request
-            .head
-            .repository
-            .as_ref()
-            .ok_or("The repository the pull request comes from was deleted.")?;
+        let pull_request = self
+            .pull_request()
+            .ok_or(tr("No pull request is selected."))?;
+        let repository = pull_request.head.repository.as_ref().ok_or(tr(
+            "The repository the pull request comes from was deleted.",
+        ))?;
         let branch = pull_request
             .head
             .branch
             .clone()
-            .ok_or("The name of the pull request's branch cannot be used.")?;
+            .ok_or(tr("The name of the pull request's branch cannot be used."))?;
         // As GE: with the protocol of the remote of the current branch.
         let https = self
             .remotes
             .as_ref()
             .and_then(|r| r.preferred())
             .is_some_and(|r| r.https);
-        let url = repository
-            .url(!https)
-            .ok_or("GitHub sent no address of the repository that can be used.")?;
+        let url = repository.url(!https).ok_or(tr(
+            "GitHub sent no address of the repository that can be used.",
+        ))?;
         Ok((url, repository.slug.clone(), branch))
     }
 
@@ -449,7 +450,7 @@ impl PullRequests {
         let author = self.pull_request().map_or("", |p| p.author.as_str());
         remotes::valid_owner(author)
             .then(|| author.to_owned())
-            .ok_or_else(|| format!("\"{author}\" cannot be the name of a remote."))
+            .ok_or_else(|| trf("\"{0}\" cannot be the name of a remote.", &[&author]))
     }
 
     fn run_git(&mut self, ctx: &Context, what: &Git) {
@@ -467,7 +468,7 @@ impl PullRequests {
                     format!("git fetch --no-tags {url} refs/heads/{branch}:refs/heads/{local}");
                 self.checking_out = false;
                 self.jobs
-                    .start(ctx, "Fetch", &command, move |context, emit| {
+                    .start(ctx, tr("Fetch"), &command, move |context, emit| {
                         fetch_branch(&git, &url, &branch, &local, &context, emit)
                     })
             }
@@ -487,7 +488,7 @@ impl PullRequests {
                 };
                 self.checking_out = check_out;
                 self.jobs
-                    .start(ctx, "Fetch", &command, move |context, emit| {
+                    .start(ctx, tr("Fetch"), &command, move |context, emit| {
                         add_and_fetch(&git, &from, &context, emit)
                     })
             }
@@ -504,7 +505,7 @@ impl PullRequests {
         let names: Vec<String> = remotes.hosted.iter().map(|r| r.slug.full_name()).collect();
         let mut chosen = self.remote;
         ui.horizontal(|ui| {
-            let label = ui.label("Choose repository:");
+            let label = ui.label(tr("Choose repository:"));
             egui::ComboBox::from_id_salt("github_pr_remote")
                 .width((ui.available_width() - 8.0).min(260.0))
                 .truncate()
@@ -530,7 +531,7 @@ impl PullRequests {
                 if self.list_task.is_some() || self.reading.is_some() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Loading...");
+                        ui.label(tr("Loading..."));
                     });
                 }
             });
@@ -539,12 +540,12 @@ impl PullRequests {
         let wide = ui.available_width() >= 540.0;
         let mut columns = vec![
             column("#", 40.0),
-            column("Heading", 0.0),
-            column("By", if wide { 80.0 } else { 70.0 }),
-            column("Created", if wide { 122.0 } else { 74.0 }),
+            column(tr("Heading"), 0.0),
+            column(tr("By"), if wide { 80.0 } else { 70.0 }),
+            column(tr("Created"), if wide { 122.0 } else { 74.0 }),
         ];
         if wide {
-            columns.push(column("Will be fetched to branch", 150.0));
+            columns.push(column(tr("Will be fetched to branch"), 150.0));
         }
         let items = &list.items;
         let selected = self.selected;
@@ -601,7 +602,7 @@ impl PullRequests {
         let ready = free && source.is_ok();
         let fetch = ui.add_enabled(
             ready,
-            egui::Button::new("Fetch to pr/ branch").min_size(size),
+            egui::Button::new(tr("Fetch to pr/ branch")).min_size(size),
         );
         if fetch.clicked() {
             self.run_git(ui.ctx(), &Git::Fetch);
@@ -611,7 +612,7 @@ impl PullRequests {
         }
         let add = ui.add_enabled(
             free && author.is_ok(),
-            egui::Button::new("Add remote and fetch").min_size(size),
+            egui::Button::new(tr("Add remote and fetch")).min_size(size),
         );
         if add.clicked() {
             self.run_git(ui.ctx(), &Git::AddRemote);
@@ -621,7 +622,10 @@ impl PullRequests {
         }
         let open = self.pull_request().is_some() && self.closing.is_none();
         if ui
-            .add_enabled(open, egui::Button::new("Close pull request").min_size(size))
+            .add_enabled(
+                open,
+                egui::Button::new(tr("Close pull request")).min_size(size),
+            )
             .clicked()
             && let (Some(slug), Some(number), Some(api)) = (
                 self.slug().cloned(),
@@ -647,7 +651,7 @@ impl PullRequests {
         if let Some(why) = self.list_error.clone() {
             error_line(ui, &why);
             if self.remotes.as_ref().is_some_and(|r| !r.hosted.is_empty())
-                && ui.button("Try again").clicked()
+                && ui.button(tr("Try again")).clicked()
             {
                 self.reset_list();
             }
@@ -668,15 +672,15 @@ impl PullRequests {
         }
         if let Some(list) = &self.list {
             if list.items.is_empty() {
-                ui.label("There are no open pull requests.");
+                ui.label(tr("There are no open pull requests."));
             } else if list.more {
-                ui.label(format!("Only the first {} are listed.", list.items.len()));
+                ui.label(trf("Only the first {0} are listed.", &[&list.items.len()]));
             }
         }
         if self.closing.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Closing the pull request...");
+                ui.label(tr("Closing the pull request..."));
             });
         }
         if let Some(why) = &self.error {
@@ -687,16 +691,16 @@ impl PullRequests {
     fn diffs(&mut self, ui: &mut Ui, height: f32) {
         if let Some(why) = self.diff_error.clone() {
             error_line(ui, &why);
-            if ui.button("Try again").clicked() {
+            if ui.button(tr("Try again")).clicked() {
                 self.diff_error = None;
             }
         }
         match &mut self.files {
             Some(files) if files.is_empty() => {
-                ui.label("The pull request changes no file.");
+                ui.label(tr("The pull request changes no file."));
             }
             Some(files) => files.show(ui, "github_pr_files", (height * 0.3).clamp(60.0, 130.0)),
-            None if self.diff_task.is_some() => note(ui, "Loading…"),
+            None if self.diff_task.is_some() => note(ui, tr("Loading…")),
             None => {}
         }
     }
@@ -723,7 +727,7 @@ impl PullRequests {
                             discussion_entry(ui, entry);
                         }
                         if discussion.more {
-                            ui.label("There are more commits or comments on GitHub.");
+                            ui.label(tr("There are more commits or comments on GitHub."));
                         }
                         if std::mem::take(&mut self.scroll_to_end) {
                             ui.scroll_to_cursor(Some(Align::BOTTOM));
@@ -732,13 +736,13 @@ impl PullRequests {
                     None if self.discussion_task.is_some() => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Loading...");
+                            ui.label(tr("Loading..."));
                         });
                     }
                     None => {}
                 });
             });
-        let label = ui.label("Comment:");
+        let label = ui.label(tr("Comment:"));
         widgets::scroll_area(
             ui,
             ScrollArea::vertical()
@@ -759,7 +763,7 @@ impl PullRequests {
                 && self.posting.is_none()
                 && self.pull_request().is_some();
             if ui
-                .add_enabled(ready, egui::Button::new("Post comment"))
+                .add_enabled(ready, egui::Button::new(tr("Post comment")))
                 .clicked()
                 && let (Some(slug), Some(number), Some(api)) = (
                     self.slug().cloned(),
@@ -779,13 +783,16 @@ impl PullRequests {
                 });
             }
             let idle = self.discussion_task.is_none() && self.pull_request().is_some();
-            if ui.add_enabled(idle, egui::Button::new("Refresh")).clicked() {
+            if ui
+                .add_enabled(idle, egui::Button::new(tr("Refresh")))
+                .clicked()
+            {
                 self.discussion = None;
                 self.discussion_error = None;
             }
             if self.posting.is_some() {
                 ui.spinner();
-                ui.label("Posting...");
+                ui.label(tr("Posting..."));
             }
         });
     }
@@ -810,8 +817,8 @@ impl PullRequests {
         dialogs::tab_bar(
             ui,
             &[
-                (Some(Tab::Diffs), "Diffs", ""),
-                (Some(Tab::Comments), "Comments", ""),
+                (Some(Tab::Diffs), tr("Diffs"), ""),
+                (Some(Tab::Comments), tr("Comments"), ""),
             ],
             &mut self.tab,
             false,
@@ -850,7 +857,7 @@ impl PullRequests {
         let screen = ctx.content_rect();
         let width = WIDTH.min(screen.width() - 16.0);
         let height = (screen.height() - 96.0).clamp(300.0, 540.0);
-        let (_, close) = dialogs::dialog(ctx, "github_pull_requests", TITLE, width, |ui| {
+        let (_, close) = dialogs::dialog(ctx, "github_pull_requests", tr(TITLE), width, |ui| {
             super::scrolling(ui, |ui| self.body(ui, env, height));
         });
         out.keep_dialog_open = self.jobs.show(ctx, keep_open);
@@ -884,7 +891,7 @@ fn discussion_entry(ui: &mut Ui, entry: &Entry) {
                 }
             });
             if let Some(sha) = &entry.sha {
-                ui.label(RichText::new(format!("Commit:  {sha}")).color(p.text_muted));
+                ui.label(RichText::new(trf("Commit:  {0}", &[&sha])).color(p.text_muted));
             }
         });
     if !entry.body.is_empty() {

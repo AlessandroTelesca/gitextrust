@@ -11,6 +11,7 @@
 //!
 //! Not ported from GE: the help picture and the button to choose the "From" commit from a list.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -284,20 +285,20 @@ fn todo_data(
 
 fn prepare_rebase(runner: &GitRunner, options: RebaseOptions) -> Result<Prepared, String> {
     if let Some(state) = operation_state(runner).map_err(|e| error_text(&e))? {
-        return Err(format!(
-            "A {} is in progress: finish or abort it first.",
-            state.operation.name()
+        return Err(trf(
+            "A {0} is in progress: finish or abort it first.",
+            &[&state.operation.name()],
         ));
     }
     if !options.autostash && uncommitted(runner)? {
-        return Err(
+        return Err(tr(
             "Cannot rebase: you have uncommitted changes. Commit or stash them, or tick \
-             \"Auto stash\"."
-                .to_owned(),
-        );
+             \"Auto stash\".",
+        )
+        .to_owned());
     }
     let named =
-        |name: &str| resolve(runner, name).ok_or_else(|| format!("'{name}' is not a commit."));
+        |name: &str| resolve(runner, name).ok_or_else(|| trf("'{0}' is not a commit.", &[&name]));
     let onto = named(&options.onto)?;
     let from = options.from.as_deref().map(named).transpose()?;
     let tip = named(options.branch.as_deref().unwrap_or("HEAD"))?;
@@ -307,7 +308,7 @@ fn prepare_rebase(runner: &GitRunner, options: RebaseOptions) -> Result<Prepared
             Some(branch) => branch.clone(),
             None => current_branch(runner).unwrap_or_else(|| "HEAD".to_owned()),
         };
-        let what = format!("Rebase {branch} onto {}", options.onto);
+        let what = trf("Rebase {0} onto {1}", &[&branch, &options.onto]);
         let data = todo_data(runner, list, Some(tip), Some(onto), what)?;
         return Ok(Prepared::Edit { options, data });
     }
@@ -356,20 +357,23 @@ fn current_branch(runner: &GitRunner) -> Option<String> {
 pub(crate) fn remaining(runner: &GitRunner) -> Result<DialogData, String> {
     let state = operation_state(runner).map_err(|e| error_text(&e))?;
     let Some(state) = state.filter(|s| s.operation == Operation::Rebase) else {
-        return Err("There is no rebase in progress any more.".to_owned());
+        return Err(tr("There is no rebase in progress any more.").to_owned());
     };
     if state.unstarted {
-        return Err("The rebase never started: abort it.".to_owned());
+        return Err(tr("The rebase never started: abort it.").to_owned());
     }
     let list = remaining_todo(runner).map_err(|e| error_text(&e))?;
     let mut what = match &state.rebase {
-        Some(p) => format!("Rebase in progress (step {} of {}). ", p.done, p.total),
+        Some(p) => trf(
+            "Rebase in progress (step {0} of {1}). ",
+            &[&p.done, &p.total],
+        ),
         None => String::new(),
     };
     if state.interrupted {
-        what += "The step that was cut off is not listed: Continue runs it first. ";
+        what += tr("The step that was cut off is not listed: Continue runs it first. ");
     }
-    what += "Commits to re-apply";
+    what += tr("Commits to re-apply");
     Ok(DialogData::Remaining(todo_data(
         runner, list, None, None, what,
     )?))
@@ -385,9 +389,9 @@ pub(crate) fn load(
         if state.operation == Operation::Rebase {
             return remaining(runner);
         }
-        return Err(format!(
-            "A {} is in progress: finish or abort it first.",
-            state.operation.name()
+        return Err(trf(
+            "A {0} is in progress: finish or abort it first.",
+            &[&state.operation.name()],
         ));
     }
     let listed = output(
@@ -451,13 +455,15 @@ impl RebaseDialog {
     pub(crate) fn options(&self) -> Result<RebaseOptions, String> {
         let onto = self.onto.trim();
         if onto.is_empty() {
-            return Err("Please select a branch".to_owned());
+            return Err(tr("Please select a branch").to_owned());
         }
         let (mut from, mut branch) = (None, None);
         if self.range {
             let (start, end) = (self.from.trim(), self.to.trim());
             if start.is_empty() || end.is_empty() {
-                return Err("Give both ends of the range, or untick \"Specific range\".".to_owned());
+                return Err(
+                    tr("Give both ends of the range, or untick \"Specific range\".").to_owned(),
+                );
             }
             from = Some(start.to_owned());
             // The current branch needs no checkout.
@@ -481,7 +487,7 @@ impl RebaseDialog {
     }
 
     pub(crate) fn show(&mut self, ctx: &Context, covered: bool) -> DialogResult {
-        let (submit, close) = dialogs::dialog(ctx, "rebase_dialog", "Rebase", WIDTH, |ui| {
+        let (submit, close) = dialogs::dialog(ctx, "rebase_dialog", tr("Rebase"), WIDTH, |ui| {
             if covered {
                 ui.disable();
             }
@@ -513,17 +519,17 @@ impl RebaseDialog {
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut submit = false;
         let mut changed = false;
-        ui.label("Rebase current branch on top of another branch");
+        ui.label(tr("Rebase current branch on top of another branch"));
         ui.add_space(6.0);
-        labeled(ui, "Current branch:", LABEL, |ui, _| {
-            ui.strong(self.current.as_deref().unwrap_or("(detached HEAD)"));
+        labeled(ui, tr("Current branch:"), LABEL, |ui, _| {
+            ui.strong(self.current.as_deref().unwrap_or(tr("(detached HEAD)")));
         });
-        labeled(ui, "Rebase on", LABEL, |ui, label| {
+        labeled(ui, tr("Rebase on"), LABEL, |ui, label| {
             let field = combo_box(
                 ui,
                 &mut self.onto,
                 "rebase_onto",
-                "Rebase on list",
+                tr("Rebase on list"),
                 label,
                 width,
                 &self.refs,
@@ -536,48 +542,50 @@ impl RebaseDialog {
         });
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            let interactive = ui.checkbox(&mut self.interactive, "Interactive Rebase");
+            let interactive = ui.checkbox(&mut self.interactive, tr("Interactive Rebase"));
             if interactive.changed() && self.interactive && self.autosquash_config.is_none() {
                 self.autosquash = true;
             }
             changed |= interactive.changed();
             changed |= ui
-                .checkbox(&mut self.rebase_merges, "Preserve Merges")
+                .checkbox(&mut self.rebase_merges, tr("Preserve Merges"))
                 .changed();
-            let squash = egui::Checkbox::new(&mut self.autosquash, "Autosquash");
+            let squash = egui::Checkbox::new(&mut self.autosquash, tr("Autosquash"));
             ui.add_enabled(self.interactive, squash);
-            let stash = egui::Checkbox::new(&mut self.autostash, "Auto stash");
+            let stash = egui::Checkbox::new(&mut self.autostash, tr("Auto stash"));
             changed |= ui.add_enabled(self.dirty, stash).changed();
         });
         ui.horizontal_wrapped(|ui| {
-            let ignore = egui::Checkbox::new(&mut self.ignore_date, "Ignore date");
+            let ignore = egui::Checkbox::new(&mut self.ignore_date, tr("Ignore date"));
             ui.add_enabled(!self.committer_date, ignore)
-                .on_hover_text(IGNORE_DATE_TIP);
-            let committer =
-                egui::Checkbox::new(&mut self.committer_date, "Committer date is author date");
+                .on_hover_text(tr(IGNORE_DATE_TIP));
+            let committer = egui::Checkbox::new(
+                &mut self.committer_date,
+                tr("Committer date is author date"),
+            );
             ui.add_enabled(!self.ignore_date, committer)
-                .on_hover_text(COMMITTER_DATE_TIP);
+                .on_hover_text(tr(COMMITTER_DATE_TIP));
             if let Some(update) = &mut self.update_refs {
-                ui.checkbox(update, "Update dependent refs");
+                ui.checkbox(update, tr("Update dependent refs"));
             }
         });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            changed |= ui.checkbox(&mut self.range, "Specific range").changed();
+            changed |= ui.checkbox(&mut self.range, tr("Specific range")).changed();
             ui.add_enabled_ui(self.range, |ui| {
-                let label = ui.label("From (exc.)").id;
+                let label = ui.label(tr("From (exc.)")).id;
                 let from = TextEdit::singleline(&mut self.from);
                 let size = vec2(110.0, metrics::TEXT_BOX_HEIGHT);
                 let from = from
                     .margin(widgets::TEXT_BOX_MARGIN)
                     .id(egui::Id::unique("rebase_from"));
                 changed |= ui.add_sized(size, from).labelled_by(label).changed();
-                let label = ui.label("To").id;
+                let label = ui.label(tr("To")).id;
                 let field = combo_box(
                     ui,
                     &mut self.to,
                     "rebase_to",
-                    "To list",
+                    tr("To list"),
                     label,
                     170.0,
                     &self.heads,
@@ -600,7 +608,7 @@ impl RebaseDialog {
                 metrics::DIALOG_BUTTON_MIN_WIDTH,
                 metrics::DIALOG_BUTTON_HEIGHT,
             );
-            let response = ui.add(egui::Button::new("Rebase").min_size(size));
+            let response = ui.add(egui::Button::new(tr("Rebase")).min_size(size));
             dialogs::default_focus(ui, &response, "rebase_dialog");
             submit |= response.clicked();
         });
@@ -611,14 +619,15 @@ impl RebaseDialog {
 /// The question before rebasing commits that are on a remote.
 pub(crate) fn pushed_text(pushed: usize) -> String {
     let (commits, are) = if pushed == 1 {
-        ("1 commit".to_owned(), "is")
+        (tr("1 commit").to_owned(), "is")
     } else {
         (format!("{pushed} commits"), "are")
     };
-    format!(
-        "{commits} this rebases {are} on a remote already. Rebasing rewrites history: the remote \
+    trf(
+        "{0} this rebases {1} on a remote already. Rebasing rewrites history: the remote \
          keeps the old commits, you will have to force push, and others who have them get \
-         diverging copies.\n\nRebase anyway?"
+         diverging copies.\n\nRebase anyway?",
+        &[&commits, &are],
     )
 }
 
@@ -687,9 +696,10 @@ impl OldTip {
         }
         let what = self.branch.as_deref().unwrap_or("HEAD");
         let id = self.id.to_hex();
-        Some(format!(
-            "{what} was rebased.\n\nBefore, it was at {id}.\nTo go back: check out {what} and run \
-             \"git reset --keep {id}\"."
+        Some(trf(
+            "{0} was rebased.\n\nBefore, it was at {1}.\nTo go back: check out {0} and run \
+             \"git reset --keep {1}\".",
+            &[&what, &id],
         ))
     }
 }
@@ -720,15 +730,18 @@ impl OwnCut {
 /// How the step an interrupted rebase stopped in is called.
 pub(crate) fn cut_name(state: &OperationState) -> String {
     match (&state.current, &state.subject) {
-        (Some(id), Some(subject)) => format!("commit {} \"{subject}\"", id.short(10)),
-        _ => "the step that was cut off".to_owned(),
+        (Some(id), Some(subject)) => trf("commit {0} \"{1}\"", &[&id.short(10), &subject]),
+        _ => tr("the step that was cut off").to_owned(),
     }
 }
 
 /// git's own `--continue` drops the step.
 pub(crate) fn cut_warning(state: &OperationState) -> String {
     let lost = cut_name(state);
-    format!("Continue here, not in a terminal: git itself would leave out {lost}.")
+    trf(
+        "Continue here, not in a terminal: git itself would leave out {0}.",
+        &[&lost],
+    )
 }
 
 /// What a cancel in this app left: the cut to remember, and what to say about it.

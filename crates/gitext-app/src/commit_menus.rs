@@ -2,6 +2,7 @@
 //! earlier messages, "Options", "Commit templates" and "Create branch".
 
 use egui::{Frame, Margin, Popup, PopupCloseBehavior, Ui};
+use gitext_i18n::tr;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
@@ -26,10 +27,10 @@ enum Item {
 impl Item {
     fn parts(self) -> (Icon, &'static str, f32) {
         match self {
-            Self::Messages => (Icon::CommitSummary, "Commit message", 120.0),
-            Self::Options => (Icon::Settings, "Options", 80.0),
-            Self::Templates => (Icon::File, "Commit templates", 130.0),
-            Self::CreateBranch => (Icon::BranchCreate, "Create branch", 110.0),
+            Self::Messages => (Icon::CommitSummary, tr("Commit message"), 120.0),
+            Self::Options => (Icon::Settings, tr("Options"), 80.0),
+            Self::Templates => (Icon::File, tr("Commit templates"), 130.0),
+            Self::CreateBranch => (Icon::BranchCreate, tr("Create branch"), 110.0),
         }
     }
 }
@@ -125,7 +126,7 @@ fn label(message: &str) -> String {
 fn messages(ui: &mut Ui, w: &mut CommitWindow) {
     match w.previous_entries() {
         None => {
-            menu_item(ui, None, "Loading…", None, false);
+            menu_item(ui, None, tr("Loading…"), None, false);
         }
         Some(entries) => {
             for message in entries {
@@ -138,7 +139,7 @@ fn messages(ui: &mut Ui, w: &mut CommitWindow) {
     }
     menu_separator(ui);
     let staged = !w.entries(Side::Staged).is_empty();
-    let generate = "Generate a list of changes in submodules";
+    let generate = tr("Generate a list of changes in submodules");
     if menu_item(ui, None, generate, None, staged).clicked() {
         w.generate_submodule_message();
         ui.close();
@@ -148,7 +149,10 @@ fn messages(ui: &mut Ui, w: &mut CommitWindow) {
         // In line with the texts of the entries above.
         .inner_margin(Margin::symmetric(11, 3))
         .show(ui, |ui| {
-            if ui.checkbox(&mut mine, "Show only my messages").changed() {
+            if ui
+                .checkbox(&mut mine, tr("Show only my messages"))
+                .changed()
+            {
                 w.set_pref(|p| p.only_my_messages = mine);
                 ui.close();
             }
@@ -163,54 +167,54 @@ fn options(ui: &mut Ui, w: &mut CommitWindow) {
             ui.spacing_mut().item_spacing.y = 4.0;
             let mut close = w.prefs.close_after_commit;
             if ui
-                .checkbox(&mut close, "Close dialog after each commit")
+                .checkbox(&mut close, tr("Close dialog after each commit"))
                 .changed()
             {
                 w.set_pref(|p| p.close_after_commit = close);
             }
             let mut last = w.prefs.close_after_last_commit;
             if ui
-                .checkbox(&mut last, "Close dialog when all changes are committed")
+                .checkbox(&mut last, tr("Close dialog when all changes are committed"))
                 .changed()
             {
                 w.set_pref(|p| p.close_after_last_commit = last);
             }
             let mut focus = w.prefs.refresh_on_focus;
             if ui
-                .checkbox(&mut focus, "Refresh dialog on form focus")
+                .checkbox(&mut focus, tr("Refresh dialog on form focus"))
                 .changed()
             {
                 w.set_pref(|p| p.refresh_on_focus = focus);
             }
             let mut select = w.prefs.select_staged_on_message;
             if ui
-                .checkbox(&mut select, "Select staged on entering message editor")
+                .checkbox(&mut select, tr("Select staged on entering message editor"))
                 .changed()
             {
                 w.set_pref(|p| p.select_staged_on_message = select);
             }
             ui.separator();
-            ui.checkbox(&mut w.options.sign_off, "Sign-off commit");
+            ui.checkbox(&mut w.options.sign_off, tr("Sign-off commit"));
             let named = !w.options.author.trim().is_empty();
             let mut ticked = named;
-            let author = egui::Checkbox::new(&mut ticked, "Author: (Format: \"name <mail>\")");
+            let author = egui::Checkbox::new(&mut ticked, tr("Author: (Format: \"name <mail>\")"));
             // A click only takes the author back.
             if ui.add_enabled(named, author).changed() {
                 w.options.author.clear();
             }
-            text_box(ui, &mut w.options.author, "Author");
-            ui.checkbox(&mut w.options.no_verify, "No verify");
+            text_box(ui, &mut w.options.author, tr("Author"));
+            ui.checkbox(&mut w.options.no_verify, tr("No verify"));
             ui.separator();
             for (gpg, text) in [
-                (Gpg::Default, "Git default GPG signing"),
-                (Gpg::NoSign, "Do not sign commit"),
-                (Gpg::Sign, "Sign with default GPG"),
-                (Gpg::SignWithKey, "Sign with specific GPG"),
+                (Gpg::Default, tr("Git default GPG signing")),
+                (Gpg::NoSign, tr("Do not sign commit")),
+                (Gpg::Sign, tr("Sign with default GPG")),
+                (Gpg::SignWithKey, tr("Sign with specific GPG")),
             ] {
                 widgets::radio_value(ui, &mut w.options.gpg, gpg, text);
             }
             if w.options.gpg == Gpg::SignWithKey {
-                text_box(ui, &mut w.options.gpg_key, "GPG key");
+                text_box(ui, &mut w.options.gpg_key, tr("GPG key"));
             }
         });
 }
@@ -255,7 +259,7 @@ fn templates(ui: &mut Ui, w: &mut CommitWindow) {
     if !named.is_empty() {
         menu_separator(ui);
     }
-    submenu(ui, None, "Conventional commit", |ui| {
+    submenu(ui, None, tr("Conventional commit"), |ui| {
         for kind in COMMIT_TYPES {
             if menu_item(ui, None, kind, None, true).clicked() {
                 w.use_type(kind);
@@ -274,13 +278,13 @@ fn templates(ui: &mut Ui, w: &mut CommitWindow) {
             ui.close();
         }
         menu_separator(ui);
-        if menu_item(ui, None, "Documentation...", None, true).clicked() {
+        if menu_item(ui, None, tr("Documentation..."), None, true).clicked() {
             open_url(ui.ctx(), CONVENTIONAL_COMMITS_URL);
             ui.close();
         }
     });
     menu_separator(ui);
-    let settings = "Commit message settings";
+    let settings = tr("Commit message settings");
     if menu_item(ui, Some(Icon::Settings), settings, None, true).clicked() {
         w.open_template_settings();
         ui.close();

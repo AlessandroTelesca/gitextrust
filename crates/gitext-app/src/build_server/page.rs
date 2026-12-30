@@ -4,6 +4,7 @@
 //!
 //! Only the buttons that say so ask a server, and only the one the fields name.
 
+use gitext_i18n::{tr, trf};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
@@ -234,7 +235,7 @@ impl BuildPage {
             Ok(saved) => Ok(Self::with(target, saved)),
             Err(e) => Err((
                 Box::new(Self::with(None, BuildSettings::default())),
-                format!("Cannot read the build server settings: {e}"),
+                trf("Cannot read the build server settings: {0}", &[&e]),
             )),
         }
     }
@@ -277,8 +278,9 @@ impl BuildPage {
         for (key, name) in EXPRESSIONS {
             if !valid_expression(key, self.edit.get(key)) {
                 self.edit.set(key, self.before.get(key));
-                refused = Some(format!(
-                    "The \"{name}\" regular expression is not valid and was not saved."
+                refused = Some(trf(
+                    "The \"{0}\" regular expression is not valid and was not saved.",
+                    &[&tr(name)],
                 ));
             }
         }
@@ -296,7 +298,7 @@ impl BuildPage {
         }
         self.edit
             .store(&self.before, &target.config, &target.common_dir)
-            .map_err(|e| format!("Cannot save the build server settings: {e}"))?;
+            .map_err(|e| trf("Cannot save the build server settings: {0}", &[&e]))?;
         let forgot = std::mem::take(&mut self.forget) && login.is_none();
         if forgot {
             forget_stored(ctx, target, &self.before);
@@ -448,23 +450,28 @@ impl BuildPage {
         self.poll(ui.ctx());
         let mut enter = false;
         if self.target.is_none() {
-            ui.label(INFO);
-            ui.label("Open a repository first: these settings are kept for each repository.");
+            ui.label(tr(INFO));
+            ui.label(tr(
+                "Open a repository first: these settings are kept for each repository.",
+            ));
             return false;
         }
-        ui.label(INFO);
-        ui.label(
+        ui.label(tr(INFO));
+        ui.label(tr(
             "A server is asked only once this is switched on here. The settings are kept on \
              this computer, for this repository.",
-        );
+        ));
         if self.prefilled {
-            ui.label(
+            ui.label(tr(
                 "Filled in from the repository's GitExtensions.settings file: check the \
                  server's address before switching this on.",
-            );
+            ));
         }
-        ui.checkbox(&mut self.edit.enabled, "Enable build server integration");
-        ui.checkbox(&mut self.edit.show_report, "Show build result page");
+        ui.checkbox(
+            &mut self.edit.enabled,
+            tr("Enable build server integration"),
+        );
+        ui.checkbox(&mut self.edit.show_report, tr("Show build result page"));
         self.kind_box(ui);
         self.suggestion(ui);
         match self.edit.kind {
@@ -477,7 +484,7 @@ impl BuildPage {
             Some(ServerKind::TeamCity) => enter |= self.teamcity(ui),
         }
         if self.looking.is_some() {
-            ui.label("Asking the server...");
+            ui.label(tr("Asking the server..."));
         }
         if let Some(message) = &self.message {
             error_line(ui, message);
@@ -486,15 +493,15 @@ impl BuildPage {
     }
 
     fn kind_box(&mut self, ui: &mut Ui) {
-        let names: Vec<String> = std::iter::once("None")
-            .chain(ServerKind::ALL.iter().map(|k| k.name()))
+        let names: Vec<String> = std::iter::once(tr("None"))
+            .chain(ServerKind::ALL.iter().map(|k| tr(k.name())))
             .map(str::to_owned)
             .collect();
         let current = self.edit.kind.map_or(0, |kind| {
             1 + ServerKind::ALL.iter().position(|k| *k == kind).unwrap_or(0)
         });
         let mut picked = None;
-        row(ui, "Build server type", |ui, label| {
+        row(ui, tr("Build server type"), |ui, label| {
             let (response, pick) = DropDown {
                 id: ui.make_persistent_id("build_server_type"),
                 size: vec2(ui.available_width().min(360.0), metrics::TEXT_BOX_HEIGHT),
@@ -541,12 +548,11 @@ impl BuildPage {
             .collect::<Vec<_>>()
             .join(", ");
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
-                "The remote \"{}\" points to {} ({what}).",
-                found.remote,
-                found.kind.name()
+            ui.label(trf(
+                "The remote \"{0}\" points to {1} ({2}).",
+                &[&found.remote, &found.kind.name(), &what],
             ));
-            if ui.button("Use it").clicked() {
+            if ui.button(tr("Use it")).clicked() {
                 self.edit.kind = Some(found.kind);
                 for (key, value) in &found.fields {
                     self.edit.set(key, value.clone());
@@ -581,11 +587,11 @@ impl BuildPage {
             self.secret_field = Some(field.id);
             enter = pressed_enter(ui, &field);
         });
-        ui.label(HELPER);
+        ui.label(tr(HELPER));
         if stored {
             ui.horizontal_wrapped(|ui| {
-                ui.label("A login is stored; leave the field empty to keep it.");
-                if ui.button("Forget the stored login").clicked() {
+                ui.label(tr("A login is stored; leave the field empty to keep it."));
+                if ui.button(tr("Forget the stored login")).clicked() {
                     self.forget = true;
                 }
             });
@@ -602,29 +608,32 @@ impl BuildPage {
         let mut open = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(if used {
-                "Access: with a login kept by git's credential helpers."
+                tr("Access: with a login kept by git's credential helpers.")
             } else {
-                "Access: guest."
+                tr("Access: guest.")
             });
-            open = ui.button("Credentials...").clicked();
+            open = ui.button(tr("Credentials...")).clicked();
         });
         if open && let Some(kind) = self.edit.kind {
             let address = login::address(kind, &self.edit, GITHUB_API, APPVEYOR_API);
             match login::place(kind, &self.edit, address) {
                 Some(place) => self.dialog = Some(LoginDialog::new(kind, place)),
-                None => self.message = Some("Enter the server's URL first.".to_owned()),
+                None => self.message = Some(tr("Enter the server's URL first.").to_owned()),
             }
         }
     }
 
     fn github(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
-        group(ui, "GitHub Actions", |ui| {
+        group(ui, tr("GitHub Actions"), |ui| {
             enter |= self.field(ui, "API URL", settings::GITHUB_API, GITHUB_API);
-            enter |= self.field(ui, "Owner", settings::GITHUB_OWNER, "");
-            enter |= self.field(ui, "Repository", settings::GITHUB_REPOSITORY, "");
-            enter |= self.token_field(ui, "API Token");
-            if ui.link("Create a GitHub personal access token").clicked() {
+            enter |= self.field(ui, tr("Owner"), settings::GITHUB_OWNER, "");
+            enter |= self.field(ui, tr("Repository"), settings::GITHUB_REPOSITORY, "");
+            enter |= self.token_field(ui, tr("API Token"));
+            if ui
+                .link(tr("Create a GitHub personal access token"))
+                .clicked()
+            {
                 open_page(ui.ctx(), GITHUB_TOKEN_PAGE);
             }
         });
@@ -633,19 +642,19 @@ impl BuildPage {
 
     fn gitlab(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
-        group(ui, "Gitlab", |ui| {
+        group(ui, tr("Gitlab"), |ui| {
             enter |= self.field(
                 ui,
-                "Instance URL",
+                tr("Instance URL"),
                 settings::GITLAB_URL,
                 "https://gitlab.com",
             );
-            enter |= self.field(ui, "Project ID", settings::GITLAB_PROJECT, "");
-            if ui.button("Get Project ID from server").clicked() {
+            enter |= self.field(ui, tr("Project ID"), settings::GITLAB_PROJECT, "");
+            if ui.button(tr("Get Project ID from server")).clicked() {
                 self.get_project_id(ui.ctx());
             }
-            enter |= self.token_field(ui, "Api Token");
-            if ui.link("Go to token management page").clicked() {
+            enter |= self.token_field(ui, tr("Api Token"));
+            if ui.link(tr("Go to token management page")).clicked() {
                 let url = self.edit.get(settings::GITLAB_URL).trim_end_matches('/');
                 let page = format!(
                     "{url}/-/profile/personal_access_tokens?\
@@ -666,24 +675,29 @@ impl BuildPage {
             .as_ref()
             .and_then(|f| gitlab_project(&f.remotes, &url));
         let Some(project) = project else {
-            self.message = Some("No remote names a project.".to_owned());
+            self.message = Some(tr("No remote names a project.").to_owned());
             return;
         };
         self.look_up(ctx, move |login, cancel| {
             adapters::project_id(&url, login, cancel, &project)
                 .map(Found::ProjectId)
-                .map_err(|fail| format!("{FAILED} ({})", fail.text()))
+                .map_err(|fail| format!("{} ({})", tr(FAILED), fail.text()))
         });
     }
 
     fn jenkins(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
         let folder = self.folder();
-        group(ui, "Jenkins", |ui| {
-            enter |= self.field(ui, "Jenkins server URL", settings::JENKINS_URL, "");
-            enter |= self.field(ui, "Project name", settings::JENKINS_PROJECT, &folder);
-            ui.label("Several names separated by the | character.");
-            enter |= self.field(ui, "Ignore build for branch", settings::JENKINS_IGNORE, "");
+        group(ui, tr("Jenkins"), |ui| {
+            enter |= self.field(ui, tr("Jenkins server URL"), settings::JENKINS_URL, "");
+            enter |= self.field(ui, tr("Project name"), settings::JENKINS_PROJECT, &folder);
+            ui.label(tr("Several names separated by the | character."));
+            enter |= self.field(
+                ui,
+                tr("Ignore build for branch"),
+                settings::JENKINS_IGNORE,
+                "",
+            );
             self.login_row(ui);
         });
         enter
@@ -698,23 +712,25 @@ impl BuildPage {
 
     fn appveyor(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
-        group(ui, "AppVeyor", |ui| {
-            enter |= self.field(ui, "Account name", settings::APPVEYOR_ACCOUNT, "");
-            enter |= self.token_field(ui, "Api token");
-            ui.label(
+        group(ui, tr("AppVeyor"), |ui| {
+            enter |= self.field(ui, tr("Account name"), settings::APPVEYOR_ACCOUNT, "");
+            enter |= self.token_field(ui, tr("Api token"));
+            ui.label(tr(
                 "Token used to be able to query AppVeyor rest Api. You will find out in the \
                  user account menu.",
-            );
-            enter |= self.field(ui, "Project(s) Name(s)", settings::APPVEYOR_PROJECT, "");
-            ui.label(
+            ));
+            enter |= self.field(ui, tr("Project(s) Name(s)"), settings::APPVEYOR_PROJECT, "");
+            ui.label(tr(
                 "If you want to use the result of different projects, separate your different \
                  projects names by a '|'.",
-            );
+            ));
             let mut tests = self.edit.is_on(settings::APPVEYOR_TESTS);
             ui.checkbox(
                 &mut tests,
-                "Display test results in build status summary for each build result (network \
+                tr(
+                    "Display test results in build status summary for each build result (network \
                  intensive!)",
+                ),
             );
             self.edit
                 .set(settings::APPVEYOR_TESTS, if tests { "true" } else { "" });
@@ -725,12 +741,12 @@ impl BuildPage {
     /// A box for the address of a build page and the button that takes the fields from it.
     fn pasted_row(&mut self, ui: &mut Ui, button: &str) -> bool {
         let mut extract = false;
-        row(ui, "Build result URL", |ui, label| {
+        row(ui, tr("Build result URL"), |ui, label| {
             let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
             let field = ui
                 .add_sized(
                     size,
-                    widgets::text_box(&mut self.pasted).hint_text("paste it here"),
+                    widgets::text_box(&mut self.pasted).hint_text(tr("paste it here")),
                 )
                 .labelled_by(label);
             extract = pressed_enter(ui, &field);
@@ -740,38 +756,43 @@ impl BuildPage {
 
     fn azure(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
-        group(ui, "Azure DevOps", |ui| {
-            if self.pasted_row(ui, "Extract data from a build result url") {
+        group(ui, tr("Azure DevOps"), |ui| {
+            if self.pasted_row(ui, tr("Extract data from a build result url")) {
                 self.extract_azure(ui.ctx());
             }
-            enter |= self.field(ui, "Project Url", settings::AZURE_URL, "");
-            ui.label(
+            enter |= self.field(ui, tr("Project Url"), settings::AZURE_URL, "");
+            ui.label(tr(
                 "Examples:\n - https://dev.azure.com/yourorganization/projectname/\n - \
                  https://yourhost:8080/tfs/collectionname/projectname/\n - \
                  https://yourorganization.visualstudio.com/projectname/",
+            ));
+            enter |= self.field(ui, tr("Repository name"), settings::AZURE_REPOSITORY, "");
+            enter |= self.field(
+                ui,
+                tr("Build definition name"),
+                settings::AZURE_DEFINITION,
+                "",
             );
-            enter |= self.field(ui, "Repository name", settings::AZURE_REPOSITORY, "");
-            enter |= self.field(ui, "Build definition name", settings::AZURE_DEFINITION, "");
-            ui.label(
+            ui.label(tr(
                 "All existing if left empty. If needed, use the '*' wildcard or enter a Regular \
                  Expression.",
-            );
-            enter |= self.token_field(ui, "Rest Api Token");
+            ));
+            enter |= self.token_field(ui, tr("Rest Api Token"));
             let tokens = detect::azure_token_page(self.edit.get(settings::AZURE_URL));
             if ui
                 .add_enabled(
                     tokens.is_some(),
-                    egui::Link::new("Go to token management page"),
+                    egui::Link::new(tr("Go to token management page")),
                 )
                 .clicked()
                 && let Some(page) = tokens
             {
                 open_page(ui.ctx(), &page);
             }
-            ui.label(
+            ui.label(tr(
                 "You need to create a token with the following scopes:\n - 'Build (read)'\n - \
                  'Project and team (read)'",
-            );
+            ));
         });
         enter
     }
@@ -779,18 +800,22 @@ impl BuildPage {
     fn extract_azure(&mut self, ctx: &Context) {
         let Some((project, build)) = detect::azure_build(self.pasted.trim()) else {
             self.message = Some(
-                "Could not extract data: this is not a valid build url. Paste the url of a \
-                 build (it has a \"buildId\" parameter)."
-                    .to_owned(),
+                tr(
+                    "Could not extract data: this is not a valid build url. Paste the url of a \
+                 build (it has a \"buildId\" parameter).",
+                )
+                .to_owned(),
             );
             return;
         };
         self.edit.set(settings::AZURE_URL, project.clone());
         if self.token.trim().is_empty() && !self.edit.use_login && self.entered.is_none() {
             self.message = Some(
-                "Unable to retrieve build definition information without API token. Field will \
-                 be left blank."
-                    .to_owned(),
+                tr(
+                    "Unable to retrieve build definition information without API token. Field will \
+                 be left blank.",
+                )
+                .to_owned(),
             );
             return;
         }
@@ -798,11 +823,11 @@ impl BuildPage {
             adapters::definition_of_build(&project, login, cancel, build)
                 .map(Found::Definition)
                 .map_err(|fail| {
-                    format!(
+                    trf(
                         "Error while trying to retrieve build definition information from url. \
                          Please ensure that the url is valid and that the API token has access \
-                         to build and project information. ({})",
-                        fail.text()
+                         to build and project information. ({0})",
+                        &[&fail.text()],
                     )
                 })
         });
@@ -811,23 +836,28 @@ impl BuildPage {
     fn teamcity(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
         let folder = self.folder();
-        group(ui, "TeamCity", |ui| {
-            if self.pasted_row(ui, "Extract the data from the build url") {
+        group(ui, tr("TeamCity"), |ui| {
+            if self.pasted_row(ui, tr("Extract the data from the build url")) {
                 self.extract_teamcity(ui.ctx());
             }
-            enter |= self.field(ui, "TeamCity server URL", settings::TEAMCITY_URL, "");
-            enter |= self.field(ui, "Project name", settings::TEAMCITY_PROJECT, &folder);
+            enter |= self.field(ui, tr("TeamCity server URL"), settings::TEAMCITY_URL, "");
+            enter |= self.field(ui, tr("Project name"), settings::TEAMCITY_PROJECT, &folder);
             let has_url = !self.edit.get(settings::TEAMCITY_URL).trim().is_empty();
             if ui
-                .add_enabled(has_url, egui::Button::new("Choose the build..."))
+                .add_enabled(has_url, egui::Button::new(tr("Choose the build...")))
                 .clicked()
             {
                 self.open_chooser(ui.ctx());
             }
-            ui.label("Several names splitted by | char");
-            enter |= self.field(ui, "Build Id Filter", settings::TEAMCITY_FILTER, "Regexp");
+            ui.label(tr("Several names splitted by | char"));
+            enter |= self.field(
+                ui,
+                tr("Build Id Filter"),
+                settings::TEAMCITY_FILTER,
+                tr("Regexp"),
+            );
             let mut guest = self.edit.is_on(settings::TEAMCITY_GUEST);
-            ui.checkbox(&mut guest, "Log as guest to display the build report");
+            ui.checkbox(&mut guest, tr("Log as guest to display the build report"));
             self.edit
                 .set(settings::TEAMCITY_GUEST, if guest { "true" } else { "" });
             self.login_row(ui);
@@ -838,15 +868,17 @@ impl BuildPage {
     fn extract_teamcity(&mut self, ctx: &Context) {
         let Some(build_type) = detect::teamcity_build_type(self.pasted.trim()) else {
             self.message = Some(
-                "Build url not valid: paste the url of a build (it has a \"buildTypeId\" \
-                 parameter)."
-                    .to_owned(),
+                tr(
+                    "Build url not valid: paste the url of a build (it has a \"buildTypeId\" \
+                 parameter).",
+                )
+                .to_owned(),
             );
             return;
         };
         let url = self.edit.get(settings::TEAMCITY_URL).to_owned();
         if url.trim().is_empty() {
-            self.message = Some("Enter the TeamCity server URL first.".to_owned());
+            self.message = Some(tr("Enter the TeamCity server URL first.").to_owned());
             return;
         }
         self.look_up(ctx, move |login, cancel| {

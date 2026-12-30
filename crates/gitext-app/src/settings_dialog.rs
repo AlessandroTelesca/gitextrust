@@ -4,6 +4,7 @@
 //! The dialog edits a copy of the program's settings ([`AppSettings`]), which the application
 //! saves and takes over, and it reads and writes git's configuration itself ([`GitPage`]).
 
+use gitext_i18n::{tr, trf};
 use std::collections::BTreeMap;
 
 use egui::{
@@ -98,8 +99,8 @@ impl Page {
     /// What the caption of the dialog says.
     fn title(self) -> String {
         match self {
-            Page::Plugin(id) => format!("Settings - Plugin: {}", id.plugin().name),
-            _ => format!("Settings - {}", Self::all()[self.at()].2),
+            Page::Plugin(id) => trf("Settings - Plugin: {0}", &[&tr(id.plugin().name)]),
+            _ => trf("Settings - {0}", &[&Self::all()[self.at()].2]),
         }
     }
 }
@@ -190,7 +191,7 @@ impl SettingsDialog {
                 ui.add_space((ui.available_width() - all).max(0.0));
                 for (text, width) in buttons {
                     let size = vec2(width, metrics::DIALOG_BUTTON_HEIGHT);
-                    if ui.add(egui::Button::new(text).min_size(size)).clicked() {
+                    if ui.add(egui::Button::new(tr(text)).min_size(size)).clicked() {
                         answer = match text {
                             "OK" => Answer::Apply { close: true },
                             "Apply" => Answer::Apply { close: false },
@@ -208,7 +209,7 @@ impl SettingsDialog {
         }
         self.build.show_over(ctx);
         if let Some(error) = &self.error
-            && dialogs::message(ctx, "Settings", error, Icon::Warning)
+            && dialogs::message(ctx, tr("Settings"), error, Icon::Warning)
         {
             self.error = None;
         }
@@ -237,12 +238,12 @@ impl SettingsDialog {
                 let font = FontId::new(metrics::UI_FONT_SIZE, gitext_ui::fonts::bold_family());
                 ui.add_sized(
                     vec2(ui.available_width(), TREE_ROW),
-                    egui::Label::new(egui::RichText::new(under).font(font))
+                    egui::Label::new(egui::RichText::new(tr(under)).font(font))
                         .halign(egui::Align::LEFT),
                 );
             }
             let selected = page == self.page;
-            let response = tree_row(&mut ui, name, selected);
+            let response = tree_row(&mut ui, tr(name), selected);
             if selected && self.focus && !ui.is_sizing_pass() {
                 response.request_focus();
                 self.focus = false;
@@ -302,31 +303,31 @@ impl SettingsDialog {
     fn general(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
         let edit = &mut self.edit;
-        group(ui, "Performance", |ui| {
+        group(ui, tr("Performance"), |ui| {
             ui.checkbox(
                 &mut edit.stash.show_count,
-                "Show stash count on status bar in browse window",
+                tr("Show stash count on status bar in browse window"),
             );
         });
-        group(ui, "Behaviour", |ui| {
+        group(ui, tr("Behaviour"), |ui| {
             let mut close = !edit.remote.keep_dialog_open;
-            ui.checkbox(&mut close, "Close Process dialog when process succeeds");
+            ui.checkbox(&mut close, tr("Close Process dialog when process succeeds"));
             ui.checkbox(
                 &mut edit.commit.force_push_when_amend,
-                "Push forced with lease when Commit & push is performed with Amend",
+                tr("Push forced with lease when Commit & push is performed with Amend"),
             );
             edit.remote.keep_dialog_open = !close;
             ui.checkbox(
                 &mut edit.stash.include_untracked,
-                "Include untracked files in stash",
+                tr("Include untracked files in stash"),
             );
-            ui.checkbox(&mut edit.stash.keep_index, "Keep index when stashing");
+            ui.checkbox(&mut edit.stash.keep_index, tr("Keep index when stashing"));
             ui.checkbox(
                 &mut edit.clone.submodules,
-                "Initialize all submodules after cloning",
+                tr("Initialize all submodules after cloning"),
             );
             let mut folder = edit.clone.destination.clone().unwrap_or_default();
-            labeled(ui, "Default clone destination", CAPTION, |ui, label| {
+            labeled(ui, tr("Default clone destination"), CAPTION, |ui, label| {
                 // Not less than a few letters, in the narrowest window.
                 let width = (ui.available_width() - 80.0 - ui.spacing().item_spacing.x).max(40.0);
                 let field = ui
@@ -335,11 +336,11 @@ impl SettingsDialog {
                         widgets::text_box(&mut folder),
                     )
                     .labelled_by(label)
-                    .on_hover_text("Each successful clone puts its folder here");
+                    .on_hover_text(tr("Each successful clone puts its folder here"));
                 enter |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let size = vec2(80.0, metrics::TEXT_BOX_HEIGHT);
                 if ui
-                    .add(egui::Button::new("Browse...").min_size(size))
+                    .add(egui::Button::new(tr("Browse...")).min_size(size))
                     .clicked()
                 {
                     self.browsing = !self.browsing;
@@ -376,26 +377,26 @@ impl SettingsDialog {
             ];
             choice(
                 ui,
-                "Default pull action",
+                tr("Default pull action"),
                 &ACTIONS,
                 &mut edit.remote.default_pull,
             );
         });
-        group(ui, "Terminal", |ui| {
-            labeled(ui, "Terminal command", CAPTION, |ui, label| {
+        group(ui, tr("Terminal"), |ui| {
+            labeled(ui, tr("Terminal command"), CAPTION, |ui, label| {
                 let width = ui.available_width();
                 let field = ui
                     .add_sized(
                         vec2(width, metrics::TEXT_BOX_HEIGHT),
                         widgets::text_box(&mut edit.shell.terminal)
-                            .hint_text("found automatically"),
+                            .hint_text(tr("found automatically")),
                     )
                     .labelled_by(label)
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "What \"Git bash\" starts in the repository folder, for example \
                          \"konsole\" or \"foot -D {dir}\". Empty: $TERMINAL, \
                          xdg-terminal-exec or a terminal that is installed.",
-                    );
+                    ));
                 enter |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
         });
@@ -404,50 +405,54 @@ impl SettingsDialog {
 
     fn appearance(&mut self, ui: &mut Ui) {
         let edit = &mut self.edit;
-        group(ui, "Theme", |ui| {
+        group(ui, tr("Theme"), |ui| {
             for (choice, text) in [
-                (ThemeChoice::System, "System theme"),
-                (ThemeChoice::Light, "Light theme"),
-                (ThemeChoice::Dark, "Dark theme"),
+                (ThemeChoice::System, tr("System theme")),
+                (ThemeChoice::Light, tr("Light theme")),
+                (ThemeChoice::Dark, tr("Dark theme")),
             ] {
                 widgets::radio_value(ui, &mut edit.theme, choice, text);
             }
         });
         language_group(ui, &mut edit.language.0);
-        group(ui, "Revision graph", |ui| {
+        group(ui, tr("Revision graph"), |ui| {
             ui.checkbox(
                 &mut edit.grid.show_artificial_commits,
-                "Show artificial commits",
+                tr("Show artificial commits"),
             );
             ui.checkbox(
                 &mut edit.grid.draw_non_relatives_text_gray,
-                "Draw non relatives text gray",
+                tr("Draw non relatives text gray"),
             );
         });
     }
 
     fn confirmations(&mut self, ui: &mut Ui) {
         let edit = &mut self.edit;
-        group(ui, "Confirm actions", |ui| {
-            ui.label("Commits:");
-            inverted(ui, &mut edit.commit.undo_without_asking, "Undo last commit");
+        group(ui, tr("Confirm actions"), |ui| {
+            ui.label(tr("Commits:"));
+            inverted(
+                ui,
+                &mut edit.commit.undo_without_asking,
+                tr("Undo last commit"),
+            );
             inverted(
                 ui,
                 &mut edit.operations.rebase_no_confirm,
-                "Rebase on top of selected commit",
+                tr("Rebase on top of selected commit"),
             );
-            ui.label("Branches:");
+            ui.label(tr("Branches:"));
             ui.checkbox(
                 &mut edit.remote.confirm_fetch_prune,
-                "Fetch and prune branches",
+                tr("Fetch and prune branches"),
             );
             ui.checkbox(
                 &mut edit.remote.confirm_new_branch,
-                "Push a new branch for the remote",
+                tr("Push a new branch for the remote"),
             );
             ui.checkbox(
                 &mut edit.remote.confirm_tracking,
-                "Add a tracking reference for newly pushed branch",
+                tr("Add a tracking reference for newly pushed branch"),
             );
             const REJECTED: [(Option<RejectedAction>, &str); 5] = [
                 (None, "Ask"),
@@ -461,12 +466,12 @@ impl SettingsDialog {
             ];
             choice(
                 ui,
-                "When a push is rejected",
+                tr("When a push is rejected"),
                 &REJECTED,
                 &mut edit.remote.on_rejected,
             );
-            ui.label("Stash:");
-            inverted(ui, &mut edit.stash.drop_without_asking, "Drop stash");
+            ui.label(tr("Stash:"));
+            inverted(ui, &mut edit.stash.drop_without_asking, tr("Drop stash"));
             const POP: [(Option<bool>, &str); 3] = [
                 (None, "Ask whether to apply it"),
                 (Some(true), "Apply it again"),
@@ -474,11 +479,11 @@ impl SettingsDialog {
             ];
             choice(
                 ui,
-                "Changes stashed by a checkout",
+                tr("Changes stashed by a checkout"),
                 &POP,
                 &mut edit.checkout.pop_stash,
             );
-            ui.label("Submodules:");
+            ui.label(tr("Submodules:"));
             const UPDATE: [(Option<bool>, &str); 3] = [
                 (None, "Ask whether to update them"),
                 (Some(true), "Update them"),
@@ -486,7 +491,7 @@ impl SettingsDialog {
             ];
             choice(
                 ui,
-                "Update submodules on checkout",
+                tr("Update submodules on checkout"),
                 &UPDATE,
                 &mut edit.submodules.update_on_checkout,
             );
@@ -496,53 +501,53 @@ impl SettingsDialog {
     /// The choices the windows of the actions open with.
     fn detailed(&mut self, ui: &mut Ui) {
         let edit = &mut self.edit;
-        group(ui, "Checkout branch window", |ui| {
-            labeled(ui, "Local changes", CAPTION, |ui, _| {
+        group(ui, tr("Checkout branch window"), |ui| {
+            labeled(ui, tr("Local changes"), CAPTION, |ui, _| {
                 let local = &mut edit.checkout.local_changes;
-                widgets::radio_value(ui, local, LocalChanges::Keep, "Don't change");
-                widgets::radio_value(ui, local, LocalChanges::Merge, "Merge");
-                widgets::radio_value(ui, local, LocalChanges::Stash, "Stash");
+                widgets::radio_value(ui, local, LocalChanges::Keep, tr("Don't change"));
+                widgets::radio_value(ui, local, LocalChanges::Merge, tr("Merge"));
+                widgets::radio_value(ui, local, LocalChanges::Stash, tr("Stash"));
             });
         });
-        group(ui, "Pull window", |ui| {
+        group(ui, tr("Pull window"), |ui| {
             const FORM: [(PullAction, &str); 3] = [
                 (PullAction::Merge, "Merge"),
                 (PullAction::Rebase, "Rebase"),
                 (PullAction::Fetch, "Fetch only"),
             ];
-            choice(ui, "Pull with", &FORM, &mut edit.remote.form_pull);
-            ui.checkbox(&mut edit.remote.autostash, "Auto stash before a pull");
+            choice(ui, tr("Pull with"), &FORM, &mut edit.remote.form_pull);
+            ui.checkbox(&mut edit.remote.autostash, tr("Auto stash before a pull"));
         });
         let operations = &mut edit.operations;
-        group(ui, "Merge window", |ui| {
+        group(ui, tr("Merge window"), |ui| {
             ui.checkbox(
                 &mut operations.merge_no_ff,
-                "Always create a new merge commit",
+                tr("Always create a new merge commit"),
             );
-            ui.checkbox(&mut operations.merge_no_commit, "Do not commit");
+            ui.checkbox(&mut operations.merge_no_commit, tr("Do not commit"));
         });
-        group(ui, "Cherry pick and revert windows", |ui| {
+        group(ui, tr("Cherry pick and revert windows"), |ui| {
             ui.checkbox(
                 &mut operations.pick_commit,
-                "Cherry pick: automatically create a commit",
+                tr("Cherry pick: automatically create a commit"),
             );
             ui.checkbox(
                 &mut operations.pick_reference,
-                "Add commit reference to commit message",
+                tr("Add commit reference to commit message"),
             );
             ui.checkbox(
                 &mut operations.revert_commit,
-                "Revert: automatically create a commit",
+                tr("Revert: automatically create a commit"),
             );
         });
-        group(ui, "Rebase and reset windows", |ui| {
+        group(ui, tr("Rebase and reset windows"), |ui| {
             ui.checkbox(
                 &mut operations.rebase_autostash,
-                "Auto stash before a rebase",
+                tr("Auto stash before a rebase"),
             );
             ui.checkbox(
                 &mut operations.reset_checkout,
-                "Checkout branch after reset",
+                tr("Checkout branch after reset"),
             );
         });
     }
@@ -569,8 +574,8 @@ fn language_group(ui: &mut Ui, chosen: &mut Language) {
     let drawable = *chosen == Language::ENGLISH || readable(&language::sample(*chosen));
     let current = languages.iter().position(|l| l == chosen);
     let mut picked = None;
-    group(ui, "Language", |ui| {
-        labeled(ui, "Language", CAPTION, |ui, label| {
+    group(ui, tr("Language"), |ui| {
+        labeled(ui, tr("Language"), CAPTION, |ui, label| {
             let (response, at) = DropDown {
                 id: ui.make_persistent_id("settings_language"),
                 size: vec2(ui.available_width().min(300.0), metrics::TEXT_BOX_HEIGHT),
@@ -583,14 +588,14 @@ fn language_group(ui: &mut Ui, chosen: &mut Language) {
             response.labelled_by(label);
             picked = at;
         });
-        ui.label(
+        ui.label(tr(
             "The translations are Git Extensions'. Texts that only gitextrust has stay English.",
-        );
+        ));
         if !drawable {
-            let text = format!(
-                "No installed font has the characters of {}: the texts stay English until one \
+            let text = trf(
+                "No installed font has the characters of {0}: the texts stay English until one \
                  is installed, such as Noto Sans.",
-                chosen.english_name()
+                &[&chosen.english_name()],
             );
             ui.add(
                 egui::Label::new(egui::RichText::new(text).color(palette().ref_remote_branch))
@@ -612,14 +617,14 @@ fn inverted(ui: &mut Ui, off: &mut bool, text: &str) {
 
 /// A drop-down list with its caption.
 fn choice<T: Copy + PartialEq>(ui: &mut Ui, caption: &str, items: &[(T, &str)], value: &mut T) {
-    let names: Vec<String> = items.iter().map(|i| i.1.to_owned()).collect();
+    let names: Vec<String> = items.iter().map(|i| tr(i.1).to_owned()).collect();
     let current = items.iter().position(|i| i.0 == *value);
-    labeled(ui, caption, CAPTION, |ui, label| {
+    labeled(ui, tr(caption), CAPTION, |ui, label| {
         let (response, picked) = DropDown {
             id: ui.make_persistent_id(("settings_choice", caption)),
             size: vec2(ui.available_width().min(300.0), metrics::TEXT_BOX_HEIGHT),
             name: "",
-            shown: current.map_or("", |at| items[at].1),
+            shown: current.map_or("", |at| tr(items[at].1)),
             current,
             focusable: true,
         }
@@ -751,7 +756,7 @@ impl GitPage {
             }
             Err(e) => {
                 self.config = None;
-                Err(format!("Cannot read the git configuration:\n{e}"))
+                Err(trf("Cannot read the git configuration:\n{0}", &[&e]))
             }
         }
     }
@@ -826,28 +831,29 @@ impl GitPage {
     fn show(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label("Settings source:");
-            widgets::radio_value(ui, &mut self.source, Source::Effective, "Effective");
+            ui.label(tr("Settings source:"));
+            widgets::radio_value(ui, &mut self.source, Source::Effective, tr("Effective"));
             ui.add_enabled_ui(self.in_repository, |ui| {
                 widgets::radio_value(
                     ui,
                     &mut self.source,
                     Source::At(ConfigLevel::Local),
-                    "Local for current repository",
+                    tr("Local for current repository"),
                 );
             });
             widgets::radio_value(
                 ui,
                 &mut self.source,
                 Source::At(ConfigLevel::Global),
-                "Global for all repositories",
+                tr("Global for all repositories"),
             );
         });
         ui.separator();
         if self.config.is_none() {
-            error_line(ui, "The git configuration cannot be read.");
+            error_line(ui, tr("The git configuration cannot be read."));
         }
         for (key, caption) in TEXT_KEYS {
+            let caption = tr(caption);
             let (mut text, open) = self.shown(key);
             let changed = labeled(ui, caption, CAPTION, |ui, label| {
                 let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
@@ -865,14 +871,16 @@ impl GitPage {
             }
             self.several(ui, key);
         }
-        group(ui, "Line endings", |ui| {
+        group(ui, tr("Line endings"), |ui| {
             let (value, open) = self.shown(AUTOCRLF);
             let value = line_ending(&value);
             // No button is on for a value git does not know, or while git cannot read.
             let mut picked = None;
             ui.add_enabled_ui(open, |ui| {
                 for (name, text) in LINE_ENDINGS {
-                    if widgets::radio(ui, self.config.is_some() && value == name, text).clicked() {
+                    if widgets::radio(ui, self.config.is_some() && value == name, tr(text))
+                        .clicked()
+                    {
                         picked = Some(name);
                     }
                 }
@@ -889,8 +897,9 @@ impl GitPage {
     fn several(&self, ui: &mut Ui, key: &str) {
         let count = self.values(key).len();
         if count > 1 {
-            ui.label(format!(
-                "{key} has {count} values here: change them with git config."
+            ui.label(trf(
+                "{0} has {1} values here: change them with git config.",
+                &[&key, &count],
             ));
         }
     }

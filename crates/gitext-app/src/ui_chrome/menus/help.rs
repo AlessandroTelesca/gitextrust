@@ -2,6 +2,7 @@
 //! entries say so.
 
 use egui::Ui;
+use gitext_i18n::{tr, trf};
 use gitext_ui::Icon;
 
 use crate::Action;
@@ -28,48 +29,51 @@ pub(super) fn help_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
     link(
         ui,
         Icon::GotoManual,
-        "User manual",
-        "Git Extensions' online manual",
+        tr("User manual"),
+        tr("Git Extensions' online manual"),
         MANUAL_URL,
     );
     link(
         ui,
         Icon::Changelog,
-        "Changelog",
-        "The commits of GitExtRust on GitHub",
+        tr("Changelog"),
+        tr("The commits of GitExtRust on GitHub"),
         CHANGELOG_URL,
     );
     menu_separator(ui);
     link(
         ui,
         Icon::Translate,
-        "Translate Git Extensions",
-        "The translation page of Git Extensions",
+        tr("Translate Git Extensions"),
+        tr("The translation page of Git Extensions"),
         TRANSLATE_URL,
     );
     menu_separator(ui);
     link(
         ui,
         Icon::DollarSign,
-        "Donate to Git Extensions",
-        "Git Extensions' page for donations to its project",
+        tr("Donate to Git Extensions"),
+        tr("Git Extensions' page for donations to its project"),
         DONATE_URL,
     );
     link(
         ui,
         Icon::BugReport,
-        "Report an issue",
-        "The issues of GitExtRust on GitHub",
+        tr("Report an issue"),
+        tr("The issues of GitExtRust on GitHub"),
         ISSUES_URL,
     );
-    let text = "Check for updates";
+    let text = tr("Check for updates");
     let response = menu_item(ui, Some(Icon::CheckForUpdates), text, None, true);
-    let tip = format!("Ask GitHub for the latest release of GitExtRust ({RELEASES_PAGE})");
+    let tip = trf(
+        "Ask GitHub for the latest release of GitExtRust ({0})",
+        &[&RELEASES_PAGE],
+    );
     if response.on_hover_text(tip).clicked() {
         actions.push(Action::CheckForUpdates);
         ui.close();
     }
-    if menu_item(ui, Some(Icon::Information), "About", None, true).clicked() {
+    if menu_item(ui, Some(Icon::Information), tr("About"), None, true).clicked() {
         actions.push(Action::About);
         ui.close();
     }

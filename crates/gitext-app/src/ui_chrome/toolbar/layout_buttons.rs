@@ -1,6 +1,7 @@
 //! The left panel toggle and the layout buttons: split view and where the commit info is.
 
 use egui::{Popup, Rect, Role, Sense, Ui, WidgetInfo, vec2};
+use gitext_i18n::tr;
 use gitext_ui::theme::metrics;
 use gitext_ui::{Icon, widgets};
 
@@ -39,7 +40,7 @@ pub(super) fn layout_buttons(
         ui,
         Icon::LayoutSidebarLeft,
         None,
-        "Toggle left panel",
+        tr("Toggle left panel"),
         layout.show_left_panel,
     )
     .clicked()
@@ -51,7 +52,7 @@ pub(super) fn layout_buttons(
             ui,
             Icon::LayoutFooter,
             None,
-            "Toggle split view layout",
+            tr("Toggle split view layout"),
             layout.split_view,
         )
         .clicked()
@@ -67,6 +68,7 @@ fn position_button(ui: &mut Ui, position: CommitInfoPosition, actions: &mut Vec<
     let enabled = ui.is_enabled();
     let chosen = POSITIONS.iter().find(|(p, ..)| *p == position);
     let (_, icon, caption) = *chosen.unwrap_or(&POSITIONS[0]);
+    let caption = tr(caption);
     let width = metrics::TOOLBAR_SPLIT_BUTTON_WIDTH;
     let (slot, _) = ui.allocate_exact_size(vec2(width, metrics::TOOLBAR_HEIGHT), Sense::hover());
     let rect = Rect::from_min_size(
@@ -79,7 +81,7 @@ fn position_button(ui: &mut Ui, position: CommitInfoPosition, actions: &mut Vec<
         .interact(main_rect, id, Sense::click())
         .on_hover_text(caption);
     main.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, caption));
-    let arrow_tip = "Commit info position";
+    let arrow_tip = tr("Commit info position");
     let arrow = ui
         .interact(arrow_rect, id.with("arrow"), Sense::click())
         .on_hover_text(arrow_tip);
@@ -95,7 +97,7 @@ fn position_button(ui: &mut Ui, position: CommitInfoPosition, actions: &mut Vec<
     }
     Popup::menu(&arrow).style(popup_style).show(|ui| {
         for (to, icon, text) in POSITIONS {
-            if menu_item(ui, Some(icon), text, None, true).clicked() {
+            if menu_item(ui, Some(icon), tr(text), None, true).clicked() {
                 actions.push(Action::Layout(LayoutCommand::CommitInfo(to)));
                 ui.close();
             }

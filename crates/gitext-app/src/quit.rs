@@ -2,6 +2,7 @@
 //! halfway) or an editor holds unsaved text. A signal (SIGTERM at a shutdown) is not asked about:
 //! the process just ends.
 
+use gitext_i18n::{tr, trf};
 use std::path::PathBuf;
 
 use egui::{Align, Context, Layout, ViewportCommand, vec2};
@@ -52,7 +53,7 @@ impl Quit {
         let Some(question) = &self.question else {
             return;
         };
-        let (answer, close) = dialogs::dialog(ctx, ID, "Quit", 420.0, |ui| {
+        let (answer, close) = dialogs::dialog(ctx, ID, tr("Quit"), 420.0, |ui| {
             ui.horizontal_top(|ui| {
                 ui.add(icons::image(ui.ctx(), Icon::Warning));
                 ui.add_space(6.0);
@@ -67,9 +68,9 @@ impl Quit {
                     metrics::DIALOG_BUTTON_MIN_WIDTH,
                     metrics::DIALOG_BUTTON_HEIGHT,
                 );
-                let cancel = ui.add(egui::Button::new("Cancel").min_size(size));
+                let cancel = ui.add(egui::Button::new(tr("Cancel")).min_size(size));
                 dialogs::default_focus(ui, &cancel, ID);
-                let quit = ui.add(egui::Button::new("Quit").min_size(size));
+                let quit = ui.add(egui::Button::new(tr("Quit")).min_size(size));
                 if cancel.clicked() {
                     answer = Some(false);
                 } else if quit.clicked() {
@@ -99,16 +100,17 @@ impl Quit {
         }
         let running = match names.as_slice() {
             [] => None,
-            [name] => Some(format!(
-                "{name} is still running. Quitting stops it halfway."
+            [name] => Some(trf(
+                "{0} is still running. Quitting stops it halfway.",
+                &[&name],
             )),
-            [first @ .., last] => Some(format!(
-                "{} and {last} are still running. Quitting stops them halfway.",
-                first.join(", ")
+            [first @ .., last] => Some(trf(
+                "{0} and {1} are still running. Quitting stops them halfway.",
+                &[&first.join(", "), &last],
             )),
         };
         let unsaved =
-            unsaved.map(|what| format!("{what} has unsaved changes. Quitting loses them."));
+            unsaved.map(|what| trf("{0} has unsaved changes. Quitting loses them.", &[&what]));
         let parts: Vec<String> = running.into_iter().chain(unsaved).collect();
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     }

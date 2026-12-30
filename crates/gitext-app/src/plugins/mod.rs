@@ -20,6 +20,7 @@ mod proxy_switcher;
 mod release_notes;
 pub(crate) mod statistics;
 
+use gitext_i18n::tr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -57,7 +58,7 @@ pub(crate) enum PluginId {
 /// One built-in plugin.
 pub(crate) struct Plugin {
     pub(crate) id: PluginId,
-    /// GE's name of it.
+    /// GE's name of it, in English: translated where it is shown.
     pub(crate) name: &'static str,
     pub(crate) icon: Icon,
     pub(crate) needs_repository: bool,
@@ -154,7 +155,7 @@ pub(crate) static PLUGINS: [Plugin; 10] = [
 
 /// The settings page of a plugin that has none.
 fn no_settings(ui: &mut Ui, _: &mut PluginSettings) -> bool {
-    ui.label("This plugin has no settings.");
+    ui.label(tr("This plugin has no settings."));
     false
 }
 
@@ -167,7 +168,7 @@ impl PluginId {
 impl Plugin {
     /// Why the menu entry is greyed, apart from what a bare repository cannot do.
     pub(crate) fn unavailable(&self, has_repository: bool) -> Option<&'static str> {
-        (self.needs_repository && !has_repository).then_some("Open a repository first.")
+        (self.needs_repository && !has_repository).then_some(tr("Open a repository first."))
     }
 }
 
@@ -466,7 +467,7 @@ impl GitExtApp {
                     self.plugins.settings.reload(&dir, &mut errors);
                     if let Some(error) = errors.into_iter().next() {
                         self.dialog = Some(Dialog::Message {
-                            title: plugin.name.to_owned(),
+                            title: tr(plugin.name).to_owned(),
                             text: error,
                             icon: Icon::Warning,
                         });

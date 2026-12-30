@@ -10,6 +10,7 @@
 //! button of its own [`blocks`].
 
 use egui::{Context, Id, Response, Ui};
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 
 use crate::Action;
@@ -153,7 +154,7 @@ pub(crate) fn menu_item(
     let blocked = blocks(ui.ctx(), needs_work_tree);
     let response = ui_chrome::menu_item(ui, icon, text, shortcut, enabled && !blocked);
     if blocked {
-        response.on_hover_text(REASON)
+        response.on_hover_text(tr(REASON))
     } else {
         response
     }

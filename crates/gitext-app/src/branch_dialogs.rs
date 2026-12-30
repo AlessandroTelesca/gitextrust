@@ -15,6 +15,7 @@ use gitext_git::{
     CheckoutTarget, LocalChanges, ObjectId, Orphan, RefKind, RefsSnapshot, RemoteCheckoutNames,
     normalise_branch_name,
 };
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
@@ -105,7 +106,7 @@ impl NameField {
             return None;
         }
         if self.text.trim().is_empty() {
-            return Some("Enter branch name.");
+            return Some(tr("Enter branch name."));
         }
         match &self.checked {
             Some((name, Err(reason))) if *name == self.text => Some(reason),
@@ -429,13 +430,17 @@ impl Dialog {
     ) -> DialogResult {
         let busy = progress.is_some();
         let (id, title, width) = match self {
-            Self::Create(_) => ("create_branch_dialog", "Create branch", CREATE_WIDTH),
-            Self::Checkout(_) => ("checkout_branch_dialog", "Checkout branch", CHECKOUT_WIDTH),
-            Self::Delete(_) => ("delete_branch_dialog", "Delete branch", DELETE_WIDTH),
-            Self::Rename(_) => ("rename_branch_dialog", "Rename branch", RENAME_WIDTH),
+            Self::Create(_) => ("create_branch_dialog", tr("Create branch"), CREATE_WIDTH),
+            Self::Checkout(_) => (
+                "checkout_branch_dialog",
+                tr("Checkout branch"),
+                CHECKOUT_WIDTH,
+            ),
+            Self::Delete(_) => ("delete_branch_dialog", tr("Delete branch"), DELETE_WIDTH),
+            Self::Rename(_) => ("rename_branch_dialog", tr("Rename branch"), RENAME_WIDTH),
             Self::Revision(_) => (
                 "checkout_revision_dialog",
-                "Checkout revision",
+                tr("Checkout revision"),
                 REVISION_WIDTH,
             ),
         };
@@ -884,23 +889,23 @@ pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<Ob
                 let Some((revision, names)) = found else {
                     // A commit that is not in the list, or no list: the commit window.
                     match id {
-                        Some(id) => ui.label(format!("Commit hash:  {}", id.to_hex())),
-                        None => {
-                            ui.label(egui::RichText::new("No revision").color(palette().text_muted))
-                        }
+                        Some(id) => ui.label(trf("Commit hash:  {0}", &[&id.to_hex()])),
+                        None => ui.label(
+                            egui::RichText::new(tr("No revision")).color(palette().text_muted),
+                        ),
                     };
                     return;
                 };
-                ui.label(format!("Author:  {}", revision.author));
-                ui.label(format!(
-                    "Date:  {}",
-                    fmt::relative_date(fmt::now_unix(), revision.author_time)
+                ui.label(trf("Author:  {0}", &[&revision.author]));
+                ui.label(trf(
+                    "Date:  {0}",
+                    &[&fmt::relative_date(fmt::now_unix(), revision.author_time)],
                 ));
-                ui.label(format!("Commit hash:  {}", revision.id.to_hex()));
+                ui.label(trf("Commit hash:  {0}", &[&revision.id.to_hex()]));
                 if !names.is_empty() {
-                    ui.label(format!("Branches and tags:  {names}"));
+                    ui.label(trf("Branches and tags:  {0}", &[&names]));
                 }
-                ui.add(egui::Label::new(format!("Message:  {}", revision.subject)).truncate());
+                ui.add(egui::Label::new(trf("Message:  {0}", &[&revision.subject])).truncate());
             });
         });
 }
@@ -910,53 +915,62 @@ impl CreateDialog {
         const LABEL: f32 = 180.0;
         let field_w = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut submit = enter;
-        submit |= labeled(ui, "Branch name", LABEL, |ui, label| {
+        submit |= labeled(ui, tr("Branch name"), LABEL, |ui, label| {
             self.name.show(ui, "create_branch_name", label, field_w)
         });
         if self.unborn && self.bare {
-            ui.label("The repository has no commits: there is nothing to create a branch on.");
+            ui.label(tr(
+                "The repository has no commits: there is nothing to create a branch on.",
+            ));
         } else if self.unborn {
-            ui.label("Creating orphan branch (repository has no commits)");
+            ui.label(tr("Creating orphan branch (repository has no commits)"));
         } else {
             ui.add_enabled_ui(!self.orphan, |ui| {
-                labeled(ui, "Create branch at this revision", LABEL, |ui, label| {
-                    ui.add_sized(
-                        vec2(field_w, metrics::TEXT_BOX_HEIGHT),
-                        widgets::text_box(&mut self.revision),
-                    )
-                    .labelled_by(label);
-                });
+                labeled(
+                    ui,
+                    tr("Create branch at this revision"),
+                    LABEL,
+                    |ui, label| {
+                        ui.add_sized(
+                            vec2(field_w, metrics::TEXT_BOX_HEIGHT),
+                            widgets::text_box(&mut self.revision),
+                        )
+                        .labelled_by(label);
+                    },
+                );
             });
         }
         labeled(ui, "", LABEL, |ui, _| {
             ui.add_enabled(
                 !self.orphan && !self.bare,
-                egui::Checkbox::new(&mut self.checkout, "Checkout after create"),
+                egui::Checkbox::new(&mut self.checkout, tr("Checkout after create")),
             )
-            .on_disabled_hover_text(if self.bare { bare::REASON } else { "" });
+            .on_disabled_hover_text(if self.bare { tr(bare::REASON) } else { "" });
         });
         if !self.unborn {
             let id = summary_commit(repo, &self.revision, self.preset.as_ref());
             commit_summary(ui, repo, id);
         }
-        group(ui, "Orphan", |ui| {
+        group(ui, tr("Orphan"), |ui| {
             ui.horizontal(|ui| {
                 let orphan = ui
                     .add_enabled(
                         !self.unborn && !self.bare,
-                        egui::Checkbox::new(&mut self.orphan, "Create orphan"),
+                        egui::Checkbox::new(&mut self.orphan, tr("Create orphan")),
                     )
-                    .on_hover_text("New branch will have NO parents")
-                    .on_disabled_hover_text(if self.bare { bare::REASON } else { "" });
+                    .on_hover_text(tr("New branch will have NO parents"))
+                    .on_disabled_hover_text(if self.bare { tr(bare::REASON) } else { "" });
                 // `chkCreateOrphan_CheckedChanged`: an orphan is always checked out.
                 if orphan.changed() && self.orphan {
                     self.checkout = true;
                 }
                 ui.add_enabled(
                     self.orphan,
-                    egui::Checkbox::new(&mut self.clear, "Clear working directory and index"),
+                    egui::Checkbox::new(&mut self.clear, tr("Clear working directory and index")),
                 )
-                .on_hover_text("Remove files from the working directory and from the index");
+                .on_hover_text(tr(
+                    "Remove files from the working directory and from the index",
+                ));
             });
         });
         error_slot(ui, self.name.error());
@@ -964,7 +978,7 @@ impl CreateDialog {
         submit |= default_button(
             ui,
             Some(Icon::BranchCreate),
-            "Create branch",
+            tr("Create branch"),
             107.0,
             enabled,
         );
@@ -980,8 +994,8 @@ impl CreateDialog {
         };
         if !self.orphan && start.is_empty() {
             return DialogResult::Refuse(
-                "Create branch",
-                "Select 1 revision to create the branch on.".to_owned(),
+                tr("Create branch"),
+                tr("Select 1 revision to create the branch on.").to_owned(),
             );
         }
         DialogResult::Submit(Request::Create {
@@ -1045,8 +1059,8 @@ impl CheckoutDialog {
         let mut submit = enter;
         ui.horizontal(|ui| {
             let was_remote = self.remote;
-            widgets::radio_value(ui, &mut self.remote, false, "Local branch");
-            widgets::radio_value(ui, &mut self.remote, true, "Remote branch");
+            widgets::radio_value(ui, &mut self.remote, false, tr("Local branch"));
+            widgets::radio_value(ui, &mut self.remote, true, tr("Remote branch"));
             if was_remote != self.remote {
                 self.branch.clear();
                 self.asked = None;
@@ -1059,12 +1073,12 @@ impl CheckoutDialog {
         } else {
             &self.locals
         };
-        let field = labeled(ui, "Select branch", LABEL, |ui, label| {
+        let field = labeled(ui, tr("Select branch"), LABEL, |ui, label| {
             combo_box(
                 ui,
                 &mut self.branch,
                 "checkout_branch_name",
-                "Branch list",
+                tr("Branch list"),
                 label,
                 width,
                 items,
@@ -1084,13 +1098,18 @@ impl CheckoutDialog {
             submit |= self.remote_options(ui);
         }
         if self.dirty {
-            group(ui, "Local changes", |ui| {
+            group(ui, tr("Local changes"), |ui| {
                 ui.horizontal(|ui| {
-                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Keep, "Don't change");
-                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Merge, "Merge");
-                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Stash, "Stash");
-                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Reset, "Reset");
-                    ui.checkbox(&mut self.set_default, "Set as default");
+                    widgets::radio_value(
+                        ui,
+                        &mut self.changes,
+                        LocalChanges::Keep,
+                        tr("Don't change"),
+                    );
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Merge, tr("Merge"));
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Stash, tr("Stash"));
+                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Reset, tr("Reset"));
+                    ui.checkbox(&mut self.set_default, tr("Set as default"));
                 });
             });
         }
@@ -1105,7 +1124,7 @@ impl CheckoutDialog {
         let custom_bad =
             self.remote && self.choice == RemoteChoice::Custom && self.custom.error().is_some();
         let enabled = !waiting && !custom_bad;
-        submit |= default_button(ui, None, "Checkout", 75.0, enabled);
+        submit |= default_button(ui, None, tr("Checkout"), 75.0, enabled);
         if !(submit && enabled) {
             return DialogResult::Open;
         }
@@ -1119,9 +1138,9 @@ impl CheckoutDialog {
         let exists = proposals.is_none_or(|n| n.local_exists);
         let local = proposals.map(|n| n.local.clone()).unwrap_or_default();
         let reset_text = if exists {
-            "Reset local branch with the name:"
+            tr("Reset local branch with the name:")
         } else {
-            "Create local branch with same name:"
+            tr("Create local branch with same name:")
         };
         let choice = &mut self.choice;
         ui.horizontal(|ui| {
@@ -1147,7 +1166,7 @@ impl CheckoutDialog {
                             ui,
                             &mut self.choice,
                             RemoteChoice::Custom,
-                            "Create local branch with custom name:",
+                            tr("Create local branch with custom name:"),
                         )
                     },
                 )
@@ -1163,7 +1182,7 @@ impl CheckoutDialog {
             ui,
             &mut self.choice,
             RemoteChoice::Detach,
-            "Checkout the commit (in detached head)",
+            tr("Checkout the commit (in detached head)"),
         );
         if self.choice == RemoteChoice::Custom
             && let Some(error) = self.custom.error()
@@ -1180,7 +1199,7 @@ impl CheckoutDialog {
             &self.locals
         };
         if !items.contains(&self.branch) {
-            self.error = Some("An existing branch must be selected.".to_owned());
+            self.error = Some(tr("An existing branch must be selected.").to_owned());
             return DialogResult::Open;
         }
         let target = if self.remote {
@@ -1218,7 +1237,7 @@ impl DeleteDialog {
         const LABEL: f32 = 95.0;
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut submit = enter;
-        let field = labeled(ui, "Select branches", LABEL, |ui, label| {
+        let field = labeled(ui, tr("Select branches"), LABEL, |ui, label| {
             let mut margin = widgets::TEXT_BOX_MARGIN;
             margin.right += COMBO_ARROW_WIDTH as i8;
             ui.add_sized(
@@ -1240,7 +1259,7 @@ impl DeleteDialog {
         if let Some(error) = &self.error {
             error_line(ui, error);
         }
-        submit |= default_button(ui, None, "Delete", 75.0, true);
+        submit |= default_button(ui, None, tr("Delete"), 75.0, true);
         if !submit {
             return DialogResult::Open;
         }
@@ -1249,13 +1268,16 @@ impl DeleteDialog {
             return DialogResult::Open;
         }
         if let Some(unknown) = names.iter().find(|n| !self.branches.contains(n)) {
-            self.error = Some(format!("“{unknown}” is not a local branch."));
+            self.error = Some(trf("“{0}” is not a local branch.", &[&unknown]));
             return DialogResult::Open;
         }
         if let Some(current) = self.current.as_ref().filter(|c| names.contains(c)) {
             return DialogResult::Refuse(
-                "Delete Branches",
-                format!("Cannot delete the branch “{current}” which you are currently on."),
+                tr("Delete Branches"),
+                trf(
+                    "Cannot delete the branch “{0}” which you are currently on.",
+                    &[&current],
+                ),
             );
         }
         DialogResult::Submit(Request::Delete {
@@ -1266,7 +1288,12 @@ impl DeleteDialog {
 
     /// The drop-down of the box: a check box per local branch.
     fn check_list(&mut self, ui: &mut Ui, field: Rect) {
-        let arrow = combo_arrow(ui, field, Id::unique("delete_branch_arrow"), "Branch list");
+        let arrow = combo_arrow(
+            ui,
+            field,
+            Id::unique("delete_branch_arrow"),
+            tr("Branch list"),
+        );
         let p = palette();
         Popup::from_toggle_button_response(&arrow)
             .anchor(field)
@@ -1306,10 +1333,10 @@ impl RenameDialog {
         let gap = ui.spacing().item_spacing.x;
         let width = ui.available_width() - LABEL - BUTTON - 2.0 * gap;
         let mut submit = enter;
-        labeled(ui, "New name", LABEL, |ui, label| {
+        labeled(ui, tr("New name"), LABEL, |ui, label| {
             submit |= self.name.show(ui, "rename_branch_name", label, width);
-            let button =
-                egui::Button::new("Rename").min_size(vec2(BUTTON, metrics::DIALOG_BUTTON_HEIGHT));
+            let button = egui::Button::new(tr("Rename"))
+                .min_size(vec2(BUTTON, metrics::DIALOG_BUTTON_HEIGHT));
             submit |= ui
                 .add_enabled(self.name.error().is_none(), button)
                 .clicked();
@@ -1334,7 +1361,7 @@ impl RevisionDialog {
         const LABEL: f32 = 130.0;
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut submit = enter;
-        let field = labeled(ui, "Checkout this revision", LABEL, |ui, label| {
+        let field = labeled(ui, tr("Checkout this revision"), LABEL, |ui, label| {
             ui.add_sized(
                 vec2(width, metrics::TEXT_BOX_HEIGHT),
                 widgets::text_box(&mut self.revision),
@@ -1346,15 +1373,18 @@ impl RevisionDialog {
         }
         submit |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         labeled(ui, "", LABEL, |ui, _| {
-            ui.checkbox(&mut self.force, "Force (reset local changes)");
+            ui.checkbox(&mut self.force, tr("Force (reset local changes)"));
         });
-        submit |= default_button(ui, Some(Icon::BranchCheckout), "Checkout", 84.0, true);
+        submit |= default_button(ui, Some(Icon::BranchCheckout), tr("Checkout"), 84.0, true);
         if !submit {
             return DialogResult::Open;
         }
         let revision = revision_of(&self.revision, self.preset.as_ref());
         if revision.is_empty() {
-            return DialogResult::Refuse("Checkout", "Select 1 revision to checkout.".to_owned());
+            return DialogResult::Refuse(
+                tr("Checkout"),
+                tr("Select 1 revision to checkout.").to_owned(),
+            );
         }
         DialogResult::Submit(Request::Checkout(CheckoutRequest {
             target: CheckoutTarget::Detached(revision),

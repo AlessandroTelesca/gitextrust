@@ -16,6 +16,7 @@
 //! At an `edit` stop (`OperationState::editing`) the commit dialog offers "Amend commit", which
 //! it does in no other state of an operation; the bar then continues the rebase.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -81,11 +82,11 @@ pub(crate) enum OpCommand {
 /// GE's name of an operation, as a title.
 pub(crate) fn operation_title(operation: Operation) -> &'static str {
     match operation {
-        Operation::Merge => "Merge",
-        Operation::Rebase => "Rebase",
-        Operation::CherryPick => "Cherry pick",
-        Operation::Revert => "Revert",
-        Operation::Am => "Patch",
+        Operation::Merge => tr("Merge"),
+        Operation::Rebase => tr("Rebase"),
+        Operation::CherryPick => tr("Cherry pick"),
+        Operation::Revert => tr("Revert"),
+        Operation::Am => tr("Patch"),
     }
 }
 
@@ -134,7 +135,7 @@ impl Target {
                 wake();
             })
             .map(drop)
-            .map_err(|e| format!("Cannot start a thread: {e}"))
+            .map_err(|e| trf("Cannot start a thread: {0}", &[&e]))
     }
 }
 

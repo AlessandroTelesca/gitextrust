@@ -5,6 +5,7 @@ use egui::text_edit::TextEditState;
 use egui::{Align, Context, FontFamily, FontId, Id, Key, Layout, ScrollArea, TextEdit, vec2};
 use gitext_git::askpass::Prompt;
 use gitext_git::{CancelToken, ProgressEvent, redact_passwords};
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
@@ -74,7 +75,7 @@ impl Cut {
         let from = self.at + self.marker;
         let to = line_end((log.len() - MAX_LOG / 2).max(from));
         self.lines += log[from..to].bytes().filter(|&b| b == b'\n').count();
-        let marker = format!("… {} lines omitted …\n", self.lines);
+        let marker = trf("… {0} lines omitted …\n", &[&self.lines]);
         log.replace_range(self.at..to, &marker);
         self.marker = marker.len();
     }
@@ -175,7 +176,7 @@ impl Process {
             free = dialogs::nothing_focused(ui);
             let arrow = if self.show_log { "⏷" } else { "⏵" };
             if ui
-                .add(egui::Button::new(format!("{arrow} Output")).frame(false))
+                .add(egui::Button::new(trf("{0} Output", &[&arrow])).frame(false))
                 .clicked()
             {
                 self.show_log = !self.show_log;
@@ -196,9 +197,9 @@ impl Process {
             ui.horizontal(|ui| {
                 let (icon, text) = match self.state {
                     ProcessState::Running => (None, self.phase_text()),
-                    ProcessState::Aborting => (None, "Aborting…".to_owned()),
-                    ProcessState::Succeeded => (Some(Icon::Information), "Done".to_owned()),
-                    ProcessState::Failed => (Some(Icon::Warning), "Failed".to_owned()),
+                    ProcessState::Aborting => (None, tr("Aborting…").to_owned()),
+                    ProcessState::Succeeded => (Some(Icon::Information), tr("Done").to_owned()),
+                    ProcessState::Failed => (Some(Icon::Warning), tr("Failed").to_owned()),
                     ProcessState::Aborted => (Some(Icon::Warning), self.aborted_text.to_owned()),
                 };
                 match icon {
@@ -230,20 +231,20 @@ impl Process {
                     metrics::DIALOG_BUTTON_MIN_WIDTH,
                     metrics::DIALOG_BUTTON_HEIGHT,
                 );
-                let abort = egui::Button::new("Abort").min_size(size);
+                let abort = egui::Button::new(tr("Abort")).min_size(size);
                 if ui
                     .add_enabled(self.state == ProcessState::Running, abort)
                     .clicked()
                 {
                     result = ProcessResult::Abort;
                 }
-                let ok = egui::Button::new("OK").min_size(size);
+                let ok = egui::Button::new(tr("OK")).min_size(size);
                 if ui.add_enabled(!running, ok).clicked() {
                     result = ProcessResult::Close;
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let mut keep = keep_open;
-                    if ui.checkbox(&mut keep, "Keep dialog open").changed() {
+                    if ui.checkbox(&mut keep, tr("Keep dialog open")).changed() {
                         result = ProcessResult::KeepOpen(keep);
                     }
                 });
@@ -286,7 +287,7 @@ impl Process {
         match &self.phase {
             Some((name, Some(percent))) => format!("{name}: {percent}%"),
             Some((name, None)) => name.clone(),
-            None => "Running…".to_owned(),
+            None => tr("Running…").to_owned(),
         }
     }
 }
@@ -321,7 +322,7 @@ impl CredentialPrompt {
         let (answer, close) = dialogs::dialog(
             ctx,
             "credential_dialog",
-            "Authentication",
+            tr("Authentication"),
             PROMPT_WIDTH,
             |ui| {
                 let label = ui.add(egui::Label::new(&text).wrap());
@@ -346,10 +347,13 @@ impl CredentialPrompt {
                         metrics::DIALOG_BUTTON_MIN_WIDTH,
                         metrics::DIALOG_BUTTON_HEIGHT,
                     );
-                    if ui.add(egui::Button::new("Cancel").min_size(size)).clicked() {
+                    if ui
+                        .add(egui::Button::new(tr("Cancel")).min_size(size))
+                        .clicked()
+                    {
                         answer = Some(false);
                     }
-                    if ui.add(egui::Button::new("OK").min_size(size)).clicked() {
+                    if ui.add(egui::Button::new(tr("OK")).min_size(size)).clicked() {
                         answer = Some(true);
                     }
                 });

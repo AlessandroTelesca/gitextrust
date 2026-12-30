@@ -1,6 +1,7 @@
 //! The Start menu.
 
 use egui::Ui;
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 
 use crate::config::Favourites;
@@ -14,7 +15,7 @@ pub(in crate::ui_chrome) fn favourites_menu(
     favourites: &Favourites,
     actions: &mut Vec<Action>,
 ) {
-    submenu(ui, Some(Icon::Star), "Favorite repositories", |ui| {
+    submenu(ui, Some(Icon::Star), tr("Favorite repositories"), |ui| {
         let categories = favourites.categories();
         if categories.is_empty() {
             menu_item(ui, None, "(none)", None, false);
@@ -35,38 +36,51 @@ pub(in crate::ui_chrome) fn favourites_menu(
 pub(super) fn start_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>) {
     // `StartToolStripMenuItem.axaml`: Create, Open, Favorite, Recent, -, Clone, -, Exit.
     let icon = Some(Icon::RepoCreate);
-    if menu_item(ui, icon, "Create new repository...", None, true).clicked() {
+    if menu_item(ui, icon, tr("Create new repository..."), None, true).clicked() {
         actions.push(Action::Repos(RepoCommand::Create));
         ui.close();
     }
-    if menu_item(ui, Some(Icon::OpenRepo), "Open...", Some("Ctrl+O"), true).clicked() {
+    if menu_item(
+        ui,
+        Some(Icon::OpenRepo),
+        tr("Open..."),
+        Some("Ctrl+O"),
+        true,
+    )
+    .clicked()
+    {
         actions.push(Action::OpenDialog);
         ui.close();
     }
     favourites_menu(ui, &app.repo_ops.favourites, actions);
-    submenu(ui, Some(Icon::RecentRepos), "Recent repositories", |ui| {
-        if app.recent.paths().is_empty() {
-            menu_item(ui, None, "(none)", None, false);
-        }
-        for path in app.recent.paths() {
-            if menu_item(ui, None, &path.display().to_string(), None, true).clicked() {
-                actions.push(Action::Repos(RepoCommand::Open(path.clone())));
-                ui.close();
+    submenu(
+        ui,
+        Some(Icon::RecentRepos),
+        tr("Recent repositories"),
+        |ui| {
+            if app.recent.paths().is_empty() {
+                menu_item(ui, None, "(none)", None, false);
             }
-        }
-        if !app.recent.paths().is_empty() {
-            menu_separator(ui);
-            if menu_item(ui, None, "Clear list", None, true).clicked() {
-                actions.push(Action::ClearRecent);
-                ui.close();
+            for path in app.recent.paths() {
+                if menu_item(ui, None, &path.display().to_string(), None, true).clicked() {
+                    actions.push(Action::Repos(RepoCommand::Open(path.clone())));
+                    ui.close();
+                }
             }
-        }
-    });
+            if !app.recent.paths().is_empty() {
+                menu_separator(ui);
+                if menu_item(ui, None, tr("Clear list"), None, true).clicked() {
+                    actions.push(Action::ClearRecent);
+                    ui.close();
+                }
+            }
+        },
+    );
     menu_separator(ui);
     if menu_item(
         ui,
         Some(Icon::CloneRepoGit),
-        "Clone repository...",
+        tr("Clone repository..."),
         None,
         true,
     )
@@ -76,7 +90,7 @@ pub(super) fn start_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>
         ui.close();
     }
     menu_separator(ui);
-    if menu_item(ui, None, "Exit", Some("Ctrl+Q"), true).clicked() {
+    if menu_item(ui, None, tr("Exit"), Some("Ctrl+Q"), true).clicked() {
         actions.push(Action::Exit);
         ui.close();
     }

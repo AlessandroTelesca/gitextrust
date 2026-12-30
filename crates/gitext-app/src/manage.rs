@@ -1,6 +1,7 @@
 //! What ties "Remote repositories", the worktree and submodule actions and `upkeep` into the main
 //! window: when they may start, what they keep from starting, and what follows them.
 
+use gitext_i18n::{tr, trf};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -194,7 +195,7 @@ impl GitExtApp {
                 let config_dir = self.options.config_dir.clone();
                 self.windows.open_commit(ctx, &info, config_dir);
             }
-            Err(e) => self.show_message(ctx, ("Commit", e.to_string(), Icon::Warning)),
+            Err(e) => self.show_message(ctx, (tr("Commit"), e.to_string(), Icon::Warning)),
         }
     }
 
@@ -215,8 +216,8 @@ impl GitExtApp {
             self.apply(ctx, vec![Action::OpenPath(path.to_owned())]);
         } else {
             self.dialog = Some(Dialog::Message {
-                title: "Worktrees".to_owned(),
-                text: format!("Worktree directory not found: {}", path.display()),
+                title: tr("Worktrees").to_owned(),
+                text: trf("Worktree directory not found: {0}", &[&path.display()]),
                 icon: Icon::Warning,
             });
             ctx.request_repaint();
@@ -240,7 +241,7 @@ impl GitExtApp {
             match ask {
                 Ask::Commit(dir) => self.commit_in(ctx, &dir),
                 Ask::NotStarted(why) => {
-                    self.show_message(ctx, ("Submodules", why, Icon::Warning));
+                    self.show_message(ctx, (tr("Submodules"), why, Icon::Warning));
                 }
                 Ask::Staged(work_tree, error) => {
                     if let Some(r) = &mut self.repo
@@ -250,8 +251,8 @@ impl GitExtApp {
                     }
                     self.windows.reload();
                     if let Some(error) = error {
-                        let text = format!("The submodule was not staged: {error}");
-                        self.show_message(ctx, ("Stage in superproject", text, Icon::Warning));
+                        let text = trf("The submodule was not staged: {0}", &[&error]);
+                        self.show_message(ctx, (tr("Stage in superproject"), text, Icon::Warning));
                     }
                 }
             }

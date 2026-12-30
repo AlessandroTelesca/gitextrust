@@ -1,6 +1,7 @@
 //! "Create new repository" (GE's `FormInit`) and the name of a favourites category
 //! (`FormDashboardCategoryTitle`).
 
+use gitext_i18n::tr;
 use std::path::{Path, PathBuf};
 
 use egui::{Align, Context, Id, Key, Layout, Ui, vec2};
@@ -79,11 +80,13 @@ impl InitDialog {
         let typed = self.directory.trim();
         let path = Path::new(typed);
         if typed.is_empty() {
-            Err("Please choose a directory.")
+            Err(tr("Please choose a directory."))
         } else if !path.is_absolute() {
-            Err("Choose a directory by its full path.")
+            Err(tr("Choose a directory by its full path."))
         } else if path.exists() && !path.is_dir() {
-            Err("Cannot initialize a new repository on a file. Please choose a directory.")
+            Err(tr(
+                "Cannot initialize a new repository on a file. Please choose a directory.",
+            ))
         } else {
             // Without a trailing slash.
             Ok(path.components().collect())
@@ -92,7 +95,7 @@ impl InitDialog {
 
     /// Draw it. A dialog that is `covered` by a question takes no input.
     pub(crate) fn show(&mut self, ctx: &Context, covered: bool) -> Answer {
-        let title = "Create new repository";
+        let title = tr("Create new repository");
         let (accept, close) = dialogs::dialog(ctx, "init_dialog", title, INIT_WIDTH, |ui| {
             if covered {
                 ui.disable();
@@ -108,13 +111,13 @@ impl InitDialog {
 
     fn contents(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
-        let browse = labeled(ui, "Directory:", INIT_LABEL, |ui, label| {
+        let browse = labeled(ui, tr("Directory:"), INIT_LABEL, |ui, label| {
             let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
             let field = combo_box(
                 ui,
                 &mut self.directory,
                 "init_directory",
-                "Directory history",
+                tr("Directory history"),
                 label,
                 width,
                 &self.history,
@@ -127,7 +130,7 @@ impl InitDialog {
             }
             enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let image = icons::image(ui.ctx(), Icon::FileExplorer);
-            let button = egui::Button::image_and_text(image, "Browse");
+            let button = egui::Button::image_and_text(image, tr("Browse"));
             let size = vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT);
             ui.add_sized(size, button).clicked()
         });
@@ -151,18 +154,18 @@ impl InitDialog {
                 None => {}
             }
         }
-        group(ui, "Repository type", |ui| {
-            widgets::radio_value(ui, &mut self.central, false, "Personal repository");
+        group(ui, tr("Repository type"), |ui| {
+            widgets::radio_value(ui, &mut self.central, false, tr("Personal repository"));
             widgets::radio_value(
                 ui,
                 &mut self.central,
                 true,
-                "Central repository, no working directory  (--bare --shared=all)",
+                tr("Central repository, no working directory  (--bare --shared=all)"),
             );
         });
         ui.add_space(4.0);
         error_slot(ui, self.error.as_deref());
-        let create = default_button_response(ui, None, "Create", 100.0, true);
+        let create = default_button_response(ui, None, tr("Create"), 100.0, true);
         dialogs::default_focus(ui, &create, "init_dialog");
         create.clicked() || enter
     }
@@ -197,9 +200,9 @@ impl CategoryDialog {
     pub(crate) fn check(&mut self) -> bool {
         let name = self.name();
         self.error = if name.is_empty() {
-            Some("Category name is required")
+            Some(tr("Category name is required"))
         } else if self.existing.contains(&name) && self.rename.as_ref() != Some(&name) {
-            Some("Category name already exists")
+            Some(tr("Category name already exists"))
         } else {
             None
         };
@@ -208,14 +211,14 @@ impl CategoryDialog {
 
     pub(crate) fn show(&mut self, ctx: &Context) -> Answer {
         let title = if self.rename.is_some() {
-            "Rename category"
+            tr("Rename category")
         } else {
-            "Enter Caption"
+            tr("Enter Caption")
         };
         let (accept, close) =
             dialogs::dialog(ctx, "category_dialog", title, CATEGORY_WIDTH, |ui| {
                 let mut enter = false;
-                labeled(ui, "Category name", CATEGORY_LABEL, |ui, label| {
+                labeled(ui, tr("Category name"), CATEGORY_LABEL, |ui, label| {
                     let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
                     let text = widgets::text_box(&mut self.name).id(Id::unique("category_name"));
                     let field = ui.add_sized(size, text).labelled_by(label);
@@ -238,8 +241,10 @@ impl CategoryDialog {
                 let mut accept = enter && changed;
                 let mut cancel = false;
                 ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-                    cancel = ui.add(egui::Button::new("Cancel").min_size(size)).clicked();
-                    let ok = ui.add_enabled(changed, egui::Button::new("OK").min_size(size));
+                    cancel = ui
+                        .add(egui::Button::new(tr("Cancel")).min_size(size))
+                        .clicked();
+                    let ok = ui.add_enabled(changed, egui::Button::new(tr("OK")).min_size(size));
                     accept |= ok.clicked();
                 });
                 if cancel {

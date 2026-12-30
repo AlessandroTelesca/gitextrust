@@ -4,6 +4,7 @@
 //! one is stored only by handing it to those helpers, or else kept in memory until the program
 //! ends. A token that works is reported to them (`approve`), one that is refused too (`reject`).
 
+use gitext_i18n::{tr, trf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{Context, Id, Ui, ViewportId, vec2};
@@ -86,7 +87,10 @@ impl<T: Send + 'static> Task<T> {
                 wake.request_repaint_of(ViewportId::ROOT);
             });
         if let Err(e) = spawned {
-            let _ = failed.send(Err(Failure::other(format!("Cannot start a thread: {e}"))));
+            let _ = failed.send(Err(Failure::other(trf(
+                "Cannot start a thread: {0}",
+                &[&e],
+            ))));
         }
         Self { answer, cancel }
     }
@@ -104,7 +108,7 @@ pub(super) fn finished<T>(slot: &mut Option<Task<T>>) -> Option<Result<T, Failur
         Ok(answer) => answer,
         Err(TryRecvError::Empty) => return None,
         Err(TryRecvError::Disconnected) => {
-            Err(Failure::other("The request ended without an answer."))
+            Err(Failure::other(tr("The request ended without an answer.")))
         }
     };
     *slot = None;
@@ -172,7 +176,7 @@ fn connect(
                 Err(e) => return ask(format!("git credential fill failed: {e}")),
             };
             let Some(token) = credential.password().and_then(Token::new) else {
-                return ask("What the credential helper has is not a token.".to_owned());
+                return ask(tr("What the credential helper has is not a token.").to_owned());
             };
             match login(token) {
                 Ok(connected) => {
@@ -202,8 +206,8 @@ fn connect(
                         Some(Ok(stored)) => credential = Some(stored),
                         _ => {
                             note = Some(
-                                "The credential helper did not take the token; it is kept until \
-                                 the program ends."
+                                tr("The credential helper did not take the token; it is kept until \
+                                 the program ends.")
                                     .to_owned(),
                             );
                         }
@@ -306,7 +310,7 @@ impl Account {
                 git: git_cancel,
                 http,
             },
-            Err(e) => State::Failed(format!("Cannot start a thread: {e}")),
+            Err(e) => State::Failed(trf("Cannot start a thread: {0}", &[&e])),
         };
         ctx.request_repaint();
     }
@@ -325,7 +329,7 @@ impl Account {
                     Ok(done) => done,
                     Err(TryRecvError::Empty) => return,
                     Err(TryRecvError::Disconnected) => {
-                        Connected::Failed("Connecting ended without an answer.".to_owned())
+                        Connected::Failed(tr("Connecting ended without an answer.").to_owned())
                     }
                 };
                 self.state = match done {
@@ -397,11 +401,11 @@ impl Account {
             State::Connecting { .. } => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(format!("Connecting to {host}..."));
+                    ui.label(trf("Connecting to {0}...", &[&host]));
                 });
             }
             State::Ready { login, note, .. } => {
-                ui.label(format!("Signed in to {host} as {login}."));
+                ui.label(trf("Signed in to {0} as {1}.", &[&host, &login]));
                 if let Some(note) = note {
                     error_line(ui, note);
                 }
@@ -409,7 +413,7 @@ impl Account {
             }
             State::Failed(why) => {
                 error_line(ui, why);
-                if ui.button("Try again").clicked() {
+                if ui.button(tr("Try again")).clicked() {
                     next = Some(Source::Helper);
                 }
             }
@@ -429,24 +433,24 @@ fn ask(ui: &mut Ui, host: &str, form: &mut Form) -> Option<Source> {
     if !form.why.is_empty() {
         error_line(ui, &form.why);
     }
-    ui.add(egui::Label::new(format!("There is no access token for {host} yet.")).wrap());
+    ui.add(egui::Label::new(trf("There is no access token for {0} yet.", &[&host])).wrap());
     ui.add_space(4.0);
     if !form.helper {
         ui.add(
-            egui::Label::new(
+            egui::Label::new(tr(
                 "No git credential helper is configured, so a token typed here is only kept \
                  until the program ends.",
-            )
+            ))
             .wrap(),
         );
         settings::helper_help(ui);
     } else {
-        ui.add(egui::Label::new("git's credential helper has none that works.").wrap());
+        ui.add(egui::Label::new(tr("git's credential helper has none that works.")).wrap());
     }
     ui.add_space(4.0);
     let mut enter = false;
     let id = Id::unique("github_token");
-    labeled(ui, "Access token", 100.0, |ui, label| {
+    labeled(ui, tr("Access token"), 100.0, |ui, label| {
         let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
         let field = ui
             .add_sized(
@@ -459,24 +463,25 @@ fn ask(ui: &mut Ui, host: &str, form: &mut Form) -> Option<Source> {
     if form.helper {
         ui.checkbox(
             &mut form.keep,
-            "Keep the token with git's credential helper",
+            tr("Keep the token with git's credential helper"),
         );
     }
-    ui.add(egui::Label::new(settings::SCOPES).wrap());
+    ui.add(egui::Label::new(tr(settings::SCOPES)).wrap());
     let token = Token::new(&form.token);
     ui.horizontal(|ui| {
-        let connect = ui.add_enabled(token.is_some(), egui::Button::new("Connect"));
+        let connect = ui.add_enabled(token.is_some(), egui::Button::new(tr("Connect")));
         if (connect.clicked() || enter)
             && let Some(token) = token.clone()
         {
             next = Some(Source::Typed(token, form.keep && form.helper));
         }
-        if ui.button("Try again").clicked() {
+        if ui.button(tr("Try again")).clicked() {
             next = Some(Source::Helper);
         }
     });
     ui.horizontal(|ui| {
         for (name, private) in TOKEN_PAGES {
+            let name = tr(name);
             if ui.button(name).clicked() {
                 open_url(ui.ctx(), &token_page(host, private));
             }

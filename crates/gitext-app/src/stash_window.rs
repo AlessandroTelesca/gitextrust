@@ -4,6 +4,7 @@
 //! the status are read on a background thread, again after every action of the window, on F5 and
 //! when the main window changed the repository.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -256,8 +257,8 @@ impl StashWindow {
         if let Err(e) = spawned {
             self.want = None;
             self.message_box = Some((
-                "Stash",
-                format!("Cannot start a thread: {e}"),
+                tr("Stash"),
+                trf("Cannot start a thread: {0}", &[&e]),
                 Icon::Warning,
             ));
         }
@@ -328,14 +329,14 @@ impl StashWindow {
                 wake();
             });
         if let Err(e) = spawned {
-            self.files = Some((id, Err(format!("Cannot start a thread: {e}"))));
+            self.files = Some((id, Err(trf("Cannot start a thread: {0}", &[&e]))));
         }
     }
 
     fn arrived(&mut self, data: Data) {
         let want = self.want.take().unwrap_or(Want::Same);
         if let Err(error) = &data.stashes {
-            self.message_box = Some(("Stash", error.clone(), Icon::Warning));
+            self.message_box = Some((tr("Stash"), error.clone(), Icon::Warning));
         }
         let stashes: &[Stash] = data.stashes.as_deref().unwrap_or(&[]);
         let present = |id: ObjectId| stashes.iter().any(|s| s.id == id).then_some(id);
@@ -556,7 +557,7 @@ impl StashWindow {
             self.message_box = Some(message);
         }
         if let Some((title, text)) = outcome.resolve {
-            let text = format!("{text}\n\nSolve the merge conflicts now?");
+            let text = trf("{0}\n\nSolve the merge conflicts now?", &[&text]);
             self.resolve = Some((title, text));
         }
         let Some(finished) = outcome.finished else {
@@ -598,7 +599,7 @@ impl StashWindow {
         let Some((title, text)) = &self.resolve else {
             return;
         };
-        let buttons = [("Yes", true), ("No", true)];
+        let buttons = [(tr("Yes"), true), (tr("No"), true)];
         let answer = dialogs::choose(ctx, title, text, Icon::Warning, None, &buttons, 0);
         let Some(answer) = answer else {
             return;

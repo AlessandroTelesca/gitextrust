@@ -1,6 +1,7 @@
 //! The API of pull requests: the open ones, their discussion and diff, comments, closing and
 //! creating them.
 
+use gitext_i18n::tr;
 use serde_json::{Value, json};
 
 use super::{Api, Failure, Listed, Repository, line, unreadable};
@@ -148,9 +149,9 @@ impl Api {
         let path = Self::repo_path(slug, &format!("pulls/{number}"));
         let client = self.client(DIFF)?.with_limit(DIFF_LIMIT);
         match client.get(&path) {
-            Err(Error::TooLarge) => Err(Failure::other(
+            Err(Error::TooLarge) => Err(Failure::other(tr(
                 "The diff is too large to show here. Fetch the pull request to look at it.",
-            )),
+            ))),
             answer => Ok(self.answer(answer)?.body),
         }
     }

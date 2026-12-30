@@ -1,6 +1,7 @@
 //! Asking a build server: the login is put into the request, and what the server answers is
 //! turned into something the watcher knows what to do with.
 
+use gitext_i18n::{tr, trf};
 use std::fmt;
 
 use serde_json::Value;
@@ -26,7 +27,7 @@ pub(crate) enum Login {
 impl fmt::Debug for Login {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Guest => "Guest",
+            Self::Guest => tr("Guest"),
             Self::Password { .. } => "Password(..)",
             Self::Token(_) => "Token(..)",
         })
@@ -63,7 +64,7 @@ impl From<Error> for Fail {
 }
 
 pub(crate) fn unreadable() -> Fail {
-    Fail::Other("the answer of the server could not be read".to_owned())
+    Fail::Other(tr("the answer of the server could not be read").to_owned())
 }
 
 pub(crate) fn base64(bytes: &[u8]) -> String {
@@ -109,10 +110,10 @@ impl Server {
         } else {
             Client::new(base)
         }
-        .map_err(|_| Fail::Other("the server address cannot be used".to_owned()))?;
+        .map_err(|_| Fail::Other(tr("the server address cannot be used").to_owned()))?;
         for (name, value) in headers {
             client = client.with_header(name, value).map_err(|_| {
-                Fail::Other("the login holds characters that cannot be sent".to_owned())
+                Fail::Other(tr("the login holds characters that cannot be sent").to_owned())
             })?;
         }
         Ok(Self {
@@ -130,21 +131,24 @@ impl Server {
             .is_some_and(|t| t.trim_start().starts_with("text/html"));
         let limited = answer.header("x-ratelimit-remaining") == Some("0");
         match status {
-            203 => Err(Fail::Unauthorized("the server asks for a login".to_owned())),
+            203 => Err(Fail::Unauthorized(
+                tr("the server asks for a login").to_owned(),
+            )),
             200..300 if page => Err(Fail::Unauthorized(
-                "the server answered with a login page".to_owned(),
+                tr("the server answered with a login page").to_owned(),
             )),
             200..300 => Ok(answer),
             403 | 429 if limited || status == 429 => Err(Fail::Other(
-                "the server's limit of requests is reached".to_owned(),
+                tr("the server's limit of requests is reached").to_owned(),
             )),
-            401 | 403 => Err(Fail::Unauthorized(format!(
-                "the server refused the login ({status})"
+            401 | 403 => Err(Fail::Unauthorized(trf(
+                "the server refused the login ({0})",
+                &[&status],
             ))),
             404 => Err(Fail::NotFound(
-                "not found on the server (404); check the settings".to_owned(),
+                tr("not found on the server (404); check the settings").to_owned(),
             )),
-            _ => Err(Fail::Other(format!("the server answered {status}"))),
+            _ => Err(Fail::Other(trf("the server answered {0}", &[&status]))),
         }
     }
 

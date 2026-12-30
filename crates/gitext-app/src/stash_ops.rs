@@ -4,6 +4,7 @@
 //!
 //! One action runs at a time, on a background thread.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -62,18 +63,18 @@ pub(crate) enum StashRequest {
 impl StashRequest {
     fn progress(&self) -> &'static str {
         match self {
-            Self::Save(_) => "Stashing…",
-            Self::Apply(_) | Self::Pop(_) => "Applying the stash…",
-            Self::Drop(_) => "Dropping the stash…",
+            Self::Save(_) => tr("Stashing…"),
+            Self::Apply(_) | Self::Pop(_) => tr("Applying the stash…"),
+            Self::Drop(_) => tr("Dropping the stash…"),
         }
     }
 
     fn title(&self) -> &'static str {
         match self {
-            Self::Save(_) => "Stash",
-            Self::Apply(_) => "Apply stash",
-            Self::Pop(_) => "Stash pop",
-            Self::Drop(_) => "Drop stash",
+            Self::Save(_) => tr("Stash"),
+            Self::Apply(_) => tr("Apply stash"),
+            Self::Pop(_) => tr("Stash pop"),
+            Self::Drop(_) => tr("Drop stash"),
         }
     }
 }
@@ -114,11 +115,11 @@ fn stash_conflicts(conflicts: &[PathBuf]) -> (&'static str, String) {
         .map(|path| format!("\t{}", path.display()))
         .collect();
     (
-        "Merge conflicts",
-        format!(
-            "Applying the stash ended in conflicts in:\n{}\n\nThe stash is kept: drop it when \
+        tr("Merge conflicts"),
+        trf(
+            "Applying the stash ended in conflicts in:\n{0}\n\nThe stash is kept: drop it when \
              you no longer need it.",
-            files.join("\n")
+            &[&files.join("\n")],
         ),
     )
 }
@@ -146,7 +147,7 @@ fn after_apply(applied: AppliedStash, popped: bool) -> Outcome {
         .then(|| stash_conflicts(&applied.conflicts));
     // The conflicts say already that the entry stays.
     let failed_drop = popped && !applied.dropped && resolve.is_none();
-    let message = failed_drop.then_some(("Stash pop", applied.output, Icon::Warning));
+    let message = failed_drop.then_some((tr("Stash pop"), applied.output, Icon::Warning));
     Outcome {
         finished: Some(Finished::Applied),
         message,
@@ -165,10 +166,10 @@ fn stash_refusal(runner: &GitRunner, options: &SaveStash) -> Result<Option<Strin
     };
     let name = state.operation.name();
     let (article, harm) = match state.operation {
-        Operation::Merge => ("A", "end it without its commit"),
+        Operation::Merge => ("A", tr("end it without its commit")),
         // Without the commit, only the rest of a sequence is left, which git keeps.
         Operation::CherryPick | Operation::Revert if state.current.is_some() => {
-            ("A", "end it without its commit")
+            ("A", tr("end it without its commit"))
         }
         Operation::Rebase | Operation::Am => {
             let merging = runner
@@ -181,20 +182,21 @@ fn stash_refusal(runner: &GitRunner, options: &SaveStash) -> Result<Option<Strin
                 return Ok(None);
             }
             let article = if state.operation == Operation::Am {
-                "An"
+                tr("An")
             } else {
                 "A"
             };
             (
                 article,
-                "take the changes of its unfinished commit out of it",
+                tr("take the changes of its unfinished commit out of it"),
             )
         }
         Operation::CherryPick | Operation::Revert => return Ok(None),
     };
-    Ok(Some(format!(
-        "{article} {name} is in progress: stashing now would {harm}. Finish it first, with \
-         Continue or Abort in the bar above the history."
+    Ok(Some(trf(
+        "{0} {1} is in progress: stashing now would {2}. Finish it first, with \
+         Continue or Abort in the bar above the history.",
+        &[&article, &name, &harm],
     )))
 }
 
@@ -205,7 +207,11 @@ fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
     let nothing = || {
         Ok(Outcome {
             finished: Some(Finished::Failed),
-            message: Some((title, "There are no stashes.".to_owned(), Icon::Information)),
+            message: Some((
+                title,
+                tr("There are no stashes.").to_owned(),
+                Icon::Information,
+            )),
             ..Outcome::default()
         })
     };
@@ -226,7 +232,7 @@ fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
                 });
             }
             let text = match saved.output.trim() {
-                "" => "There are no local changes to save.",
+                "" => tr("There are no local changes to save."),
                 text => text,
             };
             Ok(Outcome {
@@ -251,7 +257,7 @@ fn perform(runner: &GitRunner, request: StashRequest) -> Outcome {
     result.unwrap_or_else(|error| {
         let text = match error {
             GitError::Io(e) if listed && e.kind() == std::io::ErrorKind::InvalidInput => {
-                LIST_CHANGED.to_owned()
+                tr(LIST_CHANGED).to_owned()
             }
             other => error_text(other),
         };
@@ -409,7 +415,11 @@ impl StashOps {
             Err(e) => {
                 self.session = None;
                 Outcome {
-                    message: Some((title, format!("Cannot start a thread: {e}"), Icon::Warning)),
+                    message: Some((
+                        title,
+                        trf("Cannot start a thread: {0}", &[&e]),
+                        Icon::Warning,
+                    )),
                     ..Outcome::default()
                 }
             }
@@ -433,17 +443,17 @@ impl StashOps {
             return Outcome::default();
         };
         if let Some((stash, dont_ask)) = &mut session.confirm {
-            let text = format!(
-                "Are you sure you want to drop the stash? This action cannot be undone.\n\n{}: {}",
-                stash.selector, stash.subject
+            let text = trf(
+                "Are you sure you want to drop the stash? This action cannot be undone.\n\n{0}: {1}",
+                &[&stash.selector, &stash.subject],
             );
             let answer = dialogs::choose(
                 ctx,
-                "Drop Stash Confirmation",
+                tr("Drop Stash Confirmation"),
                 &text,
                 Icon::Warning,
-                Some(("Don't show again", dont_ask)),
-                &[("Yes", true), ("No", true)],
+                Some((tr("Don't show again"), dont_ask)),
+                &[(tr("Yes"), true), (tr("No"), true)],
                 // GE's default is Yes; what cannot be undone should not be one Enter away.
                 1,
             );

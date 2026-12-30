@@ -9,6 +9,7 @@
 //! GE's "Start mergetool" for all files, "Open", "Open With", "Show in folder" and "File
 //! history" are not offered.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -117,7 +118,7 @@ fn side_line(labels: &SideLabels, file: &ConflictedFile, side: Side) -> String {
     let what = if side.stage(file).id.is_some() {
         file.path.display().to_string()
     } else if side == Side::Base {
-        "no base".to_owned()
+        tr("no base").to_owned()
     } else {
         "deleted".to_owned()
     };
@@ -126,11 +127,11 @@ fn side_line(labels: &SideLabels, file: &ConflictedFile, side: Side) -> String {
 
 fn kind_name(kind: ConflictKind) -> &'static str {
     match kind {
-        ConflictKind::BothModified => "both modified",
-        ConflictKind::BothAdded => "both added",
-        ConflictKind::BothDeleted => "both deleted",
-        ConflictKind::DeletedByUs | ConflictKind::DeletedByThem => "modified and deleted",
-        ConflictKind::AddedByUs | ConflictKind::AddedByThem => "added by one side",
+        ConflictKind::BothModified => tr("both modified"),
+        ConflictKind::BothAdded => tr("both added"),
+        ConflictKind::BothDeleted => tr("both deleted"),
+        ConflictKind::DeletedByUs | ConflictKind::DeletedByThem => tr("modified and deleted"),
+        ConflictKind::AddedByUs | ConflictKind::AddedByThem => tr("added by one side"),
     }
 }
 
@@ -138,28 +139,34 @@ fn kind_name(kind: ConflictKind) -> &'static str {
 fn description(labels: &SideLabels, kind: ConflictKind) -> String {
     let (ours, theirs) = (labels.label(Side::Ours), labels.label(Side::Theirs));
     match kind {
-        ConflictKind::BothModified => {
-            format!("The file has been changed both in {ours} and in {theirs}. Merge the changes.")
-        }
-        ConflictKind::BothAdded => format!(
-            "A file with the same name has been created in {ours} and in {theirs}. Choose the \
-             file you want to keep or merge the files."
+        ConflictKind::BothModified => trf(
+            "The file has been changed both in {0} and in {1}. Merge the changes.",
+            &[&ours, &theirs],
         ),
-        ConflictKind::BothDeleted => {
-            format!("The file has been deleted both in {ours} and in {theirs}.")
-        }
-        ConflictKind::DeletedByUs => format!(
-            "The file has been deleted in {ours} and modified in {theirs}. Choose to delete the \
-             file or keep the modified version."
+        ConflictKind::BothAdded => trf(
+            "A file with the same name has been created in {0} and in {1}. Choose the \
+             file you want to keep or merge the files.",
+            &[&ours, &theirs],
         ),
-        ConflictKind::DeletedByThem => format!(
-            "The file has been modified in {ours} and deleted in {theirs}. Choose to delete the \
-             file or keep the modified version."
+        ConflictKind::BothDeleted => trf(
+            "The file has been deleted both in {0} and in {1}.",
+            &[&ours, &theirs],
         ),
-        ConflictKind::AddedByUs => format!("Only {ours} has this file, usually after a rename."),
-        ConflictKind::AddedByThem => {
-            format!("Only {theirs} has this file, usually after a rename.")
-        }
+        ConflictKind::DeletedByUs => trf(
+            "The file has been deleted in {0} and modified in {1}. Choose to delete the \
+             file or keep the modified version.",
+            &[&ours, &theirs],
+        ),
+        ConflictKind::DeletedByThem => trf(
+            "The file has been modified in {0} and deleted in {1}. Choose to delete the \
+             file or keep the modified version.",
+            &[&ours, &theirs],
+        ),
+        ConflictKind::AddedByUs => trf("Only {0} has this file, usually after a rename.", &[&ours]),
+        ConflictKind::AddedByThem => trf(
+            "Only {0} has this file, usually after a rename.",
+            &[&theirs],
+        ),
     }
 }
 
@@ -254,16 +261,16 @@ fn perform(runner: &GitRunner, request: Request) -> Event {
                 .and_then(|files| files.into_iter().find(|f| f.path == path))
                 .filter(|file| !is_untouched(runner, file))
                 .map(|_| {
-                    format!(
-                        "'{}' was changed since git wrote the conflict. Your changes to it are \
+                    trf(
+                        "'{0}' was changed since git wrote the conflict. Your changes to it are \
                          lost if you go on.",
-                        path.display()
+                        &[&path.display()],
                     )
                 }),
             Deed::MarkSolved => has_conflict_markers(&runner.cwd().join(&path)).then(|| {
-                format!(
-                    "'{}' still contains conflict markers. Mark it as solved anyway?",
-                    path.display()
+                trf(
+                    "'{0}' still contains conflict markers. Mark it as solved anyway?",
+                    &[&path.display()],
                 )
             }),
             Deed::Save(_, destination) => runner
@@ -271,7 +278,7 @@ fn perform(runner: &GitRunner, request: Request) -> Event {
                 .join(destination)
                 .symlink_metadata()
                 .is_ok()
-                .then(|| format!("'{}' exists. Replace it?", destination.display())),
+                .then(|| trf("'{0}' exists. Replace it?", &[&destination.display()])),
         };
         if let Some(question) = question {
             return Event::Ask(request, question);
@@ -324,7 +331,7 @@ impl ConflictsDialog {
     fn spawn(&mut self, job: impl FnOnce(&GitRunner) -> Event + Send + 'static) {
         match self.target.spawn(self.events.0.clone(), job) {
             Ok(()) => self.running = true,
-            Err(e) => self.prompt = Some(Prompt::Info("Merge conflicts", e, Icon::Warning)),
+            Err(e) => self.prompt = Some(Prompt::Info(tr("Merge conflicts"), e, Icon::Warning)),
         }
     }
 
@@ -364,7 +371,7 @@ impl ConflictsDialog {
             match event {
                 Event::Read(Ok(data)) => self.take(data),
                 Event::Read(Err(e)) => {
-                    self.prompt = Some(Prompt::Info("Merge conflicts", e, Icon::Warning));
+                    self.prompt = Some(Prompt::Info(tr("Merge conflicts"), e, Icon::Warning));
                 }
                 Event::Ask(request, question) => {
                     self.prompt = Some(Prompt::Confirm(request, question));
@@ -372,7 +379,7 @@ impl ConflictsDialog {
                 Event::Done(done) => {
                     self.changed = true;
                     if let Err(e) = done {
-                        self.prompt = Some(Prompt::Info("Merge conflicts", e, Icon::Warning));
+                        self.prompt = Some(Prompt::Info(tr("Merge conflicts"), e, Icon::Warning));
                     }
                     self.rescan();
                 }
@@ -390,22 +397,21 @@ impl ConflictsDialog {
         let result = match result {
             Ok(result) => result,
             Err(e) => {
-                self.prompt = Some(Prompt::Info("Merge tool", e, Icon::Warning));
+                self.prompt = Some(Prompt::Info(tr("Merge tool"), e, Icon::Warning));
                 return;
             }
         };
         let mut text = Vec::new();
         if !result.resolved {
-            text.push(format!(
-                "'{}' is still in conflict.\n\n{}",
-                path.display(),
-                result.result.output_log.trim_end()
+            text.push(trf(
+                "'{0}' is still in conflict.\n\n{1}",
+                &[&path.display(), &result.result.output_log.trim_end()],
             ));
         }
         if let Some(backup) = &result.preserved_backup {
-            text.push(format!(
-                "The file as it was before is kept as '{}'.",
-                backup.display()
+            text.push(trf(
+                "The file as it was before is kept as '{0}'.",
+                &[&backup.display()],
             ));
         }
         if !text.is_empty() {
@@ -414,7 +420,7 @@ impl ConflictsDialog {
             } else {
                 Icon::Warning
             };
-            self.prompt = Some(Prompt::Info("Merge tool", text.join("\n\n"), icon));
+            self.prompt = Some(Prompt::Info(tr("Merge tool"), text.join("\n\n"), icon));
         }
     }
 
@@ -503,7 +509,7 @@ impl ConflictsDialog {
         });
         match spawned {
             Ok(()) => self.tool = Some(cancel),
-            Err(e) => self.prompt = Some(Prompt::Info("Merge tool", e, Icon::Warning)),
+            Err(e) => self.prompt = Some(Prompt::Info(tr("Merge tool"), e, Icon::Warning)),
         }
     }
 
@@ -537,7 +543,7 @@ impl ConflictsDialog {
         }
         if self.data.is_none() && self.prompt.is_none() {
             if self.is_busy() {
-                dialogs::progress(ctx, "Reading the conflicts…");
+                dialogs::progress(ctx, tr("Reading the conflicts…"));
             } else {
                 // The first read failed and its message is gone: there is nothing to show.
                 self.close = true;
@@ -555,7 +561,7 @@ impl ConflictsDialog {
         let (cancel, close) = dialogs::dialog(
             ctx,
             "conflicts_dialog",
-            "Resolve merge conflicts",
+            tr("Resolve merge conflicts"),
             // The stash window is narrower than the dialog.
             WIDTH.min(ctx.content_rect().width() - 30.0),
             |ui| {
@@ -589,7 +595,7 @@ impl ConflictsDialog {
 
     /// The dialog itself. `true` when "Close" was clicked.
     fn layout(&mut self, ui: &mut Ui, keys: bool, then: &mut Option<OpCommand>) -> bool {
-        ui.label("Unresolved merge conflicts");
+        ui.label(tr("Unresolved merge conflicts"));
         let open = self.list(ui, keys);
         let data = self.data.as_ref();
         let file = self.selected_file();
@@ -604,7 +610,7 @@ impl ConflictsDialog {
                     .to_vec(),
             ),
             _ => (
-                "There are no unresolved merge conflicts.".to_owned(),
+                tr("There are no unresolved merge conflicts.").to_owned(),
                 Vec::new(),
             ),
         };
@@ -634,31 +640,31 @@ impl ConflictsDialog {
         ui.horizontal_wrapped(|ui| match kind {
             // GE solves it in `FormMergeSubmodule`: a tool and files do not apply.
             Some(_) if submodule => {
-                merge |= ui.button("Merge submodule...").clicked();
+                merge |= ui.button(tr("Merge submodule...")).clicked();
             }
             Some(kind) if two_sided(kind) => {
                 let name = tool.as_deref().unwrap_or("mergetool");
-                merge |= ui.button(format!("Open in {name}")).clicked();
+                merge |= ui.button(trf("Open in {0}", &[&name])).clicked();
                 for side in [Side::Ours, Side::Theirs] {
-                    if ui.button(format!("Choose {}", label(side))).clicked() {
+                    if ui.button(trf("Choose {0}", &[&label(side)])).clicked() {
                         deed = Some(Deed::Take(side));
                     }
                 }
-                if has(Side::Base) && ui.button("Choose base").clicked() {
+                if has(Side::Base) && ui.button(tr("Choose base")).clicked() {
                     deed = Some(Deed::Take(Side::Base));
                 }
             }
             Some(_) => {
-                if ui.button("Delete file").clicked() {
+                if ui.button(tr("Delete file")).clicked() {
                     deed = Some(Deed::Delete);
                 }
                 for side in [Side::Ours, Side::Theirs] {
-                    let text = format!("Keep modified, {}", label(side));
+                    let text = trf("Keep modified, {0}", &[&label(side)]);
                     if has(side) && ui.button(text).clicked() {
                         deed = Some(Deed::Take(side));
                     }
                 }
-                if has(Side::Base) && ui.button("Keep base file").clicked() {
+                if has(Side::Base) && ui.button(tr("Keep base file")).clicked() {
                     deed = Some(Deed::Take(Side::Base));
                 }
             }
@@ -669,18 +675,21 @@ impl ConflictsDialog {
         ui.horizontal_wrapped(|ui| {
             let some = kind.is_some();
             if ui
-                .add_enabled(some, egui::Button::new("Mark as solved"))
+                .add_enabled(some, egui::Button::new(tr("Mark as solved")))
                 .clicked()
             {
                 deed = Some(Deed::MarkSolved);
             }
             save = ui
-                .add_enabled(some && !submodule, egui::Button::new("Save version as..."))
+                .add_enabled(
+                    some && !submodule,
+                    egui::Button::new(tr("Save version as...")),
+                )
                 .clicked();
-            rescan = ui.button("Rescan merge conflicts").clicked();
+            rescan = ui.button(tr("Rescan merge conflicts")).clicked();
             if let Some(operation) = operation
                 && !self.in_commit_window
-                && ui.button(format!("Abort {}", operation.name())).clicked()
+                && ui.button(trf("Abort {0}", &[&operation.name()])).clicked()
             {
                 *then = Some(OpCommand::Abort(operation));
             }
@@ -689,7 +698,9 @@ impl ConflictsDialog {
                     metrics::DIALOG_BUTTON_MIN_WIDTH,
                     metrics::DIALOG_BUTTON_HEIGHT,
                 );
-                cancel = ui.add(egui::Button::new("Close").min_size(size)).clicked();
+                cancel = ui
+                    .add(egui::Button::new(tr("Close")).min_size(size))
+                    .clicked();
             });
         });
         if self.running {
@@ -812,14 +823,14 @@ impl ConflictsDialog {
     }
 
     fn show_tool(&mut self, ctx: &Context) {
-        let (abort, _) = dialogs::dialog(ctx, "merge_tool_dialog", "Merge tool", 340.0, |ui| {
+        let (abort, _) = dialogs::dialog(ctx, "merge_tool_dialog", tr("Merge tool"), 340.0, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Waiting for the merge tool to close…");
+                ui.label(tr("Waiting for the merge tool to close…"));
             });
             ui.add_space(8.0);
-            ui.label("Aborting closes it: what was not saved there is lost.");
-            ui.button("Abort merge tool").clicked()
+            ui.label(tr("Aborting closes it: what was not saved there is lost."));
+            ui.button(tr("Abort merge tool")).clicked()
         });
         if abort && let Some(cancel) = &self.tool {
             cancel.cancel();
@@ -833,34 +844,42 @@ impl ConflictsDialog {
         let answer = match prompt {
             Prompt::Info(title, text, icon) => {
                 let text = dialogs::sentence(text);
-                dialogs::choose(ctx, title, &text, *icon, None, &[("OK", true)], 0)
+                dialogs::choose(ctx, title, &text, *icon, None, &[(tr("OK"), true)], 0)
             }
             Prompt::Confirm(_, question) => dialogs::choose(
                 ctx,
-                "Merge conflicts",
+                tr("Merge conflicts"),
                 question,
                 Icon::Warning,
                 None,
-                &[("Yes", true), ("Cancel", true)],
+                &[(tr("Yes"), true), (tr("Cancel"), true)],
                 1,
             ),
             Prompt::AllSolved(operation) => {
                 let text = match operation {
-                    None | Some(Operation::Merge) => {
+                    None | Some(Operation::Merge) => tr(
                         "All merge conflicts are resolved, you can commit.\nDo you want to \
-                         commit now?"
-                            .to_owned()
-                    }
-                    Some(Operation::Am) => "All merge conflicts are resolved.\nDo you want to \
-                                            go on applying the patches?"
-                        .to_owned(),
-                    Some(operation) => format!(
-                        "All merge conflicts are resolved.\nDo you want to continue the {} now?",
-                        operation.name()
+                         commit now?",
+                    )
+                    .to_owned(),
+                    Some(Operation::Am) => tr("All merge conflicts are resolved.\nDo you want to \
+                                            go on applying the patches?")
+                    .to_owned(),
+                    Some(operation) => trf(
+                        "All merge conflicts are resolved.\nDo you want to continue the {0} now?",
+                        &[&operation.name()],
                     ),
                 };
-                let buttons = [("Yes", true), ("No", true)];
-                dialogs::choose(ctx, "Commit", &text, Icon::Information, None, &buttons, 0)
+                let buttons = [(tr("Yes"), true), (tr("No"), true)];
+                dialogs::choose(
+                    ctx,
+                    tr("Commit"),
+                    &text,
+                    Icon::Information,
+                    None,
+                    &buttons,
+                    0,
+                )
             }
         };
         let Some(answer) = answer else {
@@ -893,15 +912,15 @@ impl ConflictsDialog {
         let Some(save) = &mut self.save_as else {
             return;
         };
-        let (answer, close) = dialogs::dialog(ctx, "save_as_dialog", "Save as", 460.0, |ui| {
+        let (answer, close) = dialogs::dialog(ctx, "save_as_dialog", tr("Save as"), 460.0, |ui| {
             for &side in &save.sides {
                 let name = labels.map_or_else(String::new, |l| l.label(side));
-                let text = format!("Version of {name}");
+                let text = trf("Version of {0}", &[&name]);
                 if widgets::radio_value(ui, &mut save.side, side, text).changed() {
                     save.destination = suggested(&save.path, side);
                 }
             }
-            let label = ui.label("File, relative to the work tree").id;
+            let label = ui.label(tr("File, relative to the work tree")).id;
             ui.add(
                 widgets::text_box(&mut save.destination)
                     .id(egui::Id::unique("save_as_path"))
@@ -911,10 +930,13 @@ impl ConflictsDialog {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ready = !save.destination.trim().is_empty();
-                if ui.add_enabled(ready, egui::Button::new("Save")).clicked() {
+                if ui
+                    .add_enabled(ready, egui::Button::new(tr("Save")))
+                    .clicked()
+                {
                     return Some(true);
                 }
-                ui.button("Cancel").clicked().then_some(false)
+                ui.button(tr("Cancel")).clicked().then_some(false)
             })
             .inner
         });

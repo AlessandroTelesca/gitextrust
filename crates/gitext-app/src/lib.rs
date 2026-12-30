@@ -176,6 +176,7 @@ mod worktree_dialogs;
 mod worktree_menu;
 mod worktree_ops;
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -356,17 +357,15 @@ impl Default for GitExtApp {
 /// A user-facing sentence for a failure to open `path`.
 pub fn describe_open_error(path: &Path, err: &GitError) -> String {
     match err {
-        GitError::NotARepository { .. } => {
-            format!("{} is not a git repository.", path.display())
-        }
+        GitError::NotARepository { .. } => trf("{0} is not a git repository.", &[&path.display()]),
         GitError::Spawn { source, .. } => format!(
             "git could not be started: {source}\n\nInstall git (version 2.31 or newer) and make sure it is on the PATH."
         ),
         GitError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            format!("{} is not a folder.", path.display())
+            trf("{0} is not a folder.", &[&path.display()])
         }
         GitError::Failed { stderr, .. } if stderr.contains("path-format") => {
-            "The installed git is too old. GitExtRust needs git 2.31 or newer.".to_owned()
+            tr("The installed git is too old. GitExtRust needs git 2.31 or newer.").to_owned()
         }
         // git's two refusals to use a repository it can see (`safe.*` of git-config).
         GitError::Failed { stderr, .. } if stderr.contains("dubious ownership") => format!(
@@ -380,7 +379,7 @@ pub fn describe_open_error(path: &Path, err: &GitError) -> String {
              --global safe.bareRepository all",
             path.display()
         ),
-        other => format!("Cannot open {}: {other}", path.display()),
+        other => trf("Cannot open {0}: {1}", &[&path.display(), &other]),
     }
 }
 
@@ -613,7 +612,7 @@ impl GitExtApp {
                 // "current directory" open.
                 if report || matches!(e, GitError::Spawn { .. }) {
                     self.dialog = Some(Dialog::Message {
-                        title: "Cannot open repository".to_owned(),
+                        title: tr("Cannot open repository").to_owned(),
                         text: describe_open_error(path, &e),
                         icon: Icon::Warning,
                     });
@@ -627,7 +626,7 @@ impl GitExtApp {
             None => APP_TITLE.to_owned(),
             // `AppTitleGenerator`; its name for a detached head has no parentheses of its own.
             Some(r) => match r.branch_name().map(|b| match b.as_str() {
-                "(no branch)" => "no branch".to_owned(),
+                "(no branch)" => tr("no branch").to_owned(),
                 _ => b,
             }) {
                 Some(b) => format!("{} ({b}) - {APP_TITLE}", r.name()),
@@ -777,11 +776,11 @@ impl GitExtApp {
         {
             // GE's `GoToRef` of a commit that the filter hides.
             self.dialog = Some(Dialog::Message {
-                title: "Cannot find revision".to_owned(),
-                text: format!(
-                    "Revision \"{}\" is not visible in the revision grid. \
+                title: tr("Cannot find revision").to_owned(),
+                text: trf(
+                    "Revision \"{0}\" is not visible in the revision grid. \
                      Remove the revision filter.",
-                    id.short(8)
+                    &[&id.short(8)],
                 ),
                 icon: Icon::Warning,
             });

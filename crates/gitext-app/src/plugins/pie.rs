@@ -2,6 +2,7 @@
 
 use egui::epaint::Mesh;
 use egui::{Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
+use gitext_i18n::tr;
 use gitext_ui::theme::palette;
 
 /// GE's `InitialAngle`, clockwise from three o'clock.
@@ -43,7 +44,7 @@ fn slice_at(slices: &[(f32, f32)], centre: Pos2, radius: f32, pointer: Pos2) -> 
 pub(super) fn pie(ui: &mut Ui, values: &[u64], text: impl Fn(usize) -> String) {
     let size = ui.available_size().max(vec2(40.0, 40.0));
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Pie chart"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, tr("Pie chart")));
     let rect = Rect::from_center_size(rect.center(), rect.size() - vec2(20.0, 20.0));
     let centre = rect.center();
     let radius = (rect.width().min(rect.height()) / 2.0).max(1.0);

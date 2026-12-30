@@ -1,6 +1,7 @@
 //! TeamCity: the builds of the build configurations of one or more projects, and the lists the
 //! build chooser of the settings page shows. TeamCity answers in XML.
 
+use gitext_i18n::{tr, trf};
 use std::collections::HashSet;
 
 use regex::Regex;
@@ -26,7 +27,7 @@ impl Connection {
     pub(crate) fn new(address: &str, login: &Login, cancel: &Cancel) -> Result<Self, Fail> {
         let address = with_scheme(address);
         if address.is_empty() {
-            return Err(Fail::Other("the server URL is not set".to_owned()));
+            return Err(Fail::Other(tr("the server URL is not set").to_owned()));
         }
         let mut headers = vec![("accept", "application/xml".to_owned())];
         let prefix = match login {
@@ -125,7 +126,7 @@ pub(super) struct TeamCity {
 impl TeamCity {
     pub(super) fn new(setup: &Setup<'_>) -> Result<Self, Fail> {
         let filter = Regex::new(setup.settings.get(TEAMCITY_FILTER).trim()).map_err(|_| {
-            Fail::Other("the \"Build Id Filter\" is not a regular expression".to_owned())
+            Fail::Other(tr("the \"Build Id Filter\" is not a regular expression").to_owned())
         })?;
         Ok(Self {
             connection: Connection::new(setup.address, setup.login, setup.cancel)?,
@@ -148,7 +149,7 @@ impl TeamCity {
                 .build_types(project)
                 .map_err(|fail| match fail {
                     Fail::NotFound(_) => {
-                        Fail::NotFound(format!("there is no project \"{project}\" (404)"))
+                        Fail::NotFound(trf("there is no project \"{0}\" (404)", &[&project]))
                     }
                     other => other,
                 })?;

@@ -6,6 +6,7 @@
 //! Lines that keep the structure of `--rebase-merges` (`label`, `reset`, `merge`), and the `exec`
 //! lines of a message under way, stay where they are: commits move only between them.
 
+use gitext_i18n::{tr, trf};
 use std::collections::BTreeSet;
 
 use egui::text::{LayoutJob, TextFormat};
@@ -381,19 +382,18 @@ impl TodoEditor {
                 .iter()
                 .any(|r| heads(r.command) || melds(r.command))
         {
-            return Err(
+            return Err(tr(
                 "Every commit is dropped: nothing would be left to rebase. Keep at least one, or \
-                 reset the branch instead."
-                    .to_owned(),
-            );
+                 reset the branch instead.",
+            )
+            .to_owned());
         }
         if let Some(at) = (0..self.rows.len()).find(|&at| self.nothing_to_meld_into(at)) {
             let row = &self.rows[at];
-            return Err(format!(
-                "'{}' cannot be the first: there is no commit before \"{}\" to meld it into. \
+            return Err(trf(
+                "'{0}' cannot be the first: there is no commit before \"{1}\" to meld it into. \
                  Move it below another commit, or pick it.",
-                word(row.command),
-                row.item.subject
+                &[&word(row.command), &row.item.subject],
             ));
         }
         for at in 0..self.rows.len() {
@@ -403,9 +403,9 @@ impl TodoEditor {
                     .group_message(&group)
                     .is_some_and(|m| m.trim().is_empty())
             {
-                return Err(format!(
-                    "The message of \"{}\" is empty.",
-                    self.rows[at].item.subject
+                return Err(trf(
+                    "The message of \"{0}\" is empty.",
+                    &[&self.rows[at].item.subject],
                 ));
             }
         }
@@ -508,7 +508,7 @@ impl TodoEditor {
         let span = first.min(before)..(last + 1).max(before);
         if self.rows[span.clone()].iter().any(|r| r.is_fixed(merges)) {
             self.error = Some(
-                "Commits cannot be moved across the lines that keep the branch structure."
+                tr("Commits cannot be moved across the lines that keep the branch structure.")
                     .to_owned(),
             );
             return;
@@ -619,8 +619,8 @@ impl TodoEditor {
 
     pub(crate) fn show(&mut self, ctx: &Context, covered: bool) -> DialogResult {
         let title = match self.purpose {
-            Purpose::Start { .. } => "Interactive rebase",
-            Purpose::Remaining => "Rebase",
+            Purpose::Start { .. } => tr("Interactive rebase"),
+            Purpose::Remaining => tr("Rebase"),
         };
         let width = WIDTH.min(ctx.content_rect().width() - 30.0);
         let (result, close) = dialogs::dialog(ctx, "todo_dialog", title, width, |ui| {
@@ -640,22 +640,22 @@ impl TodoEditor {
 
     fn form(&mut self, ui: &mut Ui, covered: bool) -> DialogResult {
         ui.label(format!("{}:", self.data.what));
-        ui.label(
+        ui.label(tr(
             "Applied from top to bottom: the oldest commit is first. Keys: P pick, R reword, E \
              edit, S squash, F fixup, D drop, Alt+Up and Alt+Down move.",
-        );
+        ));
         if self.rebase_merges() {
-            ui.label(
+            ui.label(tr(
                 "The label, reset and merge lines keep the branch structure: commits move only \
                  between them.",
-            );
+            ));
         }
         ui.horizontal(|ui| {
-            if ui.button("Move up").clicked() {
+            if ui.button(tr("Move up")).clicked() {
                 self.shift(false);
                 self.focus = true;
             }
-            if ui.button("Move down").clicked() {
+            if ui.button(tr("Move down")).clicked() {
                 self.shift(true);
                 self.focus = true;
             }
@@ -723,7 +723,7 @@ impl TodoEditor {
     fn rows_view(&mut self, ui: &mut Ui, list: Id) {
         ui.spacing_mut().item_spacing.y = 0.0;
         if self.rows.is_empty() {
-            ui.label("No steps are left after the current one.");
+            ui.label(tr("No steps are left after the current one."));
             return;
         }
         let modifiers = ui.input(|i| i.modifiers);
@@ -889,7 +889,7 @@ impl TodoEditor {
         // A child that takes no room: a scope would move the next row up to the box.
         let mut ui = ui.new_child(builder);
         let items: Vec<String> = commands.iter().map(|&c| word(c).to_owned()).collect();
-        let name = format!("Action of {}", row.item.subject);
+        let name = trf("Action of {0}", &[&row.item.subject]);
         let (_, picked) = DropDown {
             id: Id::unique(("todo_combo", row.key)),
             size: cell.size() - vec2(8.0, 0.0),
@@ -919,10 +919,10 @@ impl TodoEditor {
     fn message_editor(&mut self, ui: &mut Ui, at: usize) {
         use TodoCommand as C;
         if self.nothing_to_meld_into(at) {
-            ui.label(
+            ui.label(tr(
                 "There is no commit above to meld this one into. Move it below another commit, or \
                  pick it.",
-            );
+            ));
             return;
         }
         let group = self.group(at);
@@ -934,10 +934,10 @@ impl TodoEditor {
         let owner = self.owner(&group).filter(|_| asked);
         let Some(owner) = owner else {
             let hint = match self.rows[at].command {
-                C::Drop => "The commit is left out.",
-                C::Edit => "The rebase stops after this commit for you to change it.",
-                C::Fixup => "Melded into the commit above, whose message stays.",
-                _ => "Choose \"reword\" or \"squash\" to write a message here.",
+                C::Drop => tr("The commit is left out."),
+                C::Edit => tr("The rebase stops after this commit for you to change it."),
+                C::Fixup => tr("Melded into the commit above, whose message stays."),
+                _ => tr("Choose \"reword\" or \"squash\" to write a message here."),
             };
             ui.label(hint);
             return;
@@ -945,9 +945,9 @@ impl TodoEditor {
         let commits = group.iter().filter(|&&i| self.rows[i].command != C::Drop);
         let count = commits.count();
         let label = ui.label(if count > 1 {
-            format!("Message of the {count} commits squashed into one:")
+            trf("Message of the {0} commits squashed into one:", &[&count])
         } else {
-            "Message:".to_owned()
+            tr("Message:").to_owned()
         });
         let mut text = self
             .group_message(&group)
@@ -986,16 +986,16 @@ impl TodoEditor {
                 .max_height(DETAILS_HEIGHT)
                 .auto_shrink([false, false]),
             |ui| {
-                ui.label(format!(
-                    "Commit {id} by {} <{}>",
-                    details.author, details.email
+                ui.label(trf(
+                    "Commit {0} by {1} <{2}>",
+                    &[&id, &details.author, &details.email],
                 ));
                 if row
                     .item
                     .commit
                     .is_some_and(|c| self.data.pushed.contains(&c))
                 {
-                    ui.label("It is on a remote already.");
+                    ui.label(tr("It is on a remote already."));
                 }
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(&details.message).wrap());
@@ -1010,17 +1010,17 @@ impl TodoEditor {
     fn buttons(&mut self, ui: &mut Ui) -> DialogResult {
         let dropped = self.dropped();
         let name = match self.purpose {
-            Purpose::Start { .. } => "Rebase",
-            Purpose::Remaining => "Save todo list",
+            Purpose::Start { .. } => tr("Rebase"),
+            Purpose::Remaining => tr("Save todo list"),
         };
         let text = match dropped {
             0 => name.to_owned(),
-            1 => format!("{name} (drop 1 commit)"),
-            n => format!("{name} (drop {n} commits)"),
+            1 => trf("{0} (drop 1 commit)", &[&name]),
+            n => trf("{0} (drop {1} commits)", &[&name, &n]),
         };
         let cancel = match self.purpose {
-            Purpose::Remaining if !self.is_changed() => "Close",
-            _ => "Cancel",
+            Purpose::Remaining if !self.is_changed() => tr("Close"),
+            _ => tr("Cancel"),
         };
         let mut result = DialogResult::Open;
         let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);

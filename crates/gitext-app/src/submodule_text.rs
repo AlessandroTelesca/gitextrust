@@ -3,6 +3,7 @@
 //! `SubmoduleResources.GetSubmoduleStatusText`). GE lists the files that differ; here the
 //! commits are listed.
 
+use gitext_i18n::{tr, trf};
 use std::path::Path;
 
 use gitext_git::{
@@ -44,14 +45,14 @@ fn ends(diff: &FileDiff) -> Option<(Option<ObjectId>, Option<ObjectId>, bool)> {
 
 fn relation_name(relation: SubmoduleRelation) -> &'static str {
     match relation {
-        SubmoduleRelation::NewSubmodule => "New submodule",
-        SubmoduleRelation::Removed => "Removed submodule",
-        SubmoduleRelation::SameCommit => "Same commit",
-        SubmoduleRelation::FastForward => "Fast Forward",
-        SubmoduleRelation::Rewind => "Rewind",
-        SubmoduleRelation::NewerTime => "Newer commit time",
-        SubmoduleRelation::OlderTime => "Older commit time",
-        SubmoduleRelation::Modified => "Modified",
+        SubmoduleRelation::NewSubmodule => tr("New submodule"),
+        SubmoduleRelation::Removed => tr("Removed submodule"),
+        SubmoduleRelation::SameCommit => tr("Same commit"),
+        SubmoduleRelation::FastForward => tr("Fast Forward"),
+        SubmoduleRelation::Rewind => tr("Rewind"),
+        SubmoduleRelation::NewerTime => tr("Newer commit time"),
+        SubmoduleRelation::OlderTime => tr("Older commit time"),
+        SubmoduleRelation::Modified => tr("Modified"),
     }
 }
 
@@ -62,7 +63,7 @@ fn commit_lines(out: &mut Vec<String>, commit: Option<&SubmoduleCommit>, now: i6
             out.push(format!("\t\t\t{date}  {}", commit.author));
             out.push(format!("\t\t{}", commit.subject));
         }
-        None => out.push("\t\t(this commit is not in the submodule)".to_owned()),
+        None => out.push(tr("\t\t(this commit is not in the submodule)").to_owned()),
     }
 }
 
@@ -70,32 +71,35 @@ fn commit_lines(out: &mut Vec<String>, commit: Option<&SubmoduleCommit>, now: i6
 fn lines(details: &SubmoduleDetails, now: i64) -> Vec<String> {
     let change = &details.change;
     let dirty = if change.dirty { " (dirty)" } else { "" };
-    let mut out = vec![format!("Submodule {}", change.path.display())];
+    let mut out = vec![trf("Submodule {0}", &[&change.path.display()])];
     if let Some(old) = change.old
         && change.old != change.new
     {
         out.push(String::new());
-        out.push(format!("From:\t{old}"));
+        out.push(trf("From:\t{0}", &[&old]));
         commit_lines(&mut out, change.old_commit.as_ref(), now);
     }
     if let Some(new) = change.new {
         out.push(String::new());
         let caption = if change.old == change.new {
-            "Commit:"
+            tr("Commit:")
         } else {
-            "To:  "
+            tr("To:  ")
         };
         out.push(format!("{caption}\t{new}{dirty}"));
         commit_lines(&mut out, change.new_commit.as_ref(), now);
     }
     out.push(String::new());
-    let dirty = if change.dirty { " Dirty" } else { "" };
-    out.push(format!("Type: {}{dirty}", relation_name(change.relation)));
+    let dirty = if change.dirty { tr(" Dirty") } else { "" };
+    out.push(trf(
+        "Type: {0}{1}",
+        &[&relation_name(change.relation), &dirty],
+    ));
     if let (Some(added), Some(removed)) = (change.added, change.removed)
         && (added, removed) != (0, 0)
     {
         out.push(String::new());
-        out.push(format!("Commits: {added} added, {removed} removed"));
+        out.push(trf("Commits: {0} added, {1} removed", &[&added, &removed]));
     }
     if !details.commits.is_empty() {
         out.push(String::new());
@@ -115,7 +119,7 @@ fn lines(details: &SubmoduleDetails, now: i64) -> Vec<String> {
         && !status.trim().is_empty()
     {
         out.push(String::new());
-        out.push("Status:".to_owned());
+        out.push(tr("Status:").to_owned());
         out.extend(status.lines().map(str::to_owned));
     }
     out

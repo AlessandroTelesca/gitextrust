@@ -13,6 +13,7 @@
 //! * a rebase stopped in the middle of a step may still be running in another program: continue
 //!   and skip say so first, unless it was a cancel in this app that stopped it.
 
+use gitext_i18n::{tr, trf};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -64,10 +65,10 @@ pub(crate) enum Job {
 impl Job {
     fn title(&self) -> &'static str {
         match self {
-            Job::Merge(_) => "Merge",
-            Job::CherryPick(_) => "Cherry pick",
-            Job::Revert(_) => "Revert",
-            Job::Rebase { .. } | Job::EditTodo(_) => "Rebase",
+            Job::Merge(_) => tr("Merge"),
+            Job::CherryPick(_) => tr("Cherry pick"),
+            Job::Revert(_) => tr("Revert"),
+            Job::Rebase { .. } | Job::EditTodo(_) => tr("Rebase"),
             Job::Continue { operation, .. }
             | Job::Skip(operation, _)
             | Job::Abort(operation, _)
@@ -482,29 +483,29 @@ impl SequencerOps {
         let spawned = match command {
             OpCommand::Merge { branch } => {
                 let prefs = self.prefs;
-                load(&mut session, "Reading the branches…", move |runner| {
+                load(&mut session, tr("Reading the branches…"), move |runner| {
                     DialogData::merge(runner, branch, prefs)
                 })
             }
             OpCommand::CherryPick { commit } => {
                 let prefs = self.prefs;
-                load(&mut session, "Reading the commit…", move |runner| {
+                load(&mut session, tr("Reading the commit…"), move |runner| {
                     DialogData::pick(runner, commit, false, prefs)
                 })
             }
             OpCommand::Revert { commit } => {
                 let prefs = self.prefs;
-                load(&mut session, "Reading the commit…", move |runner| {
+                load(&mut session, tr("Reading the commit…"), move |runner| {
                     DialogData::pick(runner, commit, true, prefs)
                 })
             }
             OpCommand::Rebase(start) => {
                 let prefs = self.prefs;
-                load(&mut session, "Reading the branches…", move |runner| {
+                load(&mut session, tr("Reading the branches…"), move |runner| {
                     rebase_dialog::load(runner, start, prefs)
                 })
             }
-            OpCommand::RebaseTodo => load(&mut session, "Reading the todo list…", |runner| {
+            OpCommand::RebaseTodo => load(&mut session, tr("Reading the todo list…"), |runner| {
                 rebase_dialog::remaining(runner)
             }),
             OpCommand::SaveAutostash => save_autostash(&mut session),
@@ -525,7 +526,7 @@ impl SequencerOps {
         };
         match spawned {
             Ok(()) => self.session = Some(session),
-            Err(e) => out.message = Some(("Git Extensions", e, Icon::Warning)),
+            Err(e) => out.message = Some((tr("Git Extensions"), e, Icon::Warning)),
         }
         out
     }
@@ -543,7 +544,7 @@ impl SequencerOps {
                             session.dialog = Some(OpDialog::new(data));
                             self.rebase_right_away(&mut out);
                         }
-                        Err(e) => out.message = Some(("Git Extensions", e, Icon::Warning)),
+                        Err(e) => out.message = Some((tr("Git Extensions"), e, Icon::Warning)),
                     }
                 }
                 Event::Prepared(prepared) => self.prepared(*prepared, &mut out),
@@ -556,11 +557,11 @@ impl SequencerOps {
                     out.reload = true;
                     out.message = Some(match saved {
                         Ok(id) => (
-                            "Autostash",
-                            format!("The changes are in the stash list now ({id})."),
+                            tr("Autostash"),
+                            trf("The changes are in the stash list now ({0}).", &[&id]),
                             Icon::Information,
                         ),
-                        Err(e) => ("Autostash", e, Icon::Warning),
+                        Err(e) => (tr("Autostash"), e, Icon::Warning),
                     });
                 }
             }
@@ -592,7 +593,10 @@ impl SequencerOps {
         };
         let Some(state) = state.filter(|s| s.operation == operation) else {
             out.reload = true;
-            let text = format!("There is no {} in progress any more.", operation.name());
+            let text = trf(
+                "There is no {0} in progress any more.",
+                &[&operation.name()],
+            );
             out.message = Some((operation_title(operation), text, Icon::Information));
             return;
         };
@@ -605,10 +609,12 @@ impl SequencerOps {
         match verb {
             Verb::Continue if state.conflicts => {
                 session.question = Some(Question::Resolve {
-                    title: "Merge conflicts",
-                    text: "There are unresolved merge conflicts, solve them first.\n\nSolve them \
-                           now?"
-                        .to_owned(),
+                    title: tr("Merge conflicts"),
+                    text: tr(
+                        "There are unresolved merge conflicts, solve them first.\n\nSolve them \
+                           now?",
+                    )
+                    .to_owned(),
                 });
             }
             // The message of a merge is the user's to check.
@@ -686,14 +692,14 @@ impl SequencerOps {
             return;
         };
         session.previewing = options.interactive;
-        session.loading = Some("Reading the commits…");
+        session.loading = Some(tr("Reading the commits…"));
         let tx = session.events.0.clone();
         let spawned = session.target.spawn(tx, move |runner| {
             Event::Prepared(Box::new(rebase_dialog::prepare(runner, options)))
         });
         if let Err(e) = spawned {
             session.loading = None;
-            out.message = Some(("Rebase", e, Icon::Warning));
+            out.message = Some((tr("Rebase"), e, Icon::Warning));
         }
     }
 
@@ -707,7 +713,7 @@ impl SequencerOps {
         match prepared {
             Prepared::Refused(why) => match &mut session.dialog {
                 Some(OpDialog::Rebase(dialog)) => dialog.error = Some(why),
-                _ => out.message = Some(("Rebase", why, Icon::Warning)),
+                _ => out.message = Some((tr("Rebase"), why, Icon::Warning)),
             },
             Prepared::Run { options, pushed } => {
                 let job = Job::Rebase {
@@ -759,7 +765,7 @@ impl SequencerOps {
         let window = Window {
             title: job.command_line(),
             command: job.command_line(),
-            aborted_text: "Aborted",
+            aborted_text: tr("Aborted"),
         };
         let target = session.target.clone();
         let wake = std::sync::Arc::clone(&target.wake);
@@ -771,7 +777,7 @@ impl SequencerOps {
                 });
         if let Err(e) = spawned {
             session.job = None;
-            out.message = Some(("Git Extensions", e, Icon::Warning));
+            out.message = Some((tr("Git Extensions"), e, Icon::Warning));
         }
     }
 
@@ -826,8 +832,11 @@ impl SequencerOps {
             // git's own line names the branch, or HEAD.
             let mut lines = result.result.output_log.lines();
             let said = lines.rfind(|l| l.contains("is up to date"));
-            let text = format!("{}\nNothing to rebase.", said.unwrap_or_default().trim());
-            out.message = Some(("Rebase", text, Icon::Information));
+            let text = trf(
+                "{0}\nNothing to rebase.",
+                &[&said.unwrap_or_default().trim()],
+            );
+            out.message = Some((tr("Rebase"), text, Icon::Information));
         } else if let Some(note) = &done.note
             && result.outcome != GitOutcome::Conflicts
         {
@@ -835,31 +844,33 @@ impl SequencerOps {
             if self.runner.has_window() {
                 self.runner.note(note);
             } else {
-                out.message = Some(("Rebase", note.clone(), Icon::Information));
+                out.message = Some((tr("Rebase"), note.clone(), Icon::Information));
             }
         }
         match result.outcome {
             GitOutcome::Conflicts => {
                 let text = if in_progress {
-                    "There are unresolved merge conflicts.\n\nSolve them now?".to_owned()
+                    tr("There are unresolved merge conflicts.\n\nSolve them now?").to_owned()
                 } else if result.squash {
-                    let mut text = "The squash merge has conflicts. git keeps no merge in \
-                                    progress for it: solve them, then commit."
-                        .to_owned();
+                    let mut text = tr("The squash merge has conflicts. git keeps no merge in \
+                                    progress for it: solve them, then commit.")
+                    .to_owned();
                     if result.pending_autostash.is_some() {
-                        text += " The commit also applies your changes that were set aside \
-                                 (autostash).";
+                        text += tr(" The commit also applies your changes that were set aside \
+                                 (autostash).");
                     }
-                    text + "\n\nSolve the conflicts now?"
+                    text + tr("\n\nSolve the conflicts now?")
                 } else {
                     let mut text = done.note.map_or_else(String::new, |note| note + "\n\n");
-                    text += "Your uncommitted changes conflicted when they were applied again. \
+                    text += tr(
+                        "Your uncommitted changes conflicted when they were applied again. \
                              They are also kept as an entry of the stash list.\n\nSolve the \
-                             conflicts now?";
+                             conflicts now?",
+                    );
                     text
                 };
                 session.question = Some(Question::Resolve {
-                    title: "Merge conflicts",
+                    title: tr("Merge conflicts"),
                     text,
                 });
             }
@@ -870,10 +881,12 @@ impl SequencerOps {
             }
             GitOutcome::Finished | GitOutcome::Stopped => out.open_commit |= done.commit,
             GitOutcome::Empty => {
-                let text = "The commit would be empty: its changes are there already.\n\n\
+                let text = tr(
+                    "The commit would be empty: its changes are there already.\n\n\
                             Above the history, \"Skip\" leaves it out and \"Continue\" records an \
-                            empty commit."
-                    .to_owned();
+                            empty commit.",
+                )
+                .to_owned();
                 out.message = Some((title, text, Icon::Information));
             }
             GitOutcome::Failed => {}
@@ -1109,7 +1122,7 @@ impl SequencerOps {
                 } else if answer == save
                     && let Err(e) = save_autostash(session)
                 {
-                    out.message = Some(("Autostash", e, Icon::Warning));
+                    out.message = Some((tr("Autostash"), e, Icon::Warning));
                 }
             }
             _ => {}
@@ -1206,7 +1219,7 @@ fn file_list(files: &[String]) -> String {
         .map(|f| format!("\n  {f}"))
         .collect();
     if files.len() > SHOWN {
-        text += &format!("\n  … and {} more", files.len() - SHOWN);
+        text += &trf("\n  … and {0} more", &[&(files.len() - SHOWN)]);
     }
     text
 }
@@ -1215,42 +1228,55 @@ fn file_list(files: &[String]) -> String {
 fn abort_text(state: &OperationState, files: &[String]) -> String {
     let name = state.operation.name();
     if state.unstarted {
-        let mut text = "The rebase never started. Aborting only forgets it: your files stay as \
-                        they are."
-            .to_owned();
+        let mut text = tr(
+            "The rebase never started. Aborting only forgets it: your files stay as \
+                        they are.",
+        )
+        .to_owned();
         if state.partly_changed {
-            text += "\n\nWarning: the work tree may be partly changed, because git was stopped \
-                     while it checked out the new base. Look at the changes before you go on.";
+            text += tr(
+                "\n\nWarning: the work tree may be partly changed, because git was stopped \
+                     while it checked out the new base. Look at the changes before you go on.",
+            );
         }
         return text;
     }
     if state.operation == Operation::Am && state.staged_before {
-        return "Abort the patch?\n\nNo patch was applied, because changes were staged. Your \
-                changes stay as they are."
-            .to_owned();
+        return tr(
+            "Abort the patch?\n\nNo patch was applied, because changes were staged. Your \
+                changes stay as they are.",
+        )
+        .to_owned();
     }
     let mut text = match state.operation {
-        Operation::Am => "Abort the patches?\n\nHEAD goes back to where it was before the first \
+        Operation::Am => tr(
+            "Abort the patches?\n\nHEAD goes back to where it was before the first \
                           one. Conflict resolutions and changes made since it stopped are \
-                          discarded, and files added with \"git add\" meanwhile are deleted."
-            .to_owned(),
-        Operation::Merge => "Abort the merge?\n\nConflict resolutions and other changes made \
-                             since it started are discarded."
-            .to_owned(),
-        Operation::Rebase => "Abort the rebase?\n\nThe branch goes back to where it was. All \
+                          discarded, and files added with \"git add\" meanwhile are deleted.",
+        )
+        .to_owned(),
+        Operation::Merge => tr(
+            "Abort the merge?\n\nConflict resolutions and other changes made \
+                             since it started are discarded.",
+        )
+        .to_owned(),
+        Operation::Rebase => tr(
+            "Abort the rebase?\n\nThe branch goes back to where it was. All \
                               uncommitted changes of tracked files, conflict resolutions \
-                              included, are discarded."
-            .to_owned(),
-        _ => format!(
-            "Abort the {name}?\n\nHEAD goes back to where it was before the {name} started. \
-             Conflict resolutions and changes made since it stopped are discarded."
+                              included, are discarded.",
+        )
+        .to_owned(),
+        _ => trf(
+            "Abort the {0}?\n\nHEAD goes back to where it was before the {0} started. \
+             Conflict resolutions and changes made since it stopped are discarded.",
+            &[&name],
         ),
     };
     if state.partly_changed {
         text += &format!("\n\n{}", partly_changed_text(files));
     }
     if state.autostash {
-        text += "\n\nThe changes set aside by the autostash are applied again.";
+        text += tr("\n\nThe changes set aside by the autostash are applied again.");
     }
     text
 }
@@ -1263,32 +1289,39 @@ fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
     match question {
         Question::ConfirmRebase { then, dont_ask } => {
             let heading = if matches!(**then, Confirmed::Prepare(_)) {
-                "Rebase branch interactively."
+                tr("Rebase branch interactively.")
             } else {
-                "Rebase branch."
+                tr("Rebase branch.")
             };
-            let text = format!(
-                "{heading}\n\nAre you sure you want to rebase? This action will rewrite commit \
-                 history."
+            let text = trf(
+                "{0}\n\nAre you sure you want to rebase? This action will rewrite commit \
+                 history.",
+                &[&heading],
             );
-            let buttons = [("Yes", true), ("No", true)];
-            let check = Some(("Don't ask again", dont_ask));
-            let title = "Rebase Confirmation";
+            let buttons = [(tr("Yes"), true), (tr("No"), true)];
+            let check = Some((tr("Don't ask again"), dont_ask));
+            let title = tr("Rebase Confirmation");
             dialogs::choose(ctx, title, &text, Icon::Warning, check, &buttons, 0)
         }
         Question::Pushed { count, .. } => {
-            let buttons = [("Rebase anyway", true), ("Cancel", true)];
+            let buttons = [(tr("Rebase anyway"), true), (tr("Cancel"), true)];
             let text = rebase_dialog::pushed_text(*count);
-            choose("Rewrite history", &text, Icon::Warning, &buttons, 1)
+            choose(tr("Rewrite history"), &text, Icon::Warning, &buttons, 1)
         }
         Question::DiscardTodo => {
-            let text = "Discard what you changed in the todo list?";
-            let buttons = [("Discard", true), ("Keep editing", true)];
-            choose("Todo list", text, Icon::Warning, &buttons, 1)
+            let text = tr("Discard what you changed in the todo list?");
+            let buttons = [(tr("Discard"), true), (tr("Keep editing"), true)];
+            choose(tr("Todo list"), text, Icon::Warning, &buttons, 1)
         }
         Question::Elsewhere(_) => {
-            let buttons = [("Continue here", true), ("Cancel", true)];
-            choose("Continue rebase", ELSEWHERE, Icon::Warning, &buttons, 1)
+            let buttons = [(tr("Continue here"), true), (tr("Cancel"), true)];
+            choose(
+                tr("Continue rebase"),
+                tr(ELSEWHERE),
+                Icon::Warning,
+                &buttons,
+                1,
+            )
         }
         Question::Abort {
             state,
@@ -1299,22 +1332,27 @@ fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
                 Operation::Am => "patch",
                 operation => operation.name(),
             };
-            let title = format!("Abort {name}");
-            let button = format!("Abort the {name}");
-            let buttons = [(button.as_str(), true), ("Cancel", true)];
+            let title = trf("Abort {0}", &[&name]);
+            let button = trf("Abort the {0}", &[&name]);
+            let buttons = [(button.as_str(), true), (tr("Cancel"), true)];
             let mut text = abort_text(state, files);
             if *elsewhere {
-                text = format!("{ELSEWHERE}\n\n{text}");
+                text = format!("{}\n\n{text}", tr(ELSEWHERE));
             }
             choose(&title, &text, Icon::Warning, &buttons, 1)
         }
         Question::Skip { state, .. } if state.operation == Operation::Am => {
-            let subject = state.subject.as_deref().unwrap_or("the current patch");
-            let lost = "Conflict resolutions and uncommitted changes of this patch are \
-                        discarded, and files added with \"git add\" meanwhile are deleted.";
-            let text = format!("Skip \"{subject}\"?\n\nThe patch is left out. {lost}");
-            let buttons = [("Skip the patch", true), ("Cancel", true)];
-            choose("Skip patch", &text, Icon::Warning, &buttons, 1)
+            let subject = state.subject.as_deref().unwrap_or(tr("the current patch"));
+            let lost = tr(
+                "Conflict resolutions and uncommitted changes of this patch are \
+                        discarded, and files added with \"git add\" meanwhile are deleted.",
+            );
+            let text = trf(
+                "Skip \"{0}\"?\n\nThe patch is left out. {1}",
+                &[&subject, &lost],
+            );
+            let buttons = [(tr("Skip the patch"), true), (tr("Cancel"), true)];
+            choose(tr("Skip patch"), &text, Icon::Warning, &buttons, 1)
         }
         Question::Skip {
             state,
@@ -1323,38 +1361,39 @@ fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
         } => {
             let what = match (&state.current, &state.subject) {
                 (Some(id), Some(subject)) => format!("{} \"{subject}\"", id.short(10)),
-                _ => "the current step".to_owned(),
+                _ => tr("the current step").to_owned(),
             };
             let lost = if state.partly_changed {
                 partly_changed_text(files)
             } else {
-                "Conflict resolutions and uncommitted changes of this step are discarded."
+                tr("Conflict resolutions and uncommitted changes of this step are discarded.")
                     .to_owned()
             };
-            let mut text = format!("Skip {what}?\n\nThe commit is left out. {lost}");
+            let mut text = trf("Skip {0}?\n\nThe commit is left out. {1}", &[&what, &lost]);
             if *elsewhere {
-                text = format!("{ELSEWHERE}\n\n{text}");
+                text = format!("{}\n\n{text}", tr(ELSEWHERE));
             }
-            let buttons = [("Skip commit", true), ("Cancel", true)];
-            choose("Skip commit", &text, Icon::Warning, &buttons, 1)
+            let buttons = [(tr("Skip commit"), true), (tr("Cancel"), true)];
+            choose(tr("Skip commit"), &text, Icon::Warning, &buttons, 1)
         }
         Question::Quit(state) => {
             let name = state.operation.name();
-            let mut text = format!(
-                "End the {name} and keep everything as it is now? Files and staged changes \
-                 stay, conflicts included."
+            let mut text = trf(
+                "End the {0} and keep everything as it is now? Files and staged changes \
+                 stay, conflicts included.",
+                &[&name],
             );
             if state.operation == Operation::Merge {
-                text += " A commit made afterwards is not a merge commit.";
+                text += tr(" A commit made afterwards is not a merge commit.");
             }
             if state.remaining > 0 {
-                text += &format!(
-                    "\n\n{} commit(s) still to come are not applied.",
-                    state.remaining
+                text += &trf(
+                    "\n\n{0} commit(s) still to come are not applied.",
+                    &[&state.remaining],
                 );
             }
-            let buttons = [("End and keep", true), ("Cancel", true)];
-            choose("End and keep", &text, Icon::Warning, &buttons, 1)
+            let buttons = [(tr("End and keep"), true), (tr("Cancel"), true)];
+            choose(tr("End and keep"), &text, Icon::Warning, &buttons, 1)
         }
         Question::Protect {
             verb,
@@ -1362,53 +1401,64 @@ fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
             staged,
         } => {
             let name = operation.name();
-            let verb = if *verb == Verb::Skip { "Skip" } else { "Abort" };
-            let text = format!(
-                "You had staged changes before this {name} started. git's {} would throw them \
-                 away:{}\n\nEnding the {name} instead keeps everything as it is now.",
-                verb.to_lowercase(),
-                file_list(staged),
+            let verb = if *verb == Verb::Skip {
+                tr("Skip")
+            } else {
+                tr("Abort")
+            };
+            let text = trf(
+                "You had staged changes before this {0} started. git's {1} would throw them \
+                 away:{2}\n\nEnding the {0} instead keeps everything as it is now.",
+                &[&name, &verb.to_lowercase(), &file_list(staged)],
             );
-            let discard = format!("{verb} and discard…");
+            let discard = trf("{0} and discard…", &[&verb]);
             let buttons = [
-                ("End and keep everything", true),
+                (tr("End and keep everything"), true),
                 (discard.as_str(), true),
-                ("Cancel", true),
+                (tr("Cancel"), true),
             ];
-            choose("Staged changes", &text, Icon::Warning, &buttons, 2)
+            choose(tr("Staged changes"), &text, Icon::Warning, &buttons, 2)
         }
         Question::Discard { staged, .. } => {
-            let text = format!(
+            let text = trf(
                 "These staged changes, among them what you had staged before the operation \
-                 started, are lost for good:{}\n\nDiscard them?",
-                file_list(staged),
+                 started, are lost for good:{0}\n\nDiscard them?",
+                &[&file_list(staged)],
             );
-            let buttons = [("Discard", true), ("Cancel", true)];
-            choose("Discard staged changes", &text, Icon::Warning, &buttons, 1)
+            let buttons = [(tr("Discard"), true), (tr("Cancel"), true)];
+            choose(
+                tr("Discard staged changes"),
+                &text,
+                Icon::Warning,
+                &buttons,
+                1,
+            )
         }
         Question::Resolve { title, text } => {
-            let buttons = [("Yes", true), ("No", true)];
+            let buttons = [(tr("Yes"), true), (tr("No"), true)];
             choose(title, text, Icon::Warning, &buttons, 0)
         }
         Question::Autostash { commit } => {
             let buttons: &[(&str, bool)] = if *commit {
                 &[
-                    ("Commit", true),
-                    ("Save to stash list", true),
-                    ("Later", true),
+                    (tr("Commit"), true),
+                    (tr("Save to stash list"), true),
+                    (tr("Later"), true),
                 ]
             } else {
-                &[("Save to stash list", true), ("Later", true)]
+                &[(tr("Save to stash list"), true), (tr("Later"), true)]
             };
-            let mut text = "Your uncommitted changes were set aside (autostash). They are \
-                            neither in the work tree nor in the stash list."
-                .to_owned();
+            let mut text = tr(
+                "Your uncommitted changes were set aside (autostash). They are \
+                            neither in the work tree nor in the stash list.",
+            )
+            .to_owned();
             if *commit {
-                text += " Committing applies them again.";
+                text += tr(" Committing applies them again.");
             } else {
-                text += " Save them to the stash list?";
+                text += tr(" Save them to the stash list?");
             }
-            choose("Autostash", &text, Icon::Warning, buttons, 0)
+            choose(tr("Autostash"), &text, Icon::Warning, buttons, 0)
         }
     }
 }

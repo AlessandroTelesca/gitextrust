@@ -2,6 +2,7 @@
 //! language and per type, and lines of test code, each with a pie chart. A window of its own;
 //! the files of the commit HEAD points at are counted in the background.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -89,10 +90,10 @@ impl Prefs for StatisticsPrefs {
 pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
     let mut enter = false;
     let prefs = &mut settings.statistics;
-    group(ui, "Statistics", |ui| {
+    group(ui, tr("Statistics"), |ui| {
         for (caption, value) in [
-            ("Code files", &mut prefs.code_files),
-            ("Directories to ignore (EndsWith)", &mut prefs.ignored),
+            (tr("Code files"), &mut prefs.code_files),
+            (tr("Directories to ignore (EndsWith)"), &mut prefs.ignored),
         ] {
             labeled(ui, caption, 190.0, |ui, label| {
                 let width = ui.available_width().min(340.0);
@@ -103,7 +104,7 @@ pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
                 enter |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
         }
-        ui.checkbox(&mut prefs.ignore_submodules, "Ignore submodules");
+        ui.checkbox(&mut prefs.ignore_submodules, tr("Ignore submodules"));
     });
     enter
 }
@@ -352,12 +353,12 @@ impl StatisticsWindow {
                     .map(|(name, count)| Slice {
                         value: *count,
                         text: format!("{} {name}", grouped(*count)),
-                        tip: format!("{} Commits by {name}", grouped(*count)),
+                        tip: trf("{0} Commits by {1}", &[&grouped(*count), &name]),
                     })
                     .collect();
                 let title = match self.commits {
-                    Some(_) => format!("{} Commits", grouped(total)),
-                    None => "Total commits".to_owned(),
+                    Some(_) => trf("{0} Commits", &[&grouped(total)]),
+                    None => tr("Total commits").to_owned(),
                 };
                 (title, slices)
             }
@@ -367,22 +368,21 @@ impl StatisticsWindow {
                 let slices = all
                     .into_iter()
                     .map(|(extension, &lines)| {
-                        let text = format!(
-                            "{} Lines of code in {extension} files ({})",
-                            grouped(lines),
-                            percent(lines, c.code)
+                        let text = trf(
+                            "{0} Lines of code in {1} files ({2})",
+                            &[&grouped(lines), &extension, &percent(lines, c.code)],
                         );
                         line(lines, text)
                     })
                     .collect();
-                (format!("{} Lines of code", grouped(c.code)), slices)
+                (trf("{0} Lines of code", &[&grouped(c.code)]), slices)
             }
             Tab::Types => {
                 let slices = [
-                    (c.blank, "Blank lines"),
-                    (c.comment, "Comment lines"),
-                    (c.code, "Lines of code"),
-                    (c.designer, "Lines in designer files"),
+                    (c.blank, tr("Blank lines")),
+                    (c.comment, tr("Comment lines")),
+                    (c.code, tr("Lines of code")),
+                    (c.designer, tr("Lines in designer files")),
                 ]
                 .into_iter()
                 .map(|(value, what)| {
@@ -390,12 +390,12 @@ impl StatisticsWindow {
                     line(value, format!("{} {what} ({share})", grouped(value)))
                 })
                 .collect();
-                (format!("{} Lines of code", grouped(c.code)), slices)
+                (trf("{0} Lines of code", &[&grouped(c.code)]), slices)
             }
             Tab::Tests => {
                 let slices = [
-                    (c.test, "Lines of test code"),
-                    (c.code - c.test, "Lines of production code"),
+                    (c.test, tr("Lines of test code")),
+                    (c.code - c.test, tr("Lines of production code")),
                 ]
                 .into_iter()
                 .map(|(value, what)| {
@@ -403,17 +403,17 @@ impl StatisticsWindow {
                     line(value, format!("{} {what} ({share})", grouped(value)))
                 })
                 .collect();
-                (format!("{} Lines of test code", grouped(c.test)), slices)
+                (trf("{0} Lines of test code", &[&grouped(c.test)]), slices)
             }
         }
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui) {
         let tabs = [
-            (Some(Tab::Contributors), "Commits per contributor", ""),
-            (Some(Tab::Languages), "Lines of code per language", ""),
-            (Some(Tab::Types), "Lines of code per type", ""),
-            (Some(Tab::Tests), "Lines of test code", ""),
+            (Some(Tab::Contributors), tr("Commits per contributor"), ""),
+            (Some(Tab::Languages), tr("Lines of code per language"), ""),
+            (Some(Tab::Types), tr("Lines of code per type"), ""),
+            (Some(Tab::Tests), tr("Lines of test code"), ""),
         ];
         let counting = self.is_counting();
         dialogs::tab_bar(ui, &tabs, &mut self.tab, false, true);
@@ -429,18 +429,18 @@ impl StatisticsWindow {
                 let part = self.done as f32 / self.total.max(1) as f32;
                 ui.add(ProgressBar::new(part).desired_width(160.0));
                 ui.label(if self.total == 0 {
-                    "Loading...".to_owned()
+                    tr("Loading...").to_owned()
                 } else {
-                    format!("Loading... {} of {} files", self.done, self.total)
+                    trf("Loading... {0} of {1} files", &[&self.done, &self.total])
                 });
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     self.stopped = true;
                     self.cancel();
                 }
             } else if !self.finished && self.error.is_none() {
-                ui.label(format!(
-                    "Cancelled: {} of {} files were counted.",
-                    self.done, self.total
+                ui.label(trf(
+                    "Cancelled: {0} of {1} files were counted.",
+                    &[&self.done, &self.total],
                 ));
             }
         });

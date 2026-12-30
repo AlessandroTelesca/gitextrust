@@ -25,6 +25,7 @@
 //!
 //! [`show_message`] is what takes the view's place when there is nothing to show.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -995,8 +996,9 @@ fn splitter(ui: &mut Ui, m: &Metrics, id: Id, view: Rect) -> Option<f32> {
     let left = view.left() + m.annotations;
     let gap = Rect::from_x_y_ranges(left..=left + m.splitter, view.y_range());
     let handle = ui.interact(gap, id.with("splitter"), Sense::click_and_drag());
-    handle
-        .widget_info(|| WidgetInfo::labeled(Role::Splitter, true, "Resize the annotation column"));
+    handle.widget_info(|| {
+        WidgetInfo::labeled(Role::Splitter, true, tr("Resize the annotation column"))
+    });
     if handle.hovered() || handle.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
@@ -1408,11 +1410,11 @@ impl ViewMessage {
     /// GE's wording (`TranslatedStrings.NoChanges`, `FileViewer.axaml.cs:73,77`).
     pub fn text(&self) -> String {
         match self {
-            Self::NoChanges => "No changes".to_owned(),
-            Self::Binary(name) => format!("Binary file: {name}"),
-            Self::TooLarge(bytes) => format!(
-                "This file is {:.1} MB. Showing large files can be slow. Click to show anyway.",
-                *bytes as f64 / (1024.0 * 1024.0)
+            Self::NoChanges => tr("No changes").to_owned(),
+            Self::Binary(name) => trf("Binary file: {0}", &[&name]),
+            Self::TooLarge(bytes) => trf(
+                "This file is {0} MB. Showing large files can be slow. Click to show anyway.",
+                &[&format!("{:.1}", *bytes as f64 / (1024.0 * 1024.0))],
             ),
             Self::Text(text) => text.clone(),
         }

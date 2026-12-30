@@ -1,6 +1,7 @@
 //! GE's `TeamCityBuildChooser`: the tree of the projects of a TeamCity server, their build
 //! configurations read when a project is opened.
 
+use gitext_i18n::tr;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -200,7 +201,7 @@ impl Chooser {
                 _ => {
                     ui.horizontal(|ui| {
                         ui.add_space(indent);
-                        ui.label("Loading...");
+                        ui.label(tr("Loading..."));
                     });
                 }
             }
@@ -218,7 +219,7 @@ impl Chooser {
         let ((), close) = dialogs::dialog(
             ctx,
             "teamcity_build_chooser",
-            "Choose the TeamCity build...",
+            tr("Choose the TeamCity build..."),
             width,
             |ui| {
                 let area = ScrollArea::both()
@@ -228,9 +229,9 @@ impl Chooser {
                     .auto_shrink([false, false]);
                 widgets::scroll_area(ui, area, |ui| match &self.projects {
                     None => {
-                        ui.label("Loading...");
+                        ui.label(tr("Loading..."));
                     }
-                    Some(Err(e)) => error_line(ui, &format!("{FAILED} ({e})")),
+                    Some(Err(e)) => error_line(ui, &format!("{} ({e})", tr(FAILED))),
                     Some(Ok(projects)) => {
                         self.tree(ui, projects, None, 0, &mut toggle, &mut pick);
                     }
@@ -243,7 +244,7 @@ impl Chooser {
                     );
                     let ok = ui.add_enabled(
                         self.selected.is_some(),
-                        egui::Button::new("OK").min_size(size),
+                        egui::Button::new(tr("OK")).min_size(size),
                     );
                     if ok.clicked()
                         && let Some(build) = &self.selected
@@ -253,7 +254,10 @@ impl Chooser {
                             id: build.id.clone(),
                         };
                     }
-                    if ui.add(egui::Button::new("Cancel").min_size(size)).clicked() {
+                    if ui
+                        .add(egui::Button::new(tr("Cancel")).min_size(size))
+                        .clicked()
+                    {
                         answer = Answer::Cancel;
                     }
                 });

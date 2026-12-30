@@ -6,6 +6,7 @@
 //! objects" keeps the `LOST_FOUND_` tags made earlier ("Delete all LOST_FOUND tags" removes
 //! them); "Save as..." asks for the path in a text field.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -190,15 +191,16 @@ impl LostWindow {
     pub(crate) fn tagged(&mut self, made: Result<usize, String>) {
         self.ask = Some(match made {
             Ok(count) => Ask::Message {
-                title: "Tags created",
-                text: format!(
-                    "{count} Tags created.\n\nDo not forget to delete these tags when finished."
+                title: tr("Tags created"),
+                text: trf(
+                    "{0} Tags created.\n\nDo not forget to delete these tags when finished.",
+                    &[&count],
                 ),
                 icon: Icon::Information,
                 closes: count == self.visible.len(),
             },
             Err(e) => Ask::Message {
-                title: TITLE,
+                title: tr(TITLE),
                 text: e,
                 icon: Icon::Warning,
                 closes: false,
@@ -219,7 +221,7 @@ impl LostWindow {
             LostKind::Blob => "blob",
         };
         match self.types.get(&object.id) {
-            Some(extension) => format!("{state} {kind} (seemingly: {extension})"),
+            Some(extension) => trf("{0} {1} (seemingly: {2})", &[&state, &kind, &extension]),
             None => format!("{state} {kind}"),
         }
     }
@@ -332,7 +334,7 @@ impl LostWindow {
         if object.state == LostState::Missing {
             self.content = Some(Content {
                 id,
-                text: "The object is missing.".to_owned(),
+                text: tr("The object is missing.").to_owned(),
                 file_name: None,
             });
             return;
@@ -360,7 +362,7 @@ impl LostWindow {
         let covered = self.ask.is_some();
         let mut request = None;
         let mut double = false;
-        let ((), closed) = dialogs::dialog(ctx, "lost_objects", TITLE, width, |ui| {
+        let ((), closed) = dialogs::dialog(ctx, "lost_objects", tr(TITLE), width, |ui| {
             if covered {
                 ui.disable();
             }
@@ -394,32 +396,32 @@ impl LostWindow {
         ui.horizontal_top(|ui| {
             let left = (ui.available_width() * 0.4).round();
             ui.allocate_ui_with_layout(vec2(left, 96.0), Layout::top_down(Align::Min), |ui| {
-                ui.add(egui::Label::new(HELP).wrap());
+                ui.add(egui::Label::new(tr(HELP)).wrap());
             });
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut commits, "Show commits and annotated tags")
-                        .on_hover_text("To recover unreachable commits or annotated tags");
-                    ui.checkbox(&mut others, "Show blobs and trees")
+                    ui.checkbox(&mut commits, tr("Show commits and annotated tags"))
+                        .on_hover_text(tr("To recover unreachable commits or annotated tags"));
+                    ui.checkbox(&mut others, tr("Show blobs and trees"))
                         .on_hover_text(
-                            "To recover contents of files once staged but mistakenly deleted",
+                            tr("To recover contents of files once staged but mistakenly deleted"),
                         );
                 });
                 ui.checkbox(
                     &mut options.no_reflogs,
-                    "Do not consider commits that are referenced only by an entry in a reflog to \
-                     be reachable.",
+                    tr("Do not consider commits that are referenced only by an entry in a reflog to \
+                     be reachable."),
                 );
                 ui.checkbox(
                     &mut options.unreachable,
-                    "Print out objects that exist but that aren't readable from any of the \
-                     reference nodes.",
+                    tr("Print out objects that exist but that aren't readable from any of the \
+                     reference nodes."),
                 );
                 ui.checkbox(
                     &mut options.full,
-                    "Check not just objects in GIT_OBJECT_DIRECTORY ($GIT_DIR/objects), but also \
-                     the ones found in alternate object pools.",
+                    tr("Check not just objects in GIT_OBJECT_DIRECTORY ($GIT_DIR/objects), but also \
+                     the ones found in alternate object pools."),
                 );
             });
         });
@@ -503,7 +505,7 @@ impl LostWindow {
                 let mut ui_check = ui.new_child(UiBuilder::new().max_rect(check));
                 let tick = ui_check.add(egui::Checkbox::without_text(&mut checked));
                 tick.widget_info(|| {
-                    let label = format!("Select {short}");
+                    let label = trf("Select {0}", &[&short]);
                     WidgetInfo::selected(Role::CheckBox, true, checked, label)
                 });
                 if tick.changed() {
@@ -566,7 +568,7 @@ impl LostWindow {
         let mut ui_check = ui.new_child(UiBuilder::new().max_rect(check));
         let tick = ui_check
             .add(egui::Checkbox::without_text(&mut on).indeterminate(checked > 0 && checked < all));
-        tick.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, "Select all"));
+        tick.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, tr("Select all")));
         if tick.changed() {
             for &i in &self.visible {
                 if on {
@@ -576,12 +578,19 @@ impl LostWindow {
                 }
             }
         }
-        let names = ["Date", "Type", "Subject", "Author", "Hash", "Parent(s)"];
+        let names = [
+            tr("Date"),
+            tr("Type"),
+            tr("Subject"),
+            tr("Author"),
+            tr("Hash"),
+            tr("Parent(s)"),
+        ];
         let mut sort = None;
         for ((column, cell), name) in columns(header).iter().zip(names) {
             let response = ui.interact(
                 *cell,
-                ui.make_persistent_id(("lost_column", name)),
+                ui.make_persistent_id(("lost_column", *column as u8)),
                 Sense::click(),
             );
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
@@ -670,30 +679,30 @@ impl LostWindow {
     fn menu(&mut self, ui: &mut Ui, object: &LostObject, request: &mut Option<LostRequest>) {
         let there = object.state != LostState::Missing;
         let commit = object.kind == LostKind::Commit && there;
-        if menu_item(ui, Some(Icon::ViewFile), "View", None, there).clicked() {
+        if menu_item(ui, Some(Icon::ViewFile), tr("View"), None, there).clicked() {
             self.current = Some(object.id);
             self.view();
         }
         let tag = Some(Icon::TagCreate);
-        if menu_item(ui, tag, "Create tag", Some("Ctrl+T"), commit).clicked() {
+        if menu_item(ui, tag, tr("Create tag"), Some("Ctrl+T"), commit).clicked() {
             *request = Some(LostRequest::CreateTag(object.id));
         }
         let branch = Some(Icon::BranchCreate);
-        if menu_item(ui, branch, "Create branch", Some("Ctrl+B"), commit).clicked() {
+        if menu_item(ui, branch, tr("Create branch"), Some("Ctrl+B"), commit).clicked() {
             *request = Some(LostRequest::CreateBranch(object.id));
         }
         menu_separator(ui);
-        if menu_item(ui, None, "Copy object hash", None, true).clicked() {
+        if menu_item(ui, None, tr("Copy object hash"), None, true).clicked() {
             ui.ctx().copy_text(object.id.to_hex());
         }
         let parent = object.parent.filter(|_| object.kind == LostKind::Commit);
-        if menu_item(ui, None, "Copy parent hash", None, parent.is_some()).clicked()
+        if menu_item(ui, None, tr("Copy parent hash"), None, parent.is_some()).clicked()
             && let Some(parent) = parent
         {
             ui.ctx().copy_text(parent.to_hex());
         }
         let blob = object.kind == LostKind::Blob && there;
-        if menu_item(ui, None, "Save as...", Some("Ctrl+S"), blob).clicked() {
+        if menu_item(ui, None, tr("Save as..."), Some("Ctrl+S"), blob).clicked() {
             self.current = Some(object.id);
             self.save_as(object.id);
         }
@@ -716,7 +725,7 @@ impl LostWindow {
 
     fn write_blob(&mut self, id: ObjectId, path: &std::path::Path) {
         if let Err(e) = save_blob(&self.runner, id, path) {
-            self.say(TITLE, format!("Cannot save the file.\n\n{e}"));
+            self.say(tr(TITLE), trf("Cannot save the file.\n\n{0}", &[&e]));
         }
     }
 
@@ -744,9 +753,9 @@ impl LostWindow {
         let text = match (&self.content, self.current) {
             (_, None) => "",
             (Some(content), Some(id)) if content.id == id => &content.text,
-            _ => "Loading\u{2026}",
+            _ => tr("Loading\u{2026}"),
         };
-        read_only(ui, "lost_content", "Object content", text, height);
+        read_only(ui, "lost_content", tr("Object content"), text, height);
     }
 
     fn buttons(&mut self, ui: &mut Ui, request: &mut Option<LostRequest>) {
@@ -755,10 +764,10 @@ impl LostWindow {
         let button =
             |ui: &mut Ui, text: &str| ui.add(egui::Button::new(text).min_size(size)).clicked();
         ui.horizontal(|ui| {
-            if button(ui, "Remove all dangling objects") {
+            if button(ui, tr("Remove all dangling objects")) {
                 self.ask = Some(Ask::Prune);
             }
-            if button(ui, "Recover selected objects") {
+            if button(ui, tr("Recover selected objects")) {
                 let chosen: Vec<LostObject> = self
                     .visible
                     .iter()
@@ -767,24 +776,24 @@ impl LostWindow {
                     .cloned()
                     .collect();
                 if chosen.is_empty() {
-                    let text = "Select objects to restore.".to_owned();
-                    self.say("Restore lost objects", text);
+                    let text = tr("Select objects to restore.").to_owned();
+                    self.say(tr("Restore lost objects"), text);
                 } else {
                     *request = Some(LostRequest::Recover(chosen));
                 }
             }
-            if button(ui, "Save objects to .git/lost-found") {
+            if button(ui, tr("Save objects to .git/lost-found")) {
                 *request = Some(LostRequest::SaveObjects);
             }
         });
         ui.horizontal(|ui| {
-            if button(ui, "Delete all LOST_FOUND tags") {
+            if button(ui, tr("Delete all LOST_FOUND tags")) {
                 self.ask = Some(Ask::DeleteTags);
             }
             let cancel = vec2(84.0, metrics::DIALOG_BUTTON_HEIGHT);
             ui.add_space((ui.available_width() - cancel.x).max(0.0));
             if ui
-                .add(egui::Button::new("Cancel").min_size(cancel))
+                .add(egui::Button::new(tr("Cancel")).min_size(cancel))
                 .clicked()
             {
                 *request = Some(LostRequest::Close);
@@ -794,20 +803,23 @@ impl LostWindow {
 
     fn questions(&mut self, ctx: &Context) -> Option<LostRequest> {
         let ask = self.ask.take()?;
-        let yes_no = [("Yes", true), ("No", true)];
+        let yes_no = [(tr("Yes"), true), (tr("No"), true)];
         match ask {
             Ask::Prune => {
-                let text = "Are you sure you want to delete all dangling objects?\n\nThis cannot \
-                            be undone.";
-                match dialogs::choose(ctx, "Remove", text, Icon::Warning, None, &yes_no, 1) {
+                let text = tr(
+                    "Are you sure you want to delete all dangling objects?\n\nThis cannot \
+                            be undone.",
+                );
+                match dialogs::choose(ctx, tr("Remove"), text, Icon::Warning, None, &yes_no, 1) {
                     None => self.ask = Some(Ask::Prune),
                     Some(Some(0)) => return Some(LostRequest::Prune),
                     Some(_) => {}
                 }
             }
             Ask::DeleteTags => {
-                let text = "Delete all LOST_FOUND tags?\n\nWhat only they refer to is lost again.";
-                let title = "Delete tags";
+                let text =
+                    tr("Delete all LOST_FOUND tags?\n\nWhat only they refer to is lost again.");
+                let title = tr("Delete tags");
                 match dialogs::choose(ctx, title, text, Icon::Warning, None, &yes_no, 1) {
                     None => self.ask = Some(Ask::DeleteTags),
                     Some(Some(0)) => return Some(LostRequest::DeleteTags),
@@ -833,19 +845,20 @@ impl LostWindow {
             }
             Ask::SaveAs(id, mut path) => {
                 let mut save = false;
-                let ((), close) = dialogs::dialog(ctx, "lost_save_as", "Save as", 520.0, |ui| {
-                    let label = ui.label("Save the file as:");
-                    let field = ui
-                        .add_sized(
-                            vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT),
-                            widgets::text_box(&mut path),
-                        )
-                        .labelled_by(label.id);
-                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    let enabled = !path.trim().is_empty();
-                    let button = default_button_response(ui, None, "Save", 100.0, enabled);
-                    save = button.clicked() || (enter && enabled);
-                });
+                let ((), close) =
+                    dialogs::dialog(ctx, "lost_save_as", tr("Save as"), 520.0, |ui| {
+                        let label = ui.label(tr("Save the file as:"));
+                        let field = ui
+                            .add_sized(
+                                vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT),
+                                widgets::text_box(&mut path),
+                            )
+                            .labelled_by(label.id);
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        let enabled = !path.trim().is_empty();
+                        let button = default_button_response(ui, None, tr("Save"), 100.0, enabled);
+                        save = button.clicked() || (enter && enabled);
+                    });
                 if save {
                     let target = self.runner.cwd().join(&path);
                     if target.symlink_metadata().is_ok() {
@@ -858,8 +871,8 @@ impl LostWindow {
                 }
             }
             Ask::Overwrite(id, path) => {
-                let text = format!("{} exists. Overwrite it?", path.display());
-                match dialogs::choose(ctx, "Save as", &text, Icon::Warning, None, &yes_no, 1) {
+                let text = trf("{0} exists. Overwrite it?", &[&path.display()]);
+                match dialogs::choose(ctx, tr("Save as"), &text, Icon::Warning, None, &yes_no, 1) {
                     None => self.ask = Some(Ask::Overwrite(id, path)),
                     Some(Some(0)) => self.write_blob(id, &path),
                     Some(_) => {}
@@ -870,7 +883,7 @@ impl LostWindow {
                 let width = (screen.width() - 80.0).min(900.0);
                 let height = (screen.height() - 140.0).max(160.0);
                 let ((), close) = dialogs::dialog(ctx, "lost_view", &title, width, |ui| {
-                    read_only(ui, "lost_view_text", "Quick view", &text, height);
+                    read_only(ui, "lost_view_text", tr("Quick view"), &text, height);
                 });
                 if !close {
                     self.ask = Some(Ask::View(title, text));
@@ -927,18 +940,21 @@ fn read_only(ui: &mut Ui, id: &str, name: &str, mut text: &str, height: f32) {
 fn shown(id: ObjectId, kind: LostKind, read: Result<Vec<u8>, String>) -> Content {
     let (text, file_name) = match read {
         Err(e) => (
-            format!("Object could not be read. It may be corrupted or no longer available.\n\n{e}"),
+            trf(
+                "Object could not be read. It may be corrupted or no longer available.\n\n{0}",
+                &[&e],
+            ),
             None,
         ),
         Ok(bytes) => {
             let file_name = (kind == LostKind::Blob).then(|| lost_file_name(id, &bytes));
             let text = if kind == LostKind::Blob && is_binary(&bytes) {
-                format!("Binary file, {} bytes.", bytes.len())
+                trf("Binary file, {0} bytes.", &[&bytes.len()])
             } else {
                 let cut = bytes.len().min(SHOWN_BYTES);
                 let mut text = String::from_utf8_lossy(&bytes[..cut]).into_owned();
                 if cut < bytes.len() {
-                    text.push_str("\n\u{2026} (cut off)");
+                    text.push_str(tr("\n\u{2026} (cut off)"));
                 }
                 text
             };

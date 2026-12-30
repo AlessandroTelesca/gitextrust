@@ -1,6 +1,7 @@
 //! GE's `FormArchive`: the revision, what of it, and the format. "Save as..." asks for the file
 //! and, unlike the desktop's file chooser, needs its own question before one is replaced.
 
+use gitext_i18n::{tr, trf};
 use std::path::PathBuf;
 
 use egui::{Context, Ui, vec2};
@@ -72,24 +73,24 @@ impl ArchiveDialog {
         let chosen = self.revision.and_then(|id| commit_of(repo, id));
         let base = self.base.and_then(|id| commit_of(repo, id));
         let mut save = false;
-        let ((), close) = dialogs::dialog(ctx, "archive_dialog", "Archive", WIDTH, |ui| {
-            ui.label("This revision will be archived:");
+        let ((), close) = dialogs::dialog(ctx, "archive_dialog", tr("Archive"), WIDTH, |ui| {
+            ui.label(tr("This revision will be archived:"));
             match chosen {
                 Some(commit) => summary(ui, commit),
                 None => {
                     ui.label(match self.revision {
-                        Some(id) => format!("Commit hash:  {}", id.to_hex()),
-                        None => "No revision".to_owned(),
+                        Some(id) => trf("Commit hash:  {0}", &[&id.to_hex()]),
+                        None => tr("No revision").to_owned(),
                     });
                 }
             }
-            if ui.button("Choose another revision:").clicked() {
+            if ui.button(tr("Choose another revision:")).clicked() {
                 let selected = self.revision.into_iter().collect();
                 self.picking = Some((Picking::Revision, CommitList::new(selected)));
             }
-            group(ui, "Filter files", |ui| {
+            group(ui, tr("Filter files"), |ui| {
                 if ui
-                    .checkbox(&mut self.specific, "Archive specific paths only")
+                    .checkbox(&mut self.specific, tr("Archive specific paths only"))
                     .changed()
                     && self.specific
                 {
@@ -97,7 +98,7 @@ impl ArchiveDialog {
                 }
                 if self.specific {
                     let label = ui
-                        .label("Paths, relative to the repository (separate each new path by new line):")
+                        .label(tr("Paths, relative to the repository (separate each new path by new line):"))
                         .id;
                     ui.add(
                         egui::TextEdit::multiline(&mut self.paths)
@@ -106,8 +107,10 @@ impl ArchiveDialog {
                     )
                     .labelled_by(label);
                 }
-                let text = "Take the files that have changed from the revision above to this one \
-                            and archive only those";
+                let text = tr(
+                    "Take the files that have changed from the revision above to this one \
+                            and archive only those",
+                );
                 if ui.checkbox(&mut self.since, text).changed() && self.since {
                     self.specific = false;
                 }
@@ -118,11 +121,11 @@ impl ArchiveDialog {
                             ui.label(id.short(10));
                         }
                         (None, None) => {
-                            ui.label("No revision to compare with");
+                            ui.label(tr("No revision to compare with"));
                         }
                     }
                     if ui
-                        .button("Choose revision to compare with first:")
+                        .button(tr("Choose revision to compare with first:"))
                         .clicked()
                     {
                         let selected = self.base.into_iter().collect();
@@ -130,14 +133,14 @@ impl ArchiveDialog {
                     }
                 }
             });
-            group(ui, "Archive format", |ui| {
+            group(ui, tr("Archive format"), |ui| {
                 ui.horizontal(|ui| {
                     widgets::radio_value(ui, &mut self.format, ArchiveFormat::Zip, "zip");
                     widgets::radio_value(ui, &mut self.format, ArchiveFormat::Tar, "tar");
                 });
             });
             button_row(ui, |ui| {
-                save = button(ui, "Save as...", self.revision.is_some()).clicked();
+                save = button(ui, tr("Save as..."), self.revision.is_some()).clicked();
             });
         });
         let mut busy_above = show_message(ctx, &mut self.message);
@@ -154,7 +157,7 @@ impl ArchiveDialog {
                         confirm: None,
                     });
                 }
-                Err(e) => self.message = Some(("Archive", e.to_owned(), Icon::Warning)),
+                Err(e) => self.message = Some((tr("Archive"), e.to_owned(), Icon::Warning)),
             }
             ctx.request_repaint();
             busy_above = true;
@@ -177,7 +180,7 @@ impl ArchiveDialog {
                 .map(PathBuf::from)
                 .collect();
             return if paths.is_empty() {
-                Err("Enter at least one path to archive.")
+                Err(tr("Enter at least one path to archive."))
             } else {
                 Ok(ArchiveFilter::Paths(paths))
             };
@@ -185,7 +188,7 @@ impl ArchiveDialog {
         if self.since {
             return match self.base {
                 Some(base) => Ok(ArchiveFilter::ChangedSince(base.to_hex().to_string())),
-                None => Err("You need to choose a target revision."),
+                None => Err(tr("You need to choose a target revision.")),
             };
         }
         Ok(ArchiveFilter::All)
@@ -201,16 +204,16 @@ impl ArchiveDialog {
         let ((), close) = dialogs::dialog(
             ctx,
             "choose_commit_dialog",
-            "Choose revision",
+            tr("Choose revision"),
             PICKER_WIDTH,
             |ui| {
                 let double = list.show(ui, repo, "choose_commit", false, 320.0);
                 button_row(ui, |ui| {
-                    if button(ui, "Cancel", true).clicked() {
+                    if button(ui, tr("Cancel"), true).clicked() {
                         done = Some(None);
                     }
                     let picked = list.selected.first().copied();
-                    if button(ui, "OK", picked.is_some()).clicked() || double {
+                    if button(ui, tr("OK"), picked.is_some()).clicked() || double {
                         done = Some(picked);
                     }
                 });
@@ -238,33 +241,38 @@ impl ArchiveDialog {
         let confirming = save.confirm.clone();
         let mut chosen = None;
         let mut cancel = false;
-        let ((), close) =
-            dialogs::dialog(ctx, "save_archive_dialog", "Save archive as", WIDTH, |ui| {
+        let ((), close) = dialogs::dialog(
+            ctx,
+            "save_archive_dialog",
+            tr("Save archive as"),
+            WIDTH,
+            |ui| {
                 let field = save.field.show(
                     ui,
-                    "File:",
+                    tr("File:"),
                     40.0,
                     Kind::Save,
                     "archive_folders",
                     &root,
-                    "Browse for the folder",
+                    tr("Browse for the folder"),
                 );
                 button_row(ui, |ui| {
-                    cancel = button(ui, "Cancel", true).clicked();
+                    cancel = button(ui, tr("Cancel"), true).clicked();
                     let path = save.field.path(&root);
-                    if button(ui, "Save", path.is_some()).clicked() || field.picked {
+                    if button(ui, tr("Save"), path.is_some()).clicked() || field.picked {
                         chosen = path;
                     }
                 });
-            });
+            },
+        );
         let mut write = None;
         if let Some(path) = chosen
             && confirming.is_none()
         {
             if path.is_dir() {
                 self.message = Some((
-                    "Archive",
-                    format!("{} is a folder.", path.display()),
+                    tr("Archive"),
+                    trf("{0} is a folder.", &[&path.display()]),
                     Icon::Warning,
                 ));
             } else if path.exists() {
@@ -275,14 +283,14 @@ impl ArchiveDialog {
             ctx.request_repaint();
         }
         if let Some(path) = confirming {
-            let text = format!("{} already exists. Replace it?", path.display());
+            let text = trf("{0} already exists. Replace it?", &[&path.display()]);
             let answer = dialogs::choose(
                 ctx,
-                "Archive",
+                tr("Archive"),
                 &text,
                 Icon::Warning,
                 None,
-                &[("Replace", true), ("Cancel", true)],
+                &[(tr("Replace"), true), (tr("Cancel"), true)],
                 1,
             );
             if let Some(answer) = answer {
@@ -326,8 +334,8 @@ fn base_box(ui: &mut Ui, commit: &Revision) {
             ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
             ui.label(commit.id.short(10));
             ui.add(egui::Label::new(commit.subject.as_str()).truncate());
-            ui.label(format!("Author:  {}", commit.author));
+            ui.label(trf("Author:  {0}", &[&commit.author]));
             let date = crate::fmt::relative_date(crate::fmt::now_unix(), commit.commit_time);
-            ui.label(format!("Commit date:  {date}"));
+            ui.label(trf("Commit date:  {0}", &[&date]));
         });
 }

@@ -1,5 +1,6 @@
 //! "Remote repository fork and clone" (GE's `ForkAndCloneForm`).
 
+use gitext_i18n::{tr, trf};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -178,13 +179,15 @@ impl ForkClone {
                 self.mine = Repositories::default();
                 self.mine_asked = false;
                 self.note = Some(
-                    "Forked. GitHub copies a fork in its own time: if it is not listed or \
-                     cannot be cloned yet, press \"Refresh list\" in a moment."
-                        .to_owned(),
+                    tr(
+                        "Forked. GitHub copies a fork in its own time: if it is not listed or \
+                     cannot be cloned yet, press \"Refresh list\" in a moment.",
+                    )
+                    .to_owned(),
                 );
             }
             Some(Err(mut failure)) => {
-                failure.text = format!("Failed to fork: {}", failure.text);
+                failure.text = trf("Failed to fork: {0}", &[&failure.text]);
                 failed = Some(failure);
             }
         }
@@ -250,8 +253,8 @@ impl ForkClone {
         dialogs::tab_bar(
             ui,
             &[
-                (Some(Tab::Mine), "My repositories", ""),
-                (Some(Tab::Search), "Search for repositories", ""),
+                (Some(Tab::Mine), tr("My repositories"), ""),
+                (Some(Tab::Search), tr("Search for repositories"), ""),
             ],
             &mut tab,
             false,
@@ -271,22 +274,22 @@ impl ForkClone {
 
     fn my_repositories(&mut self, ui: &mut Ui) {
         ui.add(
-            egui::Label::new(
+            egui::Label::new(tr(
                 "If you want to fork a repository owned by somebody else, go to the Search for \
                  repositories tab.",
-            )
+            ))
             .wrap(),
         );
         let columns = [
-            column("Name", 0.0),
-            column("Is fork", 70.0),
+            column(tr("Name"), 0.0),
+            column(tr("Is fork"), 70.0),
             column("# Forks", 70.0),
-            column("Private", 70.0),
+            column(tr("Private"), 70.0),
         ];
         repository_list(ui, "github_mine", &columns, &mut self.mine, false);
         let idle = self.mine.task.is_none();
         if ui
-            .add_enabled(idle, egui::Button::new("Refresh list"))
+            .add_enabled(idle, egui::Button::new(tr("Refresh list")))
             .clicked()
         {
             self.error = None;
@@ -299,17 +302,19 @@ impl ForkClone {
     fn search(&mut self, ui: &mut Ui) {
         let (mut search, mut user) = (false, false);
         ui.horizontal(|ui| {
-            let label = ui.label("Search for");
+            let label = ui.label(tr("Search for"));
             let size = vec2(260.0, metrics::TEXT_BOX_HEIGHT);
             let field = ui
                 .add_sized(size, widgets::text_box(&mut self.query))
                 .labelled_by(label.id);
             let typed = !self.query.trim().is_empty() && self.found.task.is_none();
             search = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && typed;
-            search |= ui.add_enabled(typed, egui::Button::new("Search")).clicked();
+            search |= ui
+                .add_enabled(typed, egui::Button::new(tr("Search")))
+                .clicked();
             ui.label("or");
             user = ui
-                .add_enabled(typed, egui::Button::new("Get from user"))
+                .add_enabled(typed, egui::Button::new(tr("Get from user")))
                 .clicked();
         });
         if (search || user)
@@ -328,28 +333,28 @@ impl ForkClone {
             }));
         }
         let columns = [
-            column("Name", 0.0),
-            column("Owner", 160.0),
-            column("Is fork", 70.0),
+            column(tr("Name"), 0.0),
+            column(tr("Owner"), 160.0),
+            column(tr("Is fork"), 70.0),
             column("# Forks", 70.0),
         ];
         repository_list(ui, "github_found", &columns, &mut self.found, true);
         let chosen = self.found.chosen();
-        ui.label("Description:");
+        ui.label(tr("Description:"));
         let description = chosen.map_or("", |r| r.description.as_str());
         ui.add(egui::Label::new(description).truncate());
         let homepage = chosen.map(|r| r.homepage.clone());
         let slug = chosen.map(|r| r.slug.clone());
         ui.horizontal(|ui| {
-            let button = egui::Button::new("Open github page");
+            let button = egui::Button::new(tr("Open github page"));
             if ui.add_enabled(homepage.is_some(), button).clicked()
                 && !homepage.is_some_and(|page| open_page(ui.ctx(), &page))
             {
-                self.error = Some("No homepage defined".to_owned());
+                self.error = Some(tr("No homepage defined").to_owned());
             }
             let idle = self.fork.is_none();
             if ui
-                .add_enabled(slug.is_some() && idle, egui::Button::new("Fork!"))
+                .add_enabled(slug.is_some() && idle, egui::Button::new(tr("Fork!")))
                 .clicked()
                 && let (Some(slug), Some(api)) = (slug, self.account.api())
             {
@@ -358,30 +363,30 @@ impl ForkClone {
             }
             if !idle {
                 ui.spinner();
-                ui.label("Forking...");
+                ui.label(tr("Forking..."));
             }
         });
     }
 
     fn clone_group(&mut self, ui: &mut Ui) {
         let parent = self.parent().map(|p| p.slug.owner.clone());
-        group(ui, "Clone", |ui| {
+        group(ui, tr("Clone"), |ui| {
             let base = self.runner.cwd().to_owned();
             self.destination.show(
                 ui,
-                "Destination folder:",
+                tr("Destination folder:"),
                 LABEL,
                 path_field::Kind::Folder,
                 "github_destination",
                 &base,
-                "Browse for the destination folder",
+                tr("Browse for the destination folder"),
             );
-            labeled(ui, "Create directory:", LABEL, |ui, label| {
+            labeled(ui, tr("Create directory:"), LABEL, |ui, label| {
                 let size = vec2(280.0, metrics::TEXT_BOX_HEIGHT);
                 ui.add_sized(size, widgets::text_box(&mut self.directory))
                     .labelled_by(label);
             });
-            labeled(ui, "Add upstream remote as:", LABEL, |ui, label| {
+            labeled(ui, tr("Add upstream remote as:"), LABEL, |ui, label| {
                 ui.add_enabled_ui(parent.is_some(), |ui| {
                     let mut items: Vec<String> = parent.iter().cloned().collect();
                     items.push("upstream".to_owned());
@@ -389,15 +394,15 @@ impl ForkClone {
                         ui,
                         &mut self.upstream,
                         "github_upstream",
-                        "Upstream names",
+                        tr("Upstream names"),
                         label,
                         280.0,
                         &items,
                     );
                 });
             });
-            labeled(ui, "Protocol:", LABEL, |ui, label| {
-                let name = |ssh: bool| if ssh { "Ssh" } else { "Https" };
+            labeled(ui, tr("Protocol:"), LABEL, |ui, label| {
+                let name = |ssh: bool| if ssh { tr("Ssh") } else { tr("Https") };
                 egui::ComboBox::from_id_salt("github_protocol")
                     .selected_text(name(self.ssh))
                     .show_ui(ui, |ui| {
@@ -408,7 +413,7 @@ impl ForkClone {
                     .response
                     .labelled_by(label);
             });
-            labeled(ui, "Limit Depth:", LABEL, |ui, label| {
+            labeled(ui, tr("Limit Depth:"), LABEL, |ui, label| {
                 let size = vec2(60.0, metrics::TEXT_BOX_HEIGHT);
                 let field = ui
                     .add_sized(size, widgets::text_box(&mut self.depth))
@@ -426,39 +431,42 @@ impl ForkClone {
     fn target(&self) -> Result<PathBuf, &'static str> {
         let folder = self.destination.text.trim();
         if folder.is_empty() {
-            return Err("Clone folder can not be empty");
+            return Err(tr("Clone folder can not be empty"));
         }
         if !Path::new(folder).is_absolute() {
-            return Err("The destination folder has to be an absolute path");
+            return Err(tr("The destination folder has to be an absolute path"));
         }
         let directory = self.directory.trim();
         if matches!(directory, "" | "." | "..") || directory.contains(['/', '\0']) {
-            return Err("\"Create directory\" has to be the name of one folder");
+            return Err(tr("\"Create directory\" has to be the name of one folder"));
         }
         Ok(Path::new(folder).join(directory))
     }
 
     fn clone_text(&self) -> String {
         let Some(repo) = self.selected() else {
-            return "Select a repository to clone.".to_owned();
+            return tr("Select a repository to clone.").to_owned();
         };
         let Some(url) = repo.url(self.ssh) else {
-            return "GitHub sent no address of this repository that can be used.".to_owned();
+            return tr("GitHub sent no address of this repository that can be used.").to_owned();
         };
         let place = self
             .target()
             .map_or_else(|_| "...".to_owned(), |p| p.display().to_string());
         let access = match self.tab {
-            Tab::Mine => "You will have push access.",
-            Tab::Search => "You can not push unless you are a collaborator.",
+            Tab::Mine => tr("You will have push access."),
+            Tab::Search => tr("You can not push unless you are a collaborator."),
         };
         let upstream = self.upstream.trim();
         let added = if self.parent().is_some() && !upstream.is_empty() {
-            format!(" \"{upstream}\" will be added as a remote.")
+            trf(" \"{0}\" will be added as a remote.", &[&upstream])
         } else {
             String::new()
         };
-        format!("Will clone {url} into {place}.\n{access}{added}")
+        trf(
+            "Will clone {0} into {1}.\n{2}{3}",
+            &[&url, &place, &access, &added],
+        )
     }
 
     fn start_clone(&mut self, ctx: &Context) {
@@ -471,7 +479,7 @@ impl ForkClone {
             }
         };
         let Some(source) = self.selected().and_then(|r| r.url(self.ssh)) else {
-            self.error = Some("GitHub sent no address that can be used.".to_owned());
+            self.error = Some(tr("GitHub sent no address that can be used.").to_owned());
             return;
         };
         let name = self.upstream.trim().to_owned();
@@ -480,7 +488,7 @@ impl ForkClone {
                 Some(url) => Some((name, url)),
                 None => {
                     self.error =
-                        Some("GitHub sent no address of the upstream repository.".to_owned());
+                        Some(tr("GitHub sent no address of the upstream repository.").to_owned());
                     return;
                 }
             },
@@ -502,14 +510,14 @@ impl ForkClone {
         let dir = target.clone();
         let started = self
             .jobs
-            .start(ctx, "Clone", &command, move |context, emit| {
+            .start(ctx, tr("Clone"), &command, move |context, emit| {
                 let result = clone_repository(&runner, &options, &context, emit);
                 let mut done = Done::of(result.and_then(|CloneResult { result, .. }| result));
                 if done.success
                     && let Some((name, url)) = upstream
                     && let Err(e) = add_remote(&runner.in_dir(&dir), &name, &url, None)
                 {
-                    done.error = Some(format!("Could not add remote: {e}"));
+                    done.error = Some(trf("Could not add remote: {0}", &[&e]));
                 }
                 done
             });
@@ -522,7 +530,7 @@ impl ForkClone {
     /// The content of the window; `true` to close it.
     fn body(&mut self, ui: &mut Ui, env: &mut Env<'_>) -> bool {
         if self.hosts.len() > 1 {
-            labeled(ui, "Server:", LABEL, |ui, label| {
+            labeled(ui, tr("Server:"), LABEL, |ui, label| {
                 let mut host = self.account.host.clone();
                 egui::ComboBox::from_id_salt("github_host")
                     .selected_text(&host)
@@ -559,14 +567,16 @@ impl ForkClone {
             if connected {
                 let ready = self.known() && self.cloned.is_none();
                 if ui
-                    .add_enabled(ready, egui::Button::new("Clone").min_size(size))
+                    .add_enabled(ready, egui::Button::new(tr("Clone")).min_size(size))
                     .clicked()
                 {
                     let ctx = ui.ctx().clone();
                     self.start_clone(&ctx);
                 }
             }
-            close = ui.add(egui::Button::new("Close").min_size(size)).clicked();
+            close = ui
+                .add(egui::Button::new(tr("Close")).min_size(size))
+                .clicked();
         });
         close
     }
@@ -586,7 +596,7 @@ impl ForkClone {
         self.load(ctx);
         self.fill();
         let busy = self.jobs.is_busy();
-        let (leave, close) = dialogs::dialog(ctx, "github_fork_clone", TITLE, WIDTH, |ui| {
+        let (leave, close) = dialogs::dialog(ctx, "github_fork_clone", tr(TITLE), WIDTH, |ui| {
             self.body(ui, env)
         });
         out.keep_dialog_open = self.jobs.show(ctx, keep_open);
@@ -599,7 +609,7 @@ impl ForkClone {
         {
             out.close = true;
             out.open = Some(cloned);
-            out.message = self.problem.take().map(|text| (TITLE, text));
+            out.message = self.problem.take().map(|text| (tr(TITLE), text));
         }
         out
     }
@@ -618,19 +628,19 @@ fn repository_list(
             if repositories.task.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Loading...");
+                    ui.label(tr("Loading..."));
                 });
             } else if owners {
-                note(ui, "Search for a repository, or name a user.");
+                note(ui, tr("Search for a repository, or name a user."));
             } else {
-                note(ui, "The repositories could not be read.");
+                note(ui, tr("The repositories could not be read."));
             }
         });
         return;
     };
     let items = &list.items;
     let selected = repositories.selected;
-    let yes = |b: bool| Cow::Borrowed(if b { "Yes" } else { "No" });
+    let yes = |b: bool| Cow::Borrowed(if b { tr("Yes") } else { tr("No") });
     let response = table::show(
         ui,
         id,
@@ -665,8 +675,8 @@ fn repository_list(
         repositories.selected = Some(at);
     }
     if empty {
-        ui.label("No repositories.");
+        ui.label(tr("No repositories."));
     } else if let Some(shown) = cut {
-        ui.label(format!("Only the first {shown} are listed."));
+        ui.label(trf("Only the first {0} are listed.", &[&shown]));
     }
 }

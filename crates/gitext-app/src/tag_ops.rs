@@ -3,6 +3,7 @@
 //!
 //! One action runs at a time.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -146,7 +147,7 @@ fn thread(name: &str, job: impl FnOnce() + Send + 'static) -> Result<(), String>
         .name(name.into())
         .spawn(job)
         .map(|_| ())
-        .map_err(|e| format!("Cannot start a thread: {e}"))
+        .map_err(|e| trf("Cannot start a thread: {0}", &[&e]))
 }
 
 impl TagOps {
@@ -261,7 +262,7 @@ impl TagOps {
         };
         if let Err(e) = started {
             self.session = None;
-            out.message = Some(("Tag", e, Icon::Warning));
+            out.message = Some((tr("Tag"), e, Icon::Warning));
         }
         out
     }
@@ -281,8 +282,9 @@ impl TagOps {
             && let Some(session) = &self.session
             && matches!(session.command, TagCommand::Delete { .. })
         {
-            self.runner
-                .note("The tags that are gone here may still be on the remote.");
+            self.runner.note(tr(
+                "The tags that are gone here may still be on the remote.",
+            ));
         }
         self.drop_finished();
         out
@@ -309,7 +311,7 @@ impl TagOps {
                 let remotes = match remotes {
                     Ok(remotes) => remotes,
                     Err(e) => {
-                        out.message = Some(("Tag", e, Icon::Warning));
+                        out.message = Some((tr("Tag"), e, Icon::Warning));
                         self.session = None;
                         return;
                     }
@@ -327,8 +329,8 @@ impl TagOps {
                     }
                     TagCommand::Push { .. } => {
                         out.message = Some((
-                            "Push tag",
-                            "The repository has no remote.".to_owned(),
+                            tr("Push tag"),
+                            tr("The repository has no remote.").to_owned(),
                             Icon::Information,
                         ));
                         None
@@ -345,7 +347,7 @@ impl TagOps {
                         (session.wake)();
                     }
                     Err(e) => {
-                        out.message = Some(("Tag details", e, Icon::Warning));
+                        out.message = Some((tr("Tag details"), e, Icon::Warning));
                         self.session = None;
                     }
                 }
@@ -368,7 +370,7 @@ impl TagOps {
                         }
                     }
                     // The dialog stays, to try again.
-                    Err(e) => out.message = Some(("Tag", dialogs::sentence(&e), Icon::Warning)),
+                    Err(e) => out.message = Some((tr("Tag"), dialogs::sentence(&e), Icon::Warning)),
                 }
             }
             Event::Deleted(result) => {
@@ -379,7 +381,8 @@ impl TagOps {
                 let report = match result {
                     Ok(report) => report,
                     Err(e) => {
-                        out.message = Some(("Delete tag", dialogs::sentence(&e), Icon::Warning));
+                        out.message =
+                            Some((tr("Delete tag"), dialogs::sentence(&e), Icon::Warning));
                         return;
                     }
                 };
@@ -389,7 +392,7 @@ impl TagOps {
                         .iter()
                         .map(|(tag, why)| format!("{tag}: {}", why.trim()))
                         .collect();
-                    out.message = Some(("Delete tag", kept.join("\n"), Icon::Warning));
+                    out.message = Some((tr("Delete tag"), kept.join("\n"), Icon::Warning));
                 }
                 if let Some(remote) = session.delete_from.take()
                     && !report.deleted.is_empty()
@@ -417,7 +420,7 @@ impl TagOps {
         let window = Window {
             title,
             command,
-            aborted_text: "Aborted",
+            aborted_text: tr("Aborted"),
         };
         let started =
             self.runner
@@ -430,12 +433,12 @@ impl TagOps {
                     (session.wake)();
                 }
             }
-            Err(e) => out.message = Some(("Tag", dialogs::sentence(&e), Icon::Warning)),
+            Err(e) => out.message = Some((tr("Tag"), dialogs::sentence(&e), Icon::Warning)),
         }
     }
 
     fn push(&mut self, remote: String, tag: String, force: ForceMode, out: &mut Outcome) {
-        let title = format!("Push tag to '{remote}'");
+        let title = trf("Push tag to '{0}'", &[&remote]);
         let flag = if force == ForceMode::Force { " -f" } else { "" };
         let command = format!("git push{flag} {remote} refs/tags/{tag}");
         self.send(
@@ -450,7 +453,7 @@ impl TagOps {
     }
 
     fn delete_from_remote(&mut self, remote: String, tags: Vec<String>, out: &mut Outcome) {
-        let title = format!("Delete tag from '{remote}'");
+        let title = trf("Delete tag from '{0}'", &[&remote]);
         let refs: Vec<String> = tags.iter().map(|t| format!(":refs/tags/{t}")).collect();
         let command = format!("git push {remote} {}", refs.join(" "));
         self.send(
@@ -494,12 +497,12 @@ impl TagOps {
             }
             TagResult::Create { options, push_to } => {
                 session.push_to = push_to.map(|remote| (remote, options.name.clone()));
-                session.busy = Some("Creating tag…");
+                session.busy = Some(tr("Creating tag…"));
                 self.create(options, out);
             }
             TagResult::Delete { names, remote } => {
                 session.delete_from = remote;
-                session.busy = Some("Deleting…");
+                session.busy = Some(tr("Deleting…"));
                 let started = self.in_background("git-tag", move |runner| {
                     Event::Deleted(delete_tags(runner, &names).map_err(error_text))
                 });
@@ -522,7 +525,7 @@ impl TagOps {
     fn not_started(&mut self, started: Result<(), String>, out: &mut Outcome) {
         if let Err(e) = started {
             self.session = None;
-            out.message = Some(("Tag", e, Icon::Warning));
+            out.message = Some((tr("Tag"), e, Icon::Warning));
         }
     }
 
@@ -546,7 +549,7 @@ impl TagOps {
                 to_check = d.name_to_check();
             }
         } else if session.loading {
-            dialogs::progress(ctx, "Reading…");
+            dialogs::progress(ctx, tr("Reading…"));
         }
         if let Some(name) = to_check {
             let checked = name.clone();

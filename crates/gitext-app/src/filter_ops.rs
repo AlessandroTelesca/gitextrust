@@ -3,6 +3,7 @@
 
 use egui::{Context, InputState, Key, Modifiers, Ui, ViewportId};
 use gitext_git::{GitRef, GitRunner, LogOptions, parse_branch_filter};
+use gitext_i18n::{tr, trf};
 use gitext_ui::Icon;
 
 use crate::config::{self, ConfigDir, FilterPrefs, MAX_REVISION_FILTERS, Prefs};
@@ -189,7 +190,7 @@ impl FilterState {
                     let lines: Vec<String> = parsed
                         .ignored
                         .iter()
-                        .map(|w| format!("\"{w}\" is not a Git revision and will be ignored."))
+                        .map(|w| trf("\"{0}\" is not a Git revision and will be ignored.", &[&w]))
                         .collect();
                     return Err(lines.join("\n"));
                 }
@@ -202,7 +203,7 @@ impl FilterState {
 /// "Filter for selected", the first entry of a branch or tag of the side panel, and a
 /// separator.
 pub(crate) fn filter_for_item(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
-    let text = "Filter for selected";
+    let text = tr("Filter for selected");
     if menu_item(ui, Some(Icon::ShowThisBranchOnly), text, None, true).clicked() {
         actions.push(Action::FilterForRef(r.short_name().to_owned()));
         ui.close();
@@ -265,7 +266,7 @@ impl GitExtApp {
                 self.filter.reload_prefs();
                 if let Err(text) = self.filter.run(&repo.info.runner(), command) {
                     self.dialog = Some(Dialog::Message {
-                        title: "Git revision does not exist".to_owned(),
+                        title: tr("Git revision does not exist").to_owned(),
                         text,
                         icon: Icon::Warning,
                     });

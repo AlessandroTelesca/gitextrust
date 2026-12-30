@@ -2,6 +2,7 @@
 //! the diff of the selected file above the commit buttons and the message on the right, and a
 //! status bar.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use egui::text::{CCursor, CCursorRange};
@@ -126,13 +127,13 @@ fn status_bar(ui: &mut Ui, w: &CommitWindow) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let (line, column) = w.cursor;
-            ui.label(format!("Col {column}"));
+            ui.label(trf("Col {0}", &[&column]));
             ui.add_space(16.0);
-            ui.label(format!("Ln {line}"));
+            ui.label(trf("Ln {0}", &[&line]));
             ui.add_space(16.0);
             let staged = w.entries(Side::Staged).len();
             let total = staged + w.entries(Side::Unstaged).len();
-            ui.label(format!("Staged {staged}/{total}"));
+            ui.label(trf("Staged {0}/{1}", &[&staged, &total]));
             ui.add_space(20.0);
             if let Some((branch, upstream)) = w.push_target() {
                 // Right to left. The UI font has no arrow.
@@ -140,11 +141,11 @@ fn status_bar(ui: &mut Ui, w: &CommitWindow) {
                 ui.label(RichText::new("→").monospace());
                 ui.label(branch);
             } else if w.snapshot.is_some() {
-                ui.label("(no branch)");
+                ui.label(tr("(no branch)"));
             }
             if w.busy == Some(Busy::Committing) {
                 ui.add_space(20.0);
-                ui.label("Committing…");
+                ui.label(tr("Committing…"));
             }
         });
     });
@@ -184,28 +185,28 @@ fn stage_strip(ui: &mut Ui, w: &mut CommitWindow) {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         ui.add_space(2.0);
         ui.add_enabled_ui(idle && has(w, Side::Staged), |ui| {
-            if widgets::toolbar_button(ui, Icon::UnstageAll, "Unstage all").clicked() {
+            if widgets::toolbar_button(ui, Icon::UnstageAll, tr("Unstage all")).clicked() {
                 w.move_all(Side::Staged);
             }
         });
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(idle && selected(w, Side::Staged), |ui| {
-            let tooltip = "Unstage selected files (U)";
-            if widgets::toolbar_button_text(ui, Icon::Unstage, "Unstage", tooltip).clicked() {
+            let tooltip = tr("Unstage selected files (U)");
+            if widgets::toolbar_button_text(ui, Icon::Unstage, tr("Unstage"), tooltip).clicked() {
                 w.move_selected(Side::Staged);
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(2.0);
             ui.add_enabled_ui(idle && has(w, Side::Unstaged), |ui| {
-                if widgets::toolbar_button(ui, Icon::StageAll, "Stage all").clicked() {
+                if widgets::toolbar_button(ui, Icon::StageAll, tr("Stage all")).clicked() {
                     w.move_all(Side::Unstaged);
                 }
             });
             widgets::toolbar_separator(ui);
             ui.add_enabled_ui(idle && selected(w, Side::Unstaged), |ui| {
-                let tooltip = "Stage selected files (S)";
-                if widgets::toolbar_button_text(ui, Icon::Stage, "Stage", tooltip).clicked() {
+                let tooltip = tr("Stage selected files (S)");
+                if widgets::toolbar_button_text(ui, Icon::Stage, tr("Stage"), tooltip).clicked() {
                     w.move_selected(Side::Unstaged);
                 }
             });
@@ -216,8 +217,8 @@ fn stage_strip(ui: &mut Ui, w: &mut CommitWindow) {
 /// One list with its filter box, filling the remaining space.
 fn file_list(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
     let name = match side {
-        Side::Unstaged => "Unstaged changes",
-        Side::Staged => "Staged changes",
+        Side::Unstaged => tr("Unstaged changes"),
+        Side::Staged => tr("Staged changes"),
     };
     let p = palette();
     let area = ui.available_rect_before_wrap();
@@ -241,20 +242,20 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
     let index = side as usize;
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let filter_name = match side {
-        Side::Unstaged => "Filter unstaged files",
-        Side::Staged => "Filter staged files",
+        Side::Unstaged => tr("Filter unstaged files"),
+        Side::Staged => tr("Filter staged files"),
     };
     ui.add_sized(
         vec2(ui.available_width(), FILTER_HEIGHT),
         widgets::text_box(&mut w.lists[index].filter).hint_text(
-            RichText::new("Filter files using a regular expression...")
+            RichText::new(tr("Filter files using a regular expression..."))
                 .family(fonts::bold_family()),
         ),
     )
     .accessible_name(filter_name);
 
     if w.snapshot.is_none() {
-        note(ui, "Loading…");
+        note(ui, tr("Loading…"));
         return;
     }
     if let Some(error) = w.status_error() {
@@ -279,8 +280,8 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
         note(
             ui,
             match side {
-                Side::Unstaged => "There are no unstaged changes",
-                Side::Staged => "There are no staged changes",
+                Side::Unstaged => tr("There are no unstaged changes"),
+                Side::Staged => tr("There are no staged changes"),
             },
         );
         return;
@@ -322,14 +323,14 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
                 }
                 context_menu(&response, |ui| {
                     let (stage, key, stage_icon) = match side {
-                        Side::Unstaged => ("Stage", "S", Icon::Stage),
-                        Side::Staged => ("Unstage", "U", Icon::Unstage),
+                        Side::Unstaged => (tr("Stage"), "S", Icon::Stage),
+                        Side::Staged => (tr("Unstage"), "U", Icon::Unstage),
                     };
                     let idle = w.busy.is_none();
                     if menu_item(ui, Some(stage_icon), stage, Some(key), idle).clicked() {
                         command = Some(ListCommand::Move);
                     }
-                    if menu_item(ui, None, "Reset file changes...", Some("R"), idle).clicked() {
+                    if menu_item(ui, None, tr("Reset file changes..."), Some("R"), idle).clicked() {
                         command = Some(ListCommand::Reset);
                     }
                     let alone = w.lists[index].selected.iter().all(|p| *p == entry.path);
@@ -340,13 +341,14 @@ fn list_content(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
                     menu_separator(ui);
                     if side == Side::Unstaged && offer_ignore {
                         for (file, text) in IGNORE_ENTRIES {
+                            let text = tr(text);
                             if menu_item(ui, None, text, None, idle).clicked() {
                                 command = Some(ListCommand::Ignore(file));
                             }
                         }
                         menu_separator(ui);
                     }
-                    if menu_item(ui, None, "Copy path", None, true).clicked() {
+                    if menu_item(ui, None, tr("Copy path"), None, true).clicked() {
                         command = Some(ListCommand::CopyPaths);
                     }
                 });
@@ -403,25 +405,25 @@ fn submodule_menu(
         path: path.to_owned(),
     };
     let entries = [
-        (Some(Icon::SubmodulesUpdate), "Update submodule", update),
+        (Some(Icon::SubmodulesUpdate), tr("Update submodule"), update),
         (
             Some(Icon::ResetWorkingDirChanges),
-            "Reset submodule changes",
+            tr("Reset submodule changes"),
             SubmoduleCommand::Reset(dir.clone()),
         ),
         (
             Some(Icon::Stash),
-            "Stash submodule changes",
+            tr("Stash submodule changes"),
             SubmoduleCommand::Stash(dir.clone()),
         ),
         (
             Some(Icon::CommitDirtySubmodules),
-            "Commit submodule changes",
+            tr("Commit submodule changes"),
             SubmoduleCommand::Commit(dir.clone()),
         ),
         (
             None,
-            "Open with Git Extensions",
+            tr("Open with Git Extensions"),
             SubmoduleCommand::OpenNew(dir),
         ),
     ];
@@ -539,7 +541,7 @@ fn diff_area(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
         .id_salt("commit_diff_area")
         .max_rect(text)
         .accessibility_role(Role::Group)
-        .accessibility_label("Selected diff");
+        .accessibility_label(tr("Selected diff"));
     ui.scope_builder(builder, |ui| diff_content(ui, w, keys));
     if w.has_conflicts() {
         conflicts_banner(ui, w, area);
@@ -551,7 +553,7 @@ fn diff_area(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
 fn conflicts_banner(ui: &mut Ui, w: &mut CommitWindow, area: Rect) {
     let p = palette();
     let rect = Rect::from_min_size(area.min + BANNER_OFFSET, BANNER_SIZE);
-    let text = RichText::new("There are unresolved merge conflicts")
+    let text = RichText::new(tr("There are unresolved merge conflicts"))
         .family(fonts::bold_family())
         .color(p.merge_conflicts_fg);
     let image = icons::image(ui.ctx(), Icon::SolveMerge);
@@ -568,7 +570,7 @@ fn conflicts_banner(ui: &mut Ui, w: &mut CommitWindow, area: Rect) {
 fn diff_content(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
     if !w.shows_current() {
         if w.current_entry().is_some() {
-            note(ui, "Loading…");
+            note(ui, tr("Loading…"));
         }
         return;
     }
@@ -617,14 +619,14 @@ fn diff_content(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
             context_menu(&out.response, |ui| {
                 let can = idle && !changes.is_empty();
                 let (text, key, icon, letter) = match side {
-                    Side::Unstaged => ("Stage selected line(s)", "S", Icon::Stage, Key::S),
-                    Side::Staged => ("Unstage selected line(s)", "U", Icon::Unstage, Key::U),
+                    Side::Unstaged => (tr("Stage selected line(s)"), "S", Icon::Stage, Key::S),
+                    Side::Staged => (tr("Unstage selected line(s)"), "U", Icon::Unstage, Key::U),
                 };
                 if menu_item(ui, Some(icon), text, Some(key), can).clicked() {
                     command = Some(letter);
                 }
                 let reset = can && side == Side::Unstaged;
-                if menu_item(ui, None, "Reset selected line(s)", Some("R"), reset).clicked() {
+                if menu_item(ui, None, tr("Reset selected line(s)"), Some("R"), reset).clicked() {
                     command = Some(Key::R);
                 }
             });
@@ -649,12 +651,12 @@ const NO_LINES: &str = "A conflicted file has no lines of its own to stage or re
 /// The menu of a combined diff: what other diffs offer, and why not here.
 fn combined_menu(ui: &mut Ui, side: Side) {
     let (text, key, icon) = match side {
-        Side::Unstaged => ("Stage selected line(s)", "S", Icon::Stage),
-        Side::Staged => ("Unstage selected line(s)", "U", Icon::Unstage),
+        Side::Unstaged => (tr("Stage selected line(s)"), "S", Icon::Stage),
+        Side::Staged => (tr("Unstage selected line(s)"), "U", Icon::Unstage),
     };
-    menu_item(ui, Some(icon), text, Some(key), false).on_disabled_hover_text(NO_LINES);
-    menu_item(ui, None, "Reset selected line(s)", Some("R"), false)
-        .on_disabled_hover_text(NO_LINES);
+    menu_item(ui, Some(icon), text, Some(key), false).on_disabled_hover_text(tr(NO_LINES));
+    menu_item(ui, None, tr("Reset selected line(s)"), Some("R"), false)
+        .on_disabled_hover_text(tr(NO_LINES));
 }
 
 /// The buttons, the toolbar and the message.
@@ -693,8 +695,8 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
     } else {
         Icon::CommitClean
     };
-    if button(ui, icon, "Commit", ready)
-        .on_hover_text("Commit (Ctrl+Enter)")
+    if button(ui, icon, tr("Commit"), ready)
+        .on_hover_text(tr("Commit (Ctrl+Enter)"))
         .clicked()
     {
         w.start_commit(false);
@@ -708,8 +710,8 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
         }
     }
     if let Some(mut stage) = w.stage_in_superproject() {
-        let checkbox = egui::Checkbox::new(&mut stage, "Stage in superproject");
-        let tooltip = "Stage current submodule in superproject after commit";
+        let checkbox = egui::Checkbox::new(&mut stage, tr("Stage in superproject"));
+        let tooltip = tr("Stage current submodule in superproject after commit");
         if ui.add(checkbox).on_hover_text(tooltip).changed() {
             w.set_stage_in_superproject(stage);
         }
@@ -717,7 +719,7 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
     let mut amend = w.amend;
     let enabled = ready && w.can_amend();
     if ui
-        .add_enabled(enabled, egui::Checkbox::new(&mut amend, "Amend commit"))
+        .add_enabled(enabled, egui::Checkbox::new(&mut amend, tr("Amend commit")))
         .changed()
     {
         w.set_amend(amend);
@@ -728,15 +730,17 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.add_enabled(
                 ready,
-                egui::Checkbox::new(&mut w.reset_author, "Reset author"),
+                egui::Checkbox::new(&mut w.reset_author, tr("Reset author")),
             );
             let image = icons::image(ui.ctx(), Icon::ResetCurrentBranchToHere);
             let width = BUTTON_WIDTH - ui.spacing().indent;
-            let reset = egui::Button::image_and_text(image, "Reset soft")
+            let reset = egui::Button::image_and_text(image, tr("Reset soft"))
                 .min_size(vec2(width, BUTTON_HEIGHT));
             let enabled = ready && w.can_reset_soft();
-            let tooltip = "Perform a soft reset to the previous commit; leaves working \
-                           directory and index untouched";
+            let tooltip = tr(
+                "Perform a soft reset to the previous commit; leaves working \
+                           directory and index untouched",
+            );
             if ui
                 .add_enabled(enabled, reset)
                 .on_hover_text(tooltip)
@@ -748,10 +752,10 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
     }
     let unstaged = !w.entries(Side::Unstaged).is_empty();
     let any = unstaged || !w.entries(Side::Staged).is_empty();
-    if button(ui, Icon::Refresh, "Reset all changes", ready && any).clicked() {
+    if button(ui, Icon::Refresh, tr("Reset all changes"), ready && any).clicked() {
         w.discard(DiscardCommand::Reset(ResetScope::All));
     }
-    let text = "Reset unstaged changes";
+    let text = tr("Reset unstaged changes");
     if button(ui, Icon::Refresh, text, ready && unstaged).clicked() {
         w.discard(DiscardCommand::Reset(ResetScope::Unstaged));
     }
@@ -767,7 +771,7 @@ fn message_strip(ui: &mut Ui, w: &mut CommitWindow) {
     ui.scope_builder(row, |ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         ui.add_enabled_ui(w.busy.is_none(), |ui| {
-            if widgets::toolbar_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
+            if widgets::toolbar_button(ui, Icon::Refresh, tr("Refresh (F5)")).clicked() {
                 w.refresh();
             }
             widgets::toolbar_separator(ui);
@@ -811,7 +815,7 @@ fn message_editor(ui: &mut Ui, w: &mut CommitWindow) {
                         TextEdit::multiline(&mut w.message)
                             .id(id)
                             .font(font)
-                            .hint_text("Enter commit message")
+                            .hint_text(tr("Enter commit message"))
                             .desired_width(f32::INFINITY)
                             .desired_rows(rows)
                             .frame(Frame::NONE.inner_margin(Margin::symmetric(3, 1)))
@@ -833,7 +837,10 @@ fn message_editor(ui: &mut Ui, w: &mut CommitWindow) {
                     w.enter(Side::Staged);
                     ui.ctx().request_repaint();
                 }
-                output.response.response.accessible_name("Commit message");
+                output
+                    .response
+                    .response
+                    .accessible_name(tr("Commit message"));
             },
         );
     });
@@ -857,45 +864,69 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
     };
     // An answer that acts would be lost while git runs.
     let idle = w.busy.is_none();
-    let yes_no: [(&str, bool); 2] = [("Yes", idle), ("No", true)];
+    let yes_no: [(&str, bool); 2] = [(tr("Yes"), idle), (tr("No"), true)];
     let answer = match &mut prompt {
         Prompt::Info { title, text, icon } => {
-            dialogs::choose(ctx, title, text, *icon, None, &[("OK", true)], 0)
+            dialogs::choose(ctx, title, text, *icon, None, &[(tr("OK"), true)], 0)
         }
         Prompt::ConfirmAmend => {
-            let text = "You are about to rewrite history.\nOnly use Amend if the commit has not \
-                        been published yet!\n\nDo you want to continue?";
-            dialogs::choose(ctx, "Amend commit", text, Icon::Warning, None, &yes_no, 0)
+            let text = tr(
+                "You are about to rewrite history.\nOnly use Amend if the commit has not \
+                        been published yet!\n\nDo you want to continue?",
+            );
+            dialogs::choose(
+                ctx,
+                tr("Amend commit"),
+                text,
+                Icon::Warning,
+                None,
+                &yes_no,
+                0,
+            )
         }
         Prompt::ConfirmSoftReset => {
-            let text = "You are about to rewrite history by Soft Reset to the previous \
+            let text = tr(
+                "You are about to rewrite history by Soft Reset to the previous \
                         commit.\nOnly use Amend / Reset if the commit has not been published \
-                        yet!\n\nDo you want to continue?";
-            dialogs::choose(ctx, "Amend commit", text, Icon::Warning, None, &yes_no, 0)
+                        yet!\n\nDo you want to continue?",
+            );
+            dialogs::choose(
+                ctx,
+                tr("Amend commit"),
+                text,
+                Icon::Warning,
+                None,
+                &yes_no,
+                0,
+            )
         }
         Prompt::ConfirmEmptyMerge => {
-            let text = "There are no files staged for this commit.\nAre you sure you want to \
-                        commit?";
-            let title = "There are no staged changes";
+            let text = tr(
+                "There are no files staged for this commit.\nAre you sure you want to \
+                        commit?",
+            );
+            let title = tr("There are no staged changes");
             dialogs::choose(ctx, title, text, Icon::Information, None, &yes_no, 0)
         }
         Prompt::NothingStaged => {
-            let text = "There aren't any changes in the staging area.\nHow do you want to \
-                        proceed?";
+            let text = tr(
+                "There aren't any changes in the staging area.\nHow do you want to \
+                        proceed?",
+            );
             let filtered = !w.lists[Side::Unstaged as usize].filter.is_empty();
             let stage = if filtered {
-                "Stage and commit the unstaged files that match your filter"
+                tr("Stage and commit the unstaged files that match your filter")
             } else {
-                "Stage and commit all unstaged files"
+                tr("Stage and commit all unstaged files")
             };
             let buttons = [
                 (stage, idle && !w.visible(Side::Unstaged).is_empty()),
-                ("Make an empty commit", idle),
-                ("Cancel", true),
+                (tr("Make an empty commit"), idle),
+                (tr("Cancel"), true),
             ];
             dialogs::choose(
                 ctx,
-                "Confirm commit",
+                tr("Confirm commit"),
                 text,
                 Icon::Warning,
                 None,
@@ -904,21 +935,23 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             )
         }
         Prompt::Validation(text) => {
-            let title = "Commit validation";
+            let title = tr("Commit validation");
             dialogs::choose(ctx, title, text, Icon::Warning, None, &yes_no, 0)
         }
         Prompt::ReplaceMessage(_) => {
-            let text = "Replace the message you typed?";
-            let title = "Commit message";
+            let text = tr("Replace the message you typed?");
+            let title = tr("Commit message");
             dialogs::choose(ctx, title, text, Icon::Warning, None, &yes_no, 1)
         }
         Prompt::DetachedHead => {
-            let text = "This commit will be unreferenced when switching to another branch and \
-                        can be lost.\n\nDo you want to continue?";
-            let buttons = [("Continue", idle), ("Cancel", true)];
+            let text = tr(
+                "This commit will be unreferenced when switching to another branch and \
+                        can be lost.\n\nDo you want to continue?",
+            );
+            let buttons = [(tr("Continue"), idle), (tr("Cancel"), true)];
             dialogs::choose(
                 ctx,
-                "Not on a branch",
+                tr("Not on a branch"),
                 text,
                 Icon::Warning,
                 None,
@@ -927,17 +960,27 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             )
         }
         Prompt::ResetLines { .. } => {
-            let text = "Are you sure you want to reset the changes to the selected lines?";
-            dialogs::choose(ctx, "Reset changes", text, Icon::Warning, None, &yes_no, 0)
+            let text = tr("Are you sure you want to reset the changes to the selected lines?");
+            dialogs::choose(
+                ctx,
+                tr("Reset changes"),
+                text,
+                Icon::Warning,
+                None,
+                &yes_no,
+                0,
+            )
         }
         Prompt::ResetFiles {
             side,
             entries,
             delete_new,
         } => {
-            let mut text = "Are you sure you want to reset your changes?\n\nThis will delete any \
-                            uncommitted work."
-                .to_owned();
+            let mut text = tr(
+                "Are you sure you want to reset your changes?\n\nThis will delete any \
+                            uncommitted work.",
+            )
+            .to_owned();
             // From the staged list this also throws away the merge of a conflicted file.
             let conflicted: Vec<String> = entries
                 .iter()
@@ -945,19 +988,19 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
                 .map(|e| display(&e.path))
                 .collect();
             if !conflicted.is_empty() {
-                text.push_str(&format!(
-                    "\n\nIn a merge conflict: {}\nResetting discards the conflict and any work on \
+                text.push_str(&trf(
+                    "\n\nIn a merge conflict: {0}\nResetting discards the conflict and any work on \
                      resolving it.",
-                    conflicted.join(", ")
+                    &[&conflicted.join(", ")],
                 ));
             }
             let check = CommitWindow::has_new(*side, entries)
-                .then_some(("Also delete new files and/or directories", delete_new));
-            let buttons = [("Reset", idle), ("Cancel", true)];
+                .then_some((tr("Also delete new files and/or directories"), delete_new));
+            let buttons = [(tr("Reset"), idle), (tr("Cancel"), true)];
             // `FormResetChanges`: `AcceptButton = btnCancel`.
             dialogs::choose(
                 ctx,
-                "Reset changes",
+                tr("Reset changes"),
                 &text,
                 Icon::Warning,
                 check,
@@ -967,26 +1010,24 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
         }
         Prompt::ConflictMarkers { marked, .. } => {
             let names: Vec<String> = marked.iter().map(display).collect();
-            let text = format!(
-                "{} file(s) still contain conflict markers. Stage anyway (marks them \
-                 resolved)?\n\n{}",
-                marked.len(),
-                names.join("\n")
+            let text = trf(
+                "{0} file(s) still contain conflict markers. Stage anyway (marks them \
+                 resolved)?\n\n{1}",
+                &[&marked.len(), &names.join("\n")],
             );
-            let buttons = [("Stage anyway", idle), ("Cancel", true)];
-            let title = "Conflict markers";
+            let buttons = [(tr("Stage anyway"), idle), (tr("Cancel"), true)];
+            let title = tr("Conflict markers");
             dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons, 1)
         }
         Prompt::ConflictedUnstage { conflicted, .. } => {
             let names: Vec<String> = conflicted.iter().map(display).collect();
-            let text = format!(
-                "{} file(s) are in a merge conflict; unstaging drops the conflict state (git will \
-                 no longer see the conflict). Unstage anyway?\n\n{}",
-                conflicted.len(),
-                names.join("\n")
+            let text = trf(
+                "{0} file(s) are in a merge conflict; unstaging drops the conflict state (git will \
+                 no longer see the conflict). Unstage anyway?\n\n{1}",
+                &[&conflicted.len(), &names.join("\n")],
             );
-            let buttons = [("Unstage anyway", idle), ("Cancel", true)];
-            let title = "Merge conflicts";
+            let buttons = [(tr("Unstage anyway"), idle), (tr("Cancel"), true)];
+            let title = tr("Merge conflicts");
             dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons, 1)
         }
     };

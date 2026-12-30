@@ -4,6 +4,7 @@
 
 use egui::{Context, InputState, Key, Modifiers, ViewportId};
 use gitext_git::{ObjectId, resolve_commit};
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::metrics;
 use gitext_ui::{Icon, widgets};
 
@@ -202,8 +203,8 @@ impl GitExtApp {
             C::QuickSearch => {
                 self.grid.want_focus = true;
                 self.dialog = Some(Dialog::Message {
-                    title: "Quick search".to_owned(),
-                    text: "Start typing in revision grid to start quick search.".to_owned(),
+                    title: tr("Quick search").to_owned(),
+                    text: tr("Start typing in revision grid to start quick search.").to_owned(),
                     icon: Icon::Information,
                 });
                 ctx.request_repaint();
@@ -250,7 +251,7 @@ impl GitExtApp {
         }
         args.extend(ids.iter().map(ObjectId::to_hex));
         let out = view.info.runner().run(&args);
-        let title = "Cannot find a common ancestor";
+        let title = tr("Cannot find a common ancestor");
         match out {
             Ok(out) if out.success() => {
                 if let Ok(id) = out.stdout_lossy().trim().parse() {
@@ -260,7 +261,7 @@ impl GitExtApp {
             Ok(out) if out.code == Some(1) => self.error_box(
                 ctx,
                 title,
-                "There is no common ancestor for the selected commits.".to_owned(),
+                tr("There is no common ancestor for the selected commits.").to_owned(),
             ),
             Ok(out) => self.error_box(ctx, title, out.stderr_lossy().trim().to_owned()),
             Err(e) => self.error_box(ctx, title, e.to_string()),
@@ -271,19 +272,19 @@ impl GitExtApp {
     fn go_to_expression(&mut self, ctx: &Context, expression: &str) {
         let Some(view) = &self.repo else { return };
         let Ok(id) = resolve_commit(&view.info.runner(), expression) else {
-            return self.error_box(ctx, "Error", "Cannot find git revision".to_owned());
+            return self.error_box(ctx, tr("Error"), tr("Cannot find git revision").to_owned());
         };
         if !view.is_loading() && view.index_of(&id).is_none() {
             let remove = if view.is_filtered() {
-                " Remove the revision filter."
+                tr(" Remove the revision filter.")
             } else {
                 ""
             };
-            let text = format!(
-                "Revision \"{}\" is not visible in the revision grid.{remove}",
-                id.short(8)
+            let text = trf(
+                "Revision \"{0}\" is not visible in the revision grid.{1}",
+                &[&id.short(8), &remove],
             );
-            return self.error_box(ctx, "Cannot find revision", text);
+            return self.error_box(ctx, tr("Cannot find revision"), text);
         }
         self.go_to(ctx, id);
     }
@@ -306,9 +307,9 @@ impl GitExtApp {
             }
         }
         let mut go = None;
-        let title = "Go to commit";
+        let title = tr("Go to commit");
         let ((), close) = dialogs::dialog(ctx, "goto_commit_dialog", title, GOTO_WIDTH, |ui| {
-            let label = ui.label("Commit expression:");
+            let label = ui.label(tr("Commit expression:"));
             ui.horizontal(|ui| {
                 let width = ui.available_width() - 90.0;
                 let field = ui
@@ -322,14 +323,14 @@ impl GitExtApp {
                 }
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let size = [80.0, metrics::DIALOG_BUTTON_HEIGHT];
-                if ui.add_sized(size, egui::Button::new("Go")).clicked() || enter {
+                if ui.add_sized(size, egui::Button::new(tr("Go"))).clicked() || enter {
                     go = Some(state.expression.trim().to_owned());
                 }
             });
             ui.add_space(6.0);
             for (name, caption, values) in [
-                ("goto_tag", "Go to tag:", &tags),
-                ("goto_branch", "Go to branch:", &branches),
+                ("goto_tag", tr("Go to tag:"), &tags),
+                ("goto_branch", tr("Go to branch:"), &branches),
             ] {
                 ui.horizontal(|ui| {
                     let label = ui.label(caption);
@@ -346,14 +347,12 @@ impl GitExtApp {
                 });
             }
             ui.add_space(8.0);
-            ui.label(
-                "Commit expression examples:\n\
+            ui.label(tr("Commit expression examples:\n\
                  - complete commit hash: e. g.: 8eab51fcb9c4538eb74c4dcd4c31ffd693ad25c9\n\
                  - partial commit hash (if unique): e. g.: 8eab51fcb9c453\n\
                  - tag name\n\
-                 - branch name",
-            );
-            if ui.link("More see git-rev-parse").clicked() {
+                 - branch name"));
+            if ui.link(tr("More see git-rev-parse")).clicked() {
                 open_url(ui.ctx(), REVPARSE_URL);
             }
         });

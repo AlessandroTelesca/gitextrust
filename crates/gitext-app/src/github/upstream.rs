@@ -1,6 +1,7 @@
 //! "Add upstream remote" (GE's `AddUpstreamRemoteAsync`): the repository the own fork was made
 //! from becomes the remote `upstream`, which is then fetched.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use egui::{Context, vec2};
@@ -45,16 +46,18 @@ fn own_remote<'a>(remotes: &'a Remotes, host: &str, login: &str) -> Option<&'a H
 
 fn find_parent(api: &Api, login: &str, remotes: &Remotes) -> Result<Found, Failure> {
     let Some(mine) = own_remote(remotes, &api.host, login) else {
-        return Ok(Found::Nothing(format!(
-            "No GitHub remote of this repository belongs to {login}, so there is no fork of \
-             yours whose parent could be added."
+        return Ok(Found::Nothing(trf(
+            "No GitHub remote of this repository belongs to {0}, so there is no fork of \
+             yours whose parent could be added.",
+            &[&login],
         )));
     };
     let repository = api.repository(&mine.slug)?;
     let name = mine.slug.full_name();
     let Some(parent) = repository.parent.filter(|_| repository.fork) else {
-        return Ok(Found::Nothing(format!(
-            "{name} is not a fork: there is no parent repository to add."
+        return Ok(Found::Nothing(trf(
+            "{0} is not a fork: there is no parent repository to add.",
+            &[&name],
         )));
     };
     let there = remotes
@@ -63,14 +66,16 @@ fn find_parent(api: &Api, login: &str, remotes: &Remotes) -> Result<Found, Failu
         .find(|r| r.slug.is(&parent.slug))
         .map(|r| r.name.clone());
     if let Some(remote) = there {
-        return Ok(Found::Nothing(format!(
-            "The remote \"{remote}\" already points at {}, the repository {name} was forked from.",
-            parent.slug.full_name()
+        return Ok(Found::Nothing(trf(
+            "The remote \"{0}\" already points at {1}, the repository {2} was forked from.",
+            &[&remote, &parent.slug.full_name(), &name],
         )));
     }
     Ok(match parent.url(!mine.https) {
         Some(url) => Found::Parent(url),
-        None => Found::Nothing("GitHub sent no address of the parent that can be used.".to_owned()),
+        None => {
+            Found::Nothing(tr("GitHub sent no address of the parent that can be used.").to_owned())
+        }
     })
 }
 
@@ -101,7 +106,7 @@ impl Upstream {
 
     /// Say `text` and close.
     fn say(out: &mut Outcome, text: String) {
-        out.message = Some((TITLE, text));
+        out.message = Some((tr(TITLE), text));
         out.close = true;
     }
 
@@ -114,13 +119,16 @@ impl Upstream {
             Ok(remotes) => {
                 if let Some(there) = remotes.all.iter().find(|r| r.name == UPSTREAM) {
                     let url = redact_passwords(&there.fetch_url);
-                    let text = format!("A remote named \"{UPSTREAM}\" already exists: {url}");
+                    let text = trf(
+                        "A remote named \"{0}\" already exists: {1}",
+                        &[&UPSTREAM, &url],
+                    );
                     Self::say(out, text);
                 } else if let Some(preferred) = remotes.preferred() {
                     self.account = Some(Account::new(&preferred.slug.host));
                     self.remotes = Some(remotes);
                 } else {
-                    Self::say(out, NO_REMOTE.to_owned());
+                    Self::say(out, tr(NO_REMOTE).to_owned());
                 }
             }
         }
@@ -129,16 +137,18 @@ impl Upstream {
     fn add(&mut self, ctx: &Context, url: String, out: &mut Outcome) {
         let git = self.repo.git.clone();
         let command = format!("git remote add {UPSTREAM} {url}");
-        let started = self.jobs.start(ctx, TITLE, &command, move |context, emit| {
-            if let Err(e) = add_remote(&git, UPSTREAM, &url, None) {
-                return Done::failed(format!("Could not add remote: {e}"));
-            }
-            let options = FetchOptions {
-                remote: FetchRemote::Named(UPSTREAM.to_owned()),
-                ..FetchOptions::default()
-            };
-            Done::of(fetch(&git, &options, &context, emit))
-        });
+        let started = self
+            .jobs
+            .start(ctx, tr(TITLE), &command, move |context, emit| {
+                if let Err(e) = add_remote(&git, UPSTREAM, &url, None) {
+                    return Done::failed(trf("Could not add remote: {0}", &[&e]));
+                }
+                let options = FetchOptions {
+                    remote: FetchRemote::Named(UPSTREAM.to_owned()),
+                    ..FetchOptions::default()
+                };
+                Done::of(fetch(&git, &options, &context, emit))
+            });
         match started {
             Ok(()) => self.adding = true,
             Err(e) => Self::say(out, e),
@@ -177,14 +187,14 @@ impl Upstream {
         // The remote may be there even if the fetch did not work.
         out.reload |= self.jobs.poll(keep_open).is_some();
         if !self.adding && !out.close {
-            let (leave, close) = dialogs::dialog(ctx, "github_upstream", TITLE, WIDTH, |ui| {
+            let (leave, close) = dialogs::dialog(ctx, "github_upstream", tr(TITLE), WIDTH, |ui| {
                 if let Some(account) = &mut self.account {
                     account.show(ui, env);
                 }
                 if self.reading.is_some() || self.asking.is_some() {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Looking for the parent repository...");
+                        ui.label(tr("Looking for the parent repository..."));
                     });
                 }
                 ui.add_space(8.0);
@@ -192,7 +202,8 @@ impl Upstream {
                     metrics::DIALOG_BUTTON_MIN_WIDTH,
                     metrics::DIALOG_BUTTON_HEIGHT,
                 );
-                ui.add(egui::Button::new("Cancel").min_size(size)).clicked()
+                ui.add(egui::Button::new(tr("Cancel")).min_size(size))
+                    .clicked()
             });
             out.close = leave || close;
         }

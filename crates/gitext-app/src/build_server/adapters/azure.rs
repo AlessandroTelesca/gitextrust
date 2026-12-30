@@ -1,5 +1,6 @@
 //! Azure DevOps and Team Foundation Server: the builds of a project's build definitions.
 
+use gitext_i18n::tr;
 use std::collections::HashMap;
 
 use regex::Regex;
@@ -30,7 +31,7 @@ pub(super) struct Azure {
 fn server(project: &str, login: &Login, cancel: &Cancel) -> Result<Server, Fail> {
     let address = with_scheme(project);
     if address.is_empty() {
-        return Err(Fail::Other("the project URL is not set".to_owned()));
+        return Err(Fail::Other(tr("the project URL is not set").to_owned()));
     }
     let header = match login {
         // A personal access token is the password of a user without a name.
@@ -119,7 +120,7 @@ impl Azure {
         {
             // Not a name of the server's kind: a regular expression.
             let pattern = Regex::new(pattern).map_err(|_| {
-                Fail::Other("the build definition name is not a regular expression".to_owned())
+                Fail::Other(tr("the build definition name is not a regular expression").to_owned())
             })?;
             let path = format!("_apis/build/definitions?api-version=6.0{repository}");
             let (value, _) = self.server.json(&path)?;
@@ -130,7 +131,9 @@ impl Azure {
             }));
         }
         if found.is_empty() {
-            return Err(Fail::Other("there is no such build definition".to_owned()));
+            return Err(Fail::Other(
+                tr("there is no such build definition").to_owned(),
+            ));
         }
         self.definitions = Some(found.clone());
         Ok(found)

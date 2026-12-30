@@ -5,6 +5,7 @@
 //! What runs git for long or may ask for a password has the process window; reset, stash and
 //! pull of a submodule are the ones of the repository, pointed at the submodule.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Id};
@@ -152,7 +153,7 @@ pub(crate) fn take_asks(ctx: &Context) -> Vec<Ask> {
 /// GE's "Open with Git Extensions": a new instance on `dir`, started like every other program.
 pub(crate) fn launch(ctx: &Context, dir: &Path) -> Result<(), String> {
     let program =
-        gitext_git::askpass::current_program().ok_or("this program's file cannot be found")?;
+        gitext_git::askpass::current_program().ok_or(tr("this program's file cannot be found"))?;
     let launch = Launch {
         program,
         args: vec![dir.into()],
@@ -162,20 +163,22 @@ pub(crate) fn launch(ctx: &Context, dir: &Path) -> Result<(), String> {
     let failed = Box::new(move |why| ask(&asking, Ask::NotStarted(why)));
     desktop::installed(ctx)
         .start(&launch, failed)
-        .map_err(|e| format!("Cannot start {}: {e}", launch.program.display()))
+        .map_err(|e| trf("Cannot start {0}: {1}", &[&launch.program.display(), &e]))
 }
 
 /// Why `work_tree` cannot be opened or worked in.
 pub(crate) fn missing(work_tree: &Path) -> Option<String> {
     let dir = work_tree.display();
     if !work_tree.is_dir() {
-        Some(format!(
-            "The directory \"{dir}\" does not exist. Update the submodule first."
+        Some(trf(
+            "The directory \"{0}\" does not exist. Update the submodule first.",
+            &[&dir],
         ))
     } else if work_tree.join(".git").symlink_metadata().is_err() {
         // git would take the superproject for it.
-        Some(format!(
-            "The submodule in \"{dir}\" is not initialised. Update it first."
+        Some(trf(
+            "The submodule in \"{0}\" is not initialised. Update it first.",
+            &[&dir],
         ))
     } else {
         None
@@ -353,7 +356,7 @@ impl SubmoduleOps {
             | SubmoduleCommand::Open { work_tree: dir, .. }
             | SubmoduleCommand::OpenNew(dir) => {
                 if let Some(why) = missing(dir) {
-                    out.message = Some(("Submodules", why, Icon::Warning));
+                    out.message = Some((tr("Submodules"), why, Icon::Warning));
                     return out;
                 }
             }
@@ -364,7 +367,7 @@ impl SubmoduleOps {
             SubmoduleCommand::Open { work_tree, select } => out.open = Some((work_tree, select)),
             SubmoduleCommand::OpenNew(dir) => {
                 if let Err(e) = launch(ctx, &dir) {
-                    out.tell("Submodules", e);
+                    out.tell(tr("Submodules"), e);
                 }
             }
             _ if self.is_active() => {}
@@ -445,7 +448,7 @@ impl SubmoduleOps {
         let window = Window {
             title: title.to_owned(),
             command,
-            aborted_text: "Aborted",
+            aborted_text: tr("Aborted"),
         };
         let runner = target.runner.clone();
         let started = self.runner.start(
@@ -455,13 +458,13 @@ impl SubmoduleOps {
             move |context, emit| job(&runner, context, emit),
         );
         if let Err(e) = started {
-            out.tell("Submodules", e);
+            out.tell(tr("Submodules"), e);
         }
     }
 
     fn update(&mut self, target: &Target, paths: Vec<PathBuf>, out: &mut Outcome) {
         let command = command_line("git submodule update --init --recursive", &paths);
-        let title = "Update submodules";
+        let title = tr("Update submodules");
         self.start(
             target,
             title,
@@ -479,7 +482,7 @@ impl SubmoduleOps {
 
     fn sync(&mut self, target: &Target, paths: Vec<PathBuf>, out: &mut Outcome) {
         let command = command_line("git submodule sync", &paths);
-        let title = "Synchronize submodules";
+        let title = tr("Synchronize submodules");
         self.start(
             target,
             title,
@@ -510,7 +513,7 @@ impl SubmoduleOps {
         );
         self.start(
             target,
-            "Add submodule",
+            tr("Add submodule"),
             command,
             move |runner, context, emit| ran(true, add_submodule(runner, &options, &context, emit)),
             out,
@@ -526,7 +529,7 @@ impl SubmoduleOps {
             move |_, _| Done::Removed(remove_submodule(&runner, &path).map_err(error_text)),
         );
         if let Err(e) = started {
-            out.tell("Remove submodule", e);
+            out.tell(tr("Remove submodule"), e);
         }
     }
 
@@ -546,7 +549,7 @@ impl SubmoduleOps {
             },
         );
         if let Err(e) = started {
-            out.tell("Add submodule", e);
+            out.tell(tr("Add submodule"), e);
         }
     }
 
@@ -572,7 +575,7 @@ impl SubmoduleOps {
                 Done::Removed(result) => {
                     out.changed = true;
                     if let Err(e) = result {
-                        out.tell("Remove submodule", e);
+                        out.tell(tr("Remove submodule"), e);
                     }
                     if let (Some(window), Some(target)) = (&mut self.window, &self.target) {
                         window.read(target);
@@ -582,7 +585,7 @@ impl SubmoduleOps {
                     let branches = match listed {
                         Some(Ok(branches)) => branches,
                         Some(Err(e)) => {
-                            out.tell("Add submodule", e);
+                            out.tell(tr("Add submodule"), e);
                             Vec::new()
                         }
                         None => Vec::new(),
@@ -614,8 +617,8 @@ impl SubmoduleOps {
         }
         if done.resolve {
             out.tell(
-                "Submodules",
-                "The pull left conflicts in the submodule. Open it to solve them.",
+                tr("Submodules"),
+                tr("The pull left conflicts in the submodule. Open it to solve them."),
             );
         }
     }
@@ -681,13 +684,15 @@ impl SubmoduleOps {
         ask.shown = true;
         let answer = dialogs::choose(
             ctx,
-            "Update submodules",
-            "Update submodules on checkout?\n\nSince this repository has submodules, it's \
+            tr("Update submodules"),
+            tr(
+                "Update submodules on checkout?\n\nSince this repository has submodules, it's \
              necessary to update them on every checkout.\n\nThis will just checkout on the \
              submodule the commit determined by the superproject.",
+            ),
             Icon::Information,
-            Some(("Remember choice", &mut ask.remember)),
-            &[("Yes", true), ("No", true)],
+            Some((tr("Remember choice"), &mut ask.remember)),
+            &[(tr("Yes"), true), (tr("No"), true)],
             0,
         );
         let Some(answer) = answer else {
@@ -732,7 +737,7 @@ impl SubmoduleOps {
             ManageRequest::Pull(path) => {
                 let work_tree = target.work_tree.join(path);
                 if let Some(why) = missing(&work_tree) {
-                    out.message = Some(("Pull", why, Icon::Warning));
+                    out.message = Some((tr("Pull"), why, Icon::Warning));
                     return;
                 }
                 self.pull.reload_prefs();

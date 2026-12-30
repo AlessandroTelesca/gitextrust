@@ -3,6 +3,7 @@
 
 use egui::Context;
 use gitext_git::GitRunner;
+use gitext_i18n::trf;
 
 use crate::GitExtApp;
 use crate::build_server::page::{BuildPage, Target};
@@ -35,7 +36,7 @@ pub(crate) fn store<T: Prefs>(
 
 pub(crate) fn cannot(what: &str, dir: &ConfigDir, file: &str, error: &std::io::Error) -> String {
     let path = dir.path().join(file);
-    format!("Cannot {what} {}: {error}", path.display())
+    trf("Cannot {0} {1}: {2}", &[&what, &path.display(), &error])
 }
 
 impl GitExtApp {

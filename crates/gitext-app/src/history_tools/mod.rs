@@ -19,6 +19,7 @@ mod reflog;
 pub(crate) mod table;
 pub(crate) mod view_patch;
 
+use gitext_i18n::tr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -132,10 +133,10 @@ impl Work {
 
     fn title(&self) -> &'static str {
         match self.kind() {
-            Kind::BisectStart | Kind::BisectStep => "Bisect",
-            Kind::Archive => "Archive",
-            Kind::Apply => "Apply patch",
-            Kind::AddFiles | Kind::ListFiles => "Add files",
+            Kind::BisectStart | Kind::BisectStep => tr("Bisect"),
+            Kind::Archive => tr("Archive"),
+            Kind::Apply => tr("Apply patch"),
+            Kind::AddFiles | Kind::ListFiles => tr("Add files"),
         }
     }
 
@@ -391,7 +392,7 @@ impl Tools {
         let window = Window {
             title: work.title().to_owned(),
             command: work.command_line(),
-            aborted_text: "Aborted. git may have done part of its work.",
+            aborted_text: tr("Aborted. git may have done part of its work."),
         };
         let wake = Arc::clone(&target.wake);
         let started = self.runner.start(
@@ -401,7 +402,7 @@ impl Tools {
             move |context, emit| work.run(&target, &context, emit),
         );
         if let Err(e) = started {
-            out.message = Some(("Error", e, Icon::Warning));
+            out.message = Some((tr("Error"), e, Icon::Warning));
         }
         out
     }

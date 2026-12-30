@@ -6,6 +6,7 @@
 //! Every one of them lists what it is about to do and asks first. git runs on a thread of its
 //! own.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -179,15 +180,15 @@ fn failed(error: gitext_git::GitError) -> String {
 
 fn title(command: DiscardCommand) -> &'static str {
     match command {
-        DiscardCommand::Reset(_) => "Reset changes",
-        DiscardCommand::Clean => "Clean working directory",
-        DiscardCommand::UndoLastCommit => "Undo last commit",
+        DiscardCommand::Reset(_) => tr("Reset changes"),
+        DiscardCommand::Clean => tr("Clean working directory"),
+        DiscardCommand::UndoLastCommit => tr("Undo last commit"),
     }
 }
 
 fn operation_name(operation: Operation) -> &'static str {
     match operation {
-        Operation::Am => "patch series (git am)",
+        Operation::Am => tr("patch series (git am)"),
         other => other.name(),
     }
 }
@@ -195,21 +196,29 @@ fn operation_name(operation: Operation) -> &'static str {
 /// Why the last commit stays, in plain words.
 fn refusal(why: UndoRefusal) -> String {
     match why {
-        UndoRefusal::NoCommit => "There is no commit to undo: the branch has no commit yet.".into(),
-        UndoRefusal::FirstCommit => "The last commit is the first one of the branch. There is no \
-                                     commit to go back to."
-            .into(),
-        UndoRefusal::ParentMissing => "The commit before the last one is not in this shallow \
-                                       clone, so the last commit cannot be undone here."
-            .into(),
-        UndoRefusal::InProgress(operation) => format!(
-            "A {} is in progress. Finish or abort it first.",
-            operation_name(operation)
+        UndoRefusal::NoCommit => {
+            tr("There is no commit to undo: the branch has no commit yet.").into()
+        }
+        UndoRefusal::FirstCommit => tr(
+            "The last commit is the first one of the branch. There is no \
+                                     commit to go back to.",
+        )
+        .into(),
+        UndoRefusal::ParentMissing => tr("The commit before the last one is not in this shallow \
+                                       clone, so the last commit cannot be undone here.")
+        .into(),
+        UndoRefusal::InProgress(operation) => trf(
+            "A {0} is in progress. Finish or abort it first.",
+            &[&operation_name(operation)],
         ),
-        UndoRefusal::Conflicts => "There are unresolved merge conflicts. Solve them first.".into(),
-        UndoRefusal::HeadMoved => "The last commit is not the one you were asked about any more. \
-                                   Nothing was undone."
-            .into(),
+        UndoRefusal::Conflicts => {
+            tr("There are unresolved merge conflicts. Solve them first.").into()
+        }
+        UndoRefusal::HeadMoved => tr(
+            "The last commit is not the one you were asked about any more. \
+                                   Nothing was undone.",
+        )
+        .into(),
     }
 }
 
@@ -245,7 +254,7 @@ fn path_list(ui: &mut Ui, caption: &str, paths: &[String]) {
                     ui.add(egui::Label::new(RichText::new(path).monospace()).truncate());
                 }
                 if paths.len() > LISTED {
-                    ui.label(format!("… and {} more", paths.len() - LISTED));
+                    ui.label(trf("… and {0} more", &[&(paths.len() - LISTED)]));
                 }
             });
         });
@@ -389,7 +398,7 @@ impl DiscardOps {
         match event {
             Event::ResetPreview(Ok(preview)) => return ask_reset(session, preview, false, out),
             Event::ResetPreview(Err(e)) => {
-                out.tell("Reset changes", e);
+                out.tell(tr("Reset changes"), e);
                 return false;
             }
             Event::ResetDone(Ok(Err(ResetOutdated(preview)))) => {
@@ -404,11 +413,12 @@ impl DiscardOps {
                             .iter()
                             .map(|(path, why)| format!("{}: {why}", display(path)))
                             .collect();
-                        let text = format!("These files were not deleted:\n\n{}", lines.join("\n"));
-                        out.tell("Reset changes", text);
+                        let text =
+                            trf("These files were not deleted:\n\n{0}", &[&lines.join("\n")]);
+                        out.tell(tr("Reset changes"), text);
                     }
                     Ok(_) => {}
-                    Err(e) => out.tell("Reset changes", e),
+                    Err(e) => out.tell(tr("Reset changes"), e),
                 }
                 return false;
             }
@@ -422,15 +432,15 @@ impl DiscardOps {
                     Ok(plan) => {
                         if !then_clean {
                             for name in planned(&plan) {
-                                form.say(format!("Would remove {name}"));
+                                form.say(trf("Would remove {0}", &[&name]));
                             }
                         }
                         for path in plan.skipped_repositories() {
                             let path = display(path);
-                            form.say(format!("Skipping repository {path}"));
+                            form.say(trf("Skipping repository {0}", &[&path]));
                         }
                         if plan.is_empty() {
-                            form.say("Nothing to clean.");
+                            form.say(tr("Nothing to clean."));
                         } else if then_clean {
                             form.confirm = Some(plan);
                         }
@@ -447,18 +457,18 @@ impl DiscardOps {
                     Err(e) => form.say(e),
                     Ok(report) => {
                         for path in &report.removed {
-                            form.say(format!("Removing {}", display(path)));
+                            form.say(trf("Removing {0}", &[&display(path)]));
                         }
                         for path in &report.kept {
-                            form.say(format!(
-                                "Kept {} (changed since it was listed, or not empty)",
-                                display(path)
+                            form.say(trf(
+                                "Kept {0} (changed since it was listed, or not empty)",
+                                &[&display(path)],
                             ));
                         }
                         for (path, why) in &report.failed {
-                            form.say(format!("Failed to remove {}: {why}", display(path)));
+                            form.say(trf("Failed to remove {0}: {1}", &[&display(path), &why]));
                         }
-                        form.say("Done.");
+                        form.say(tr("Done."));
                     }
                 }
             }
@@ -472,7 +482,7 @@ impl DiscardOps {
                 };
             }
             Event::Checked(Ok(Err(why))) => {
-                out.tell("Undo last commit", refusal(why));
+                out.tell(tr("Undo last commit"), refusal(why));
                 return false;
             }
             Event::Undone(Ok(Ok(_))) => {
@@ -481,16 +491,16 @@ impl DiscardOps {
             }
             Event::Undone(Ok(Err(why))) => {
                 out.changed = true;
-                out.tell("Undo last commit", refusal(why));
+                out.tell(tr("Undo last commit"), refusal(why));
                 return false;
             }
             Event::Checked(Err(e)) => {
-                out.tell("Undo last commit", e);
+                out.tell(tr("Undo last commit"), e);
                 return false;
             }
             Event::Undone(Err(e)) => {
                 out.changed = true;
-                out.tell("Undo last commit", e);
+                out.tell(tr("Undo last commit"), e);
                 return false;
             }
         }
@@ -505,15 +515,15 @@ impl DiscardOps {
         };
         let goes_on = match &mut session.state {
             State::Reading => {
-                dialogs::progress(ctx, PROGRESS);
+                dialogs::progress(ctx, tr(PROGRESS));
                 true
             }
             State::Resetting => {
-                dialogs::progress(ctx, "Resetting changes…");
+                dialogs::progress(ctx, tr("Resetting changes…"));
                 true
             }
             State::Undoing => {
-                dialogs::progress(ctx, "Undoing the last commit…");
+                dialogs::progress(ctx, tr("Undoing the last commit…"));
                 true
             }
             State::AskReset { .. } => show_reset(ctx, session, &mut out),
@@ -537,32 +547,34 @@ fn show_undo(
     let State::AskUndo { commit, dont_ask } = &mut session.state else {
         return true;
     };
-    let (answer, close) = dialogs::dialog(ctx, UNDO_ID, "Undo last commit", ASK_WIDTH, |ui| {
+    let (answer, close) = dialogs::dialog(ctx, UNDO_ID, tr("Undo last commit"), ASK_WIDTH, |ui| {
         let what = match &commit.branch {
-            Some(branch) => format!("Last commit of {branch}:"),
-            None => "Last commit (not on a branch):".to_owned(),
+            Some(branch) => trf("Last commit of {0}:", &[&branch]),
+            None => tr("Last commit (not on a branch):").to_owned(),
         };
         ui.label(what);
         ui.add(egui::Label::new(RichText::new(&commit.subject).monospace()).wrap());
         ui.add_space(8.0);
-        ui.label(
+        ui.label(tr(
             "You will still be able to find all the commit's changes in the staging area\n\n\
              Do you want to continue?",
-        );
+        ));
         if commit.merge {
             ui.add_space(8.0);
             warning_text(
                 ui,
-                "This is a merge commit. What the merged branch brought stays staged, but no \
+                tr(
+                    "This is a merge commit. What the merged branch brought stays staged, but no \
                  longer as a merge: committing again makes an ordinary commit.",
+                ),
             );
         } else {
             ui.add_space(8.0);
-            ui.checkbox(dont_ask, "Don't ask me again");
+            ui.checkbox(dont_ask, tr("Don't ask me again"));
         }
         // A merge is not undone by a stray Enter.
         let default = usize::from(commit.merge);
-        buttons(ui, UNDO_ID, [("Yes", true), ("No", true)], default)
+        buttons(ui, UNDO_ID, [(tr("Yes"), true), (tr("No"), true)], default)
     });
     if answer == Some(0) {
         let (commit, dont_ask) = (commit.clone(), *dont_ask);
@@ -587,7 +599,7 @@ fn undo(session: &mut Session, commit: UndoableCommit, out: &mut Outcome) -> boo
             true
         }
         Err(e) => {
-            out.tell("Undo last commit", e);
+            out.tell(tr("Undo last commit"), e);
             false
         }
     }
@@ -603,8 +615,8 @@ fn ask_reset(
     // A reset of everything also gives up a merge, even one with nothing left to lose.
     let merge = preview.scope == ResetScope::All && preview.operation == Some(Operation::Merge);
     if !preview.has_changes() && !preview.has_new_files() && !merge {
-        let text = "There are no changes to reset.".to_owned();
-        out.message = Some(("Reset changes", text, Icon::Information));
+        let text = tr("There are no changes to reset.").to_owned();
+        out.message = Some((tr("Reset changes"), text, Icon::Information));
         return false;
     }
     // With only new files there is nothing else to reset (`FormResetChanges`).
@@ -626,27 +638,34 @@ fn show_reset(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
     else {
         return true;
     };
-    let (answer, close) = dialogs::dialog(ctx, RESET_ID, "Reset changes", ASK_WIDTH, |ui| {
+    let (answer, close) = dialogs::dialog(ctx, RESET_ID, tr("Reset changes"), ASK_WIDTH, |ui| {
         warning_text(
             ui,
-            "Are you sure you want to reset your changes?\n\nThis will delete any uncommitted \
+            tr(
+                "Are you sure you want to reset your changes?\n\nThis will delete any uncommitted \
              work.",
+            ),
         );
         if *outdated {
             ui.add_space(6.0);
             warning_text(
                 ui,
-                "The files changed while this was open, and nothing was reset. This is what would \
+                tr(
+                    "The files changed while this was open, and nothing was reset. This is what would \
                  be lost now.",
+                ),
             );
         }
         if let Some(operation) = preview.operation {
             ui.add_space(6.0);
             let name = operation_name(operation);
             let text = if preview.scope == ResetScope::All && operation == Operation::Merge {
-                "A merge is in progress. Resetting all changes aborts it.".to_owned()
+                tr("A merge is in progress. Resetting all changes aborts it.").to_owned()
             } else {
-                format!("A {name} is in progress. It stays in progress after the reset.")
+                trf(
+                    "A {0} is in progress. It stays in progress after the reset.",
+                    &[&name],
+                )
             };
             warning_text(ui, &text);
         }
@@ -660,15 +679,18 @@ fn show_reset(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
             let folders = preview.untracked.items().iter().filter(|i| i.directory);
             lost.extend(folders.map(|i| format!("{}/", display(&i.path))));
         }
-        path_list(ui, "Lost by this reset", &lost);
+        path_list(ui, tr("Lost by this reset"), &lost);
         path_list(
             ui,
-            "Left alone, in a merge conflict",
+            tr("Left alone, in a merge conflict"),
             &texts(&preview.conflicted),
         );
         if preview.has_new_files() {
             ui.add_space(6.0);
-            ui.checkbox(delete_untracked, "Also delete new files and/or directories");
+            ui.checkbox(
+                delete_untracked,
+                tr("Also delete new files and/or directories"),
+            );
         }
         let does_something = preview.has_changes()
             || (*delete_untracked && preview.has_new_files())
@@ -677,7 +699,7 @@ fn show_reset(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
         buttons(
             ui,
             RESET_ID,
-            [("Reset", does_something), ("Cancel", true)],
+            [(tr("Reset"), does_something), (tr("Cancel"), true)],
             1,
         )
     });
@@ -695,7 +717,7 @@ fn show_reset(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
             true
         }
         Err(e) => {
-            out.tell("Reset changes", e);
+            out.tell(tr("Reset changes"), e);
             false
         }
     }
@@ -706,7 +728,7 @@ fn path_box(ui: &mut Ui, on: &mut bool, text: &mut String, caption: &str, name: 
     ui.checkbox(on, caption);
     ui.add_enabled_ui(*on, |ui| {
         let field = TextEdit::multiline(text)
-            .hint_text("(one path per line)")
+            .hint_text(tr("(one path per line)"))
             .desired_rows(2)
             .desired_width(f32::INFINITY);
         ui.add(field)
@@ -724,41 +746,45 @@ enum CleanButton {
 fn clean_form(ui: &mut Ui, form: &mut CleanForm) -> Option<CleanButton> {
     let idle = !form.busy && form.confirm.is_none();
     ui.add_enabled_ui(idle, |ui| {
-        group(ui, "Remove untracked files from working directory", |ui| {
-            for (mode, text) in [
-                (CleanMode::All, "Remove all untracked files"),
-                (
-                    CleanMode::NonIgnored,
-                    "Remove only non-ignored untracked files",
-                ),
-                (
-                    CleanMode::OnlyIgnored,
-                    "Remove only ignored untracked files",
-                ),
-            ] {
-                widgets::radio_value(ui, &mut form.mode, mode, text);
-            }
-        });
+        group(
+            ui,
+            tr("Remove untracked files from working directory"),
+            |ui| {
+                for (mode, text) in [
+                    (CleanMode::All, tr("Remove all untracked files")),
+                    (
+                        CleanMode::NonIgnored,
+                        tr("Remove only non-ignored untracked files"),
+                    ),
+                    (
+                        CleanMode::OnlyIgnored,
+                        tr("Remove only ignored untracked files"),
+                    ),
+                ] {
+                    widgets::radio_value(ui, &mut form.mode, mode, text);
+                }
+            },
+        );
         ui.add_space(4.0);
-        ui.checkbox(&mut form.directories, "Remove untracked directories");
-        ui.checkbox(&mut form.submodules, "Clean submodules recursively");
+        ui.checkbox(&mut form.directories, tr("Remove untracked directories"));
+        ui.checkbox(&mut form.submodules, tr("Clean submodules recursively"));
         path_box(
             ui,
             &mut form.include_on,
             &mut form.include,
-            "Affect the following directory path(s) only:",
-            "Paths to clean",
+            tr("Affect the following directory path(s) only:"),
+            tr("Paths to clean"),
         );
         path_box(
             ui,
             &mut form.exclude_on,
             &mut form.exclude,
-            "Exclude the following file path(s):",
-            "Paths to keep",
+            tr("Exclude the following file path(s):"),
+            tr("Paths to keep"),
         );
     });
     ui.add_space(6.0);
-    ui.label("Log:");
+    ui.label(tr("Log:"));
     let area = ScrollArea::vertical()
         .id_salt("cleanup_log")
         .max_height(LOG_HEIGHT)
@@ -773,7 +799,8 @@ fn clean_form(ui: &mut Ui, form: &mut CleanForm) -> Option<CleanButton> {
             .desired_width(f32::INFINITY);
         let value = form.log.clone();
         ui.add(log).widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "Log");
+            let mut info =
+                egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, tr("Log"));
             info.current_text_value = Some(value.clone());
             info
         });
@@ -787,19 +814,19 @@ fn clean_form(ui: &mut Ui, form: &mut CleanForm) -> Option<CleanButton> {
             metrics::DIALOG_BUTTON_HEIGHT,
         );
         if ui
-            .add_enabled(idle, egui::Button::new("Close").min_size(size))
+            .add_enabled(idle, egui::Button::new(tr("Close")).min_size(size))
             .clicked()
         {
             clicked = Some(CleanButton::Close);
         }
         if ui
-            .add_enabled(idle, egui::Button::new("Cleanup").min_size(size))
+            .add_enabled(idle, egui::Button::new(tr("Cleanup")).min_size(size))
             .clicked()
         {
             clicked = Some(CleanButton::Cleanup);
         }
         if ui
-            .add_enabled(idle, egui::Button::new("Preview").min_size(size))
+            .add_enabled(idle, egui::Button::new(tr("Preview")).min_size(size))
             .clicked()
         {
             clicked = Some(CleanButton::Preview);
@@ -818,7 +845,7 @@ fn show_clean(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
     let (clicked, close) = dialogs::dialog(
         ctx,
         CLEAN_ID,
-        "Clean working directory",
+        tr("Clean working directory"),
         CLEAN_WIDTH,
         |ui| clean_form(ui, form),
     );
@@ -835,15 +862,23 @@ fn show_clean(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
     let mut run = None;
     if let Some(plan) = &form.confirm {
         let names = planned(plan);
-        let (answer, close) = dialogs::dialog(ctx, CONFIRM_CLEAN_ID, "Cleanup", ASK_WIDTH, |ui| {
-            warning_text(
-                ui,
-                "Are you sure you want to cleanup the repository?\n\nThese are deleted for \
+        let (answer, close) =
+            dialogs::dialog(ctx, CONFIRM_CLEAN_ID, tr("Cleanup"), ASK_WIDTH, |ui| {
+                warning_text(
+                    ui,
+                    tr(
+                        "Are you sure you want to cleanup the repository?\n\nThese are deleted for \
                      good.",
-            );
-            path_list(ui, "To delete", &names);
-            buttons(ui, CONFIRM_CLEAN_ID, [("Yes", true), ("No", true)], 1)
-        });
+                    ),
+                );
+                path_list(ui, tr("To delete"), &names);
+                buttons(
+                    ui,
+                    CONFIRM_CLEAN_ID,
+                    [(tr("Yes"), true), (tr("No"), true)],
+                    1,
+                )
+            });
         if answer == Some(0) {
             run = form.confirm.take();
             ctx.request_repaint();
@@ -867,7 +902,7 @@ fn show_clean(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
         Ok(())
     };
     if let Err(e) = spawned {
-        out.tell("Clean working directory", e);
+        out.tell(tr("Clean working directory"), e);
         return false;
     }
     true

@@ -5,6 +5,7 @@
 //! left panel's `LeftPanel/ContextMenu/*MenuItems`. What does not apply to the checked-out branch is
 //! greyed.
 
+use gitext_i18n::tr;
 use std::sync::Arc;
 
 use egui::{ScrollArea, Ui};
@@ -46,7 +47,7 @@ fn entry(
 /// The commit's "Merge into current branch...": its branches and tags but the current one, or
 /// else the commit itself.
 fn merge_entry(ui: &mut Ui, id: ObjectId, targets: &[&Arc<GitRef>], actions: &mut Vec<Action>) {
-    let text = "Merge into current branch...";
+    let text = tr("Merge into current branch...");
     let merge = |branch: &str| OpCommand::Merge {
         branch: Some(branch.to_owned()),
     };
@@ -91,12 +92,12 @@ fn delete_remote(r: &GitRef) -> Action {
 
 /// The commit's "Rebase current branch on": right away, to the todo list, or with the dialog.
 fn rebase_submenu(ui: &mut Ui, id: ObjectId, onto: Option<String>, actions: &mut Vec<Action>) {
-    let text = "Rebase current branch on";
+    let text = tr("Rebase current branch on");
     let bare = bare::blocks(ui.ctx(), true);
     let Some(onto) = onto.filter(|_| !bare) else {
         let row = disabled_submenu(ui, Some(Icon::Rebase), text);
         if bare {
-            row.on_hover_text(bare::REASON);
+            row.on_hover_text(tr(bare::REASON));
         }
         return;
     };
@@ -109,13 +110,13 @@ fn rebase_submenu(ui: &mut Ui, id: ObjectId, onto: Option<String>, actions: &mut
             }))
         };
         let now = start(RebaseMode::Now);
-        ops::menu_entry(ui, None, "Selected commit", None, actions, now);
+        ops::menu_entry(ui, None, tr("Selected commit"), None, actions, now);
         let edit = start(RebaseMode::Interactive);
-        let text = "Selected commit interactively...";
+        let text = tr("Selected commit interactively...");
         ops::menu_entry(ui, None, text, None, actions, edit);
         menu_separator(ui);
         let dialog = start(RebaseMode::Dialog);
-        let text = "Selected commit with advanced options...";
+        let text = tr("Selected commit with advanced options...");
         ops::menu_entry(ui, None, text, None, actions, dialog);
     });
 }
@@ -139,15 +140,19 @@ pub(crate) struct Picked<'a> {
 /// GE's entries while a bisect runs, on top of the menu.
 fn bisect_entries(ui: &mut Ui, commit: ObjectId, actions: &mut Vec<Action>) {
     for (icon, text, mark) in [
-        (Icon::BisectBad, "Mark revision as bad", BisectMark::Bad),
-        (Icon::BisectGood, "Mark revision as good", BisectMark::Good),
-        (Icon::BisectSkip, "Skip revision", BisectMark::Skip),
+        (Icon::BisectBad, tr("Mark revision as bad"), BisectMark::Bad),
+        (
+            Icon::BisectGood,
+            tr("Mark revision as good"),
+            BisectMark::Good,
+        ),
+        (Icon::BisectSkip, tr("Skip revision"), BisectMark::Skip),
     ] {
         let command = Some(OpCommand::Tool(ToolCommand::BisectMark { mark, commit }));
         ops::menu_entry(ui, Some(icon), text, None, actions, command);
     }
     let stop = Some(OpCommand::Tool(ToolCommand::BisectStop));
-    ops::menu_entry(ui, None, "Stop bisect", None, actions, stop);
+    ops::menu_entry(ui, None, tr("Stop bisect"), None, actions, stop);
     menu_separator(ui);
 }
 
@@ -193,34 +198,39 @@ pub(crate) fn revision_menu(
     // Submenus of nothing but what wants a working directory are greyed as a whole.
     let bare = bare::blocks(ui.ctx(), true);
     if bare {
-        let checkout = (Icon::BranchCheckout, "Checkout branch...");
-        for (icon, text) in [checkout, (Icon::Merge, "Merge into current branch...")] {
-            disabled_submenu(ui, Some(icon), text).on_hover_text(bare::REASON);
+        let checkout = (Icon::BranchCheckout, tr("Checkout branch..."));
+        for (icon, text) in [checkout, (Icon::Merge, tr("Merge into current branch..."))] {
+            disabled_submenu(ui, Some(icon), text).on_hover_text(tr(bare::REASON));
         }
     } else if !others.is_empty() || !remotes.is_empty() {
-        submenu(ui, Some(Icon::BranchCheckout), "Checkout branch...", |ui| {
-            long_list(ui, others.len() + remotes.len(), |ui| {
-                for r in &others {
-                    entry(ui, branch_icon(r), r.short_name(), None, actions, || {
-                        BranchCommand::Checkout {
-                            branch: Some(r.short_name().to_owned()),
-                            remote: false,
-                        }
-                    });
-                }
-                if !others.is_empty() && !remotes.is_empty() {
-                    menu_separator(ui);
-                }
-                for r in &remotes {
-                    entry(ui, branch_icon(r), r.short_name(), None, actions, || {
-                        BranchCommand::Checkout {
-                            branch: Some(r.short_name().to_owned()),
-                            remote: true,
-                        }
-                    });
-                }
-            });
-        });
+        submenu(
+            ui,
+            Some(Icon::BranchCheckout),
+            tr("Checkout branch..."),
+            |ui| {
+                long_list(ui, others.len() + remotes.len(), |ui| {
+                    for r in &others {
+                        entry(ui, branch_icon(r), r.short_name(), None, actions, || {
+                            BranchCommand::Checkout {
+                                branch: Some(r.short_name().to_owned()),
+                                remote: false,
+                            }
+                        });
+                    }
+                    if !others.is_empty() && !remotes.is_empty() {
+                        menu_separator(ui);
+                    }
+                    for r in &remotes {
+                        entry(ui, branch_icon(r), r.short_name(), None, actions, || {
+                            BranchCommand::Checkout {
+                                branch: Some(r.short_name().to_owned()),
+                                remote: true,
+                            }
+                        });
+                    }
+                });
+            },
+        );
     }
     let targets: Vec<&Arc<GitRef>> = refs
         .iter()
@@ -237,24 +247,24 @@ pub(crate) fn revision_menu(
         .or_else(|| (!holds_current).then(|| id.to_hex().to_string()));
     rebase_submenu(ui, id, onto, actions);
     let reset = Some(OpCommand::ResetCurrent { commit: id });
-    let text = "Reset current branch to here...";
+    let text = tr("Reset current branch to here...");
     ops::menu_entry(ui, None, text, None, actions, reset);
     menu_separator(ui);
     entry(
         ui,
         Icon::BranchCreate,
-        "Create new branch here...",
+        tr("Create new branch here..."),
         Some("Ctrl+B"),
         actions,
         || BranchCommand::Create { start: Some(id) },
     );
     if clicked.is_none() {
         let reset = Some(OpCommand::ResetAnother { commit: id });
-        let text = "Reset another branch to here...";
+        let text = tr("Reset another branch to here...");
         ops::menu_entry(ui, None, text, None, actions, reset);
     }
     if !locals.is_empty() {
-        submenu(ui, Some(Icon::Renamed), "Rename branch...", |ui| {
+        submenu(ui, Some(Icon::Renamed), tr("Rename branch..."), |ui| {
             long_list(ui, locals.len(), |ui| {
                 for r in &locals {
                     entry(ui, branch_icon(r), r.short_name(), None, actions, || {
@@ -267,7 +277,7 @@ pub(crate) fn revision_menu(
         });
     }
     if !others.is_empty() || !remotes.is_empty() {
-        submenu(ui, Some(Icon::BranchDelete), "Delete branch...", |ui| {
+        submenu(ui, Some(Icon::BranchDelete), tr("Delete branch..."), |ui| {
             long_list(ui, others.len() + remotes.len(), |ui| {
                 for r in &others {
                     entry(ui, branch_icon(r), r.short_name(), None, actions, || {
@@ -288,7 +298,7 @@ pub(crate) fn revision_menu(
             });
         });
     } else if holds_current {
-        disabled_submenu(ui, Some(Icon::BranchDelete), "Delete branch...");
+        disabled_submenu(ui, Some(Icon::BranchDelete), tr("Delete branch..."));
     }
     let tags: Vec<&str> = refs
         .iter()
@@ -302,15 +312,15 @@ pub(crate) fn revision_menu(
         entry(
             ui,
             Icon::BranchCheckout,
-            "Checkout this commit...",
+            tr("Checkout this commit..."),
             None,
             actions,
             || BranchCommand::CheckoutRevision { rev: Some(id) },
         );
         let revert = Some(OpCommand::Revert { commit: id });
-        ops::menu_entry(ui, None, "Revert this commit...", None, actions, revert);
+        ops::menu_entry(ui, None, tr("Revert this commit..."), None, actions, revert);
         let pick = Some(OpCommand::CherryPick { commit: id });
-        let text = "Cherry pick this commit...";
+        let text = tr("Cherry pick this commit...");
         ops::menu_entry(ui, Some(Icon::CherryPick), text, None, actions, pick);
         // With two revisions picked, the other one is what the archive's files changed since.
         let base = match picked.selection {
@@ -323,7 +333,7 @@ pub(crate) fn revision_menu(
             base,
         };
         let archive = Some(OpCommand::Tool(archive));
-        let text = "Archive this commit...";
+        let text = tr("Archive this commit...");
         ops::menu_entry(
             ui,
             Some(Icon::ArchiveRevision),
@@ -336,7 +346,7 @@ pub(crate) fn revision_menu(
     if clicked.is_none() {
         advanced(ui);
     } else {
-        submenu(ui, None, "Other actions", advanced);
+        submenu(ui, None, tr("Other actions"), advanced);
     }
 }
 
@@ -346,9 +356,9 @@ pub(crate) fn tree_menu(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
     let name = r.short_name();
     let remote = r.kind == RefKind::RemoteBranch;
     let checkout = if remote {
-        "Checkout remote branch..."
+        tr("Checkout remote branch...")
     } else {
-        "Checkout branch..."
+        tr("Checkout branch...")
     };
     if r.is_checked_out {
         inert(ui, Some(Icon::BranchCheckout), checkout);
@@ -363,44 +373,54 @@ pub(crate) fn tree_menu(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
     let merge = (!r.is_checked_out).then(|| OpCommand::Merge {
         branch: Some(name.to_owned()),
     });
-    let text = "Merge into current branch...";
+    let text = tr("Merge into current branch...");
     ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, merge);
     let rebase = (!r.is_checked_out).then(|| rebase_dialog::dialog_on(name.to_owned(), r.target));
     let text = if remote {
-        "Rebase current branch on this remote branch..."
+        tr("Rebase current branch on this remote branch...")
     } else {
-        "Rebase current branch on this branch..."
+        tr("Rebase current branch on this branch...")
     };
     ops::menu_entry(ui, Some(Icon::Rebase), text, None, actions, rebase);
-    entry(ui, Icon::Branch, "Create branch...", None, actions, || {
-        BranchCommand::Create {
+    entry(
+        ui,
+        Icon::Branch,
+        tr("Create branch..."),
+        None,
+        actions,
+        || BranchCommand::Create {
             start: Some(r.target),
-        }
-    });
+        },
+    );
     let reset = Some(OpCommand::ResetCurrent { commit: r.target });
-    let text = "Reset current branch to here...";
+    let text = tr("Reset current branch to here...");
     ops::menu_entry(ui, None, text, None, actions, reset);
     menu_separator(ui);
     if remote {
-        let delete = "Delete remote branch...";
+        let delete = tr("Delete remote branch...");
         if menu_item(ui, Some(Icon::BranchDelete), delete, None, true).clicked() {
             actions.push(delete_remote(r));
             ui.close();
         }
         return;
     }
-    entry(ui, Icon::Renamed, "Rename branch...", None, actions, || {
-        BranchCommand::Rename {
+    entry(
+        ui,
+        Icon::Renamed,
+        tr("Rename branch..."),
+        None,
+        actions,
+        || BranchCommand::Rename {
             name: name.to_owned(),
-        }
-    });
+        },
+    );
     if r.is_checked_out {
-        inert(ui, Some(Icon::BranchDelete), "Delete branch...");
+        inert(ui, Some(Icon::BranchDelete), tr("Delete branch..."));
     } else {
         entry(
             ui,
             Icon::BranchDelete,
-            "Delete branch...",
+            tr("Delete branch..."),
             None,
             actions,
             || BranchCommand::Delete {
@@ -415,7 +435,7 @@ pub(crate) fn branch_dropdown(ui: &mut Ui, refs: &[Arc<GitRef>], actions: &mut V
     entry(
         ui,
         Icon::BranchCheckout,
-        "Checkout branch...",
+        tr("Checkout branch..."),
         Some("Ctrl+."),
         actions,
         || BranchCommand::Checkout {

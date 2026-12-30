@@ -1,6 +1,7 @@
 //! The Pull split button.
 
 use egui::{Popup, Rect, Role, Sense, Ui, WidgetInfo, vec2};
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 use gitext_ui::theme::metrics;
 
@@ -14,12 +15,12 @@ use crate::ui_chrome::split_button::{SPLIT_ARROW_WIDTH, paint_split_button};
 /// The icon and tooltip of the Pull button for its default action (`RefreshDefaultPullAction`).
 fn pull_button_look(action: PullAction) -> (Icon, &'static str) {
     match action {
-        PullAction::OpenDialog => (Icon::Pull, "Open pull dialog (F8)"),
-        PullAction::Merge => (Icon::PullMerge, "Pull - merge (F8)"),
-        PullAction::Rebase => (Icon::PullRebase, "Pull - rebase (F8)"),
-        PullAction::Fetch => (Icon::Fetch, "Fetch (F8)"),
-        PullAction::FetchAll => (Icon::FetchAll, "Fetch all (F8)"),
-        PullAction::FetchPruneAll => (Icon::FetchAll, "Fetch and prune all (F8)"),
+        PullAction::OpenDialog => (Icon::Pull, tr("Open pull dialog (F8)")),
+        PullAction::Merge => (Icon::PullMerge, tr("Pull - merge (F8)")),
+        PullAction::Rebase => (Icon::PullRebase, tr("Pull - rebase (F8)")),
+        PullAction::Fetch => (Icon::Fetch, tr("Fetch (F8)")),
+        PullAction::FetchAll => (Icon::FetchAll, tr("Fetch all (F8)")),
+        PullAction::FetchPruneAll => (Icon::FetchAll, tr("Fetch and prune all (F8)")),
     }
 }
 
@@ -62,8 +63,8 @@ pub(super) fn pull_button(
     main.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tooltip));
     let arrow = ui
         .interact(arrow_rect, id.with("arrow"), Sense::click())
-        .on_hover_text("Pull options");
-    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Pull options"));
+        .on_hover_text(tr("Pull options"));
+    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr("Pull options")));
     let shown = if arrow.hovered() || arrow.is_pointer_button_down_on() {
         &arrow
     } else {
@@ -87,7 +88,8 @@ pub(super) fn pull_button(
         for &(action, text) in entries() {
             let command = RemoteCommand::Pull(action);
             let needs = command.needs_work_tree();
-            if bare::menu_item(ui, Some(entry_icon(action)), text, None, true, needs).clicked() {
+            if bare::menu_item(ui, Some(entry_icon(action)), tr(text), None, true, needs).clicked()
+            {
                 actions.push(Action::Remote(command));
                 ui.close();
             }
@@ -96,7 +98,7 @@ pub(super) fn pull_button(
             }
         }
         menu_separator(ui);
-        submenu(ui, None, "Set default Pull button action", |ui| {
+        submenu(ui, None, tr("Set default Pull button action"), |ui| {
             for &(action, text) in entries() {
                 let mark = (action == default).then_some("✓");
                 if menu_item(ui, Some(entry_icon(action)), text, mark, true).clicked() {

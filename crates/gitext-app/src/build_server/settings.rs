@@ -243,7 +243,7 @@ impl BuildSettings {
         for &key in kind.keys() {
             // GE writes `BuildServer.<type name>.<field>`.
             let field = key.rsplit_once('.').map_or(key, |(_, field)| field);
-            let ge = format!("BuildServer.{}.{field}", kind.name());
+            let ge = format!("BuildServer.{}.{}", kind.name(), field);
             if let Some(value) = found.get(&ge) {
                 let mut value = value.clone();
                 if ADDRESSES.contains(&key) && value.to_ascii_lowercase().starts_with("http://") {

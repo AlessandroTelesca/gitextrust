@@ -1,5 +1,6 @@
 //! GitHub Actions: the workflow runs of a repository.
 
+use gitext_i18n::tr;
 use serde_json::Value;
 
 use super::{Adapter, Emit, Newest, PAGES, Setup, object_id};
@@ -23,7 +24,7 @@ impl GitHubActions {
         let repository = setup.settings.get(GITHUB_REPOSITORY).trim();
         if owner.is_empty() || repository.is_empty() {
             return Err(Fail::Other(
-                "the owner or the repository is not set".to_owned(),
+                tr("the owner or the repository is not set").to_owned(),
             ));
         }
         let mut headers = vec![("x-github-api-version", "2022-11-28".to_owned())];

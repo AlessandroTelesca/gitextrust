@@ -7,6 +7,7 @@
 //! on a background thread; those that reach a remote run through a
 //! [`CommandRunner`](crate::process_runner::CommandRunner).
 
+use gitext_i18n::{tr, trf};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -80,9 +81,9 @@ pub(crate) enum RemoteCommand {
 impl RemoteCommand {
     fn title(&self) -> &'static str {
         match self {
-            Self::Push { .. } | Self::CommitPush { .. } | Self::Reopen { push: true } => "Push",
-            Self::DeleteBranch { .. } => "Delete branch",
-            _ => "Pull",
+            Self::Push { .. } | Self::CommitPush { .. } | Self::Reopen { push: true } => tr("Push"),
+            Self::DeleteBranch { .. } => tr("Delete branch"),
+            _ => tr("Pull"),
         }
     }
 }
@@ -652,24 +653,24 @@ impl Done {
 
     /// The message box about what a pull left behind. `then_push`: a push was to follow.
     fn pull_report(&self, then_push: bool) -> Option<(&'static str, String)> {
-        let mut title = "Push";
+        let mut title = tr("Push");
         let mut parts = Vec::new();
         if let Some(text) = self.unfinished_text() {
-            title = "Pull not finished";
+            title = tr("Pull not finished");
             parts.push(text);
         }
         if let Some(warning) = self.cut.as_ref().and_then(|c| c.warning.as_deref()) {
             parts.push(warning);
         }
         if self.stash_kept {
-            title = "Auto stash";
-            parts.push(
+            title = tr("Auto stash");
+            parts.push(tr(
                 "The stashed changes could not be applied again. They are still in the stash \
                  list (git stash list).",
-            );
+            ));
         }
         if then_push && !self.is_clean_pull() && (self.success || !parts.is_empty()) {
-            parts.push("The push was not repeated.");
+            parts.push(tr("The push was not repeated."));
         }
         (!parts.is_empty()).then(|| (title, parts.join("\n\n")))
     }
@@ -689,41 +690,41 @@ impl Done {
         }
         Some(match (rebase, merge, autostash) {
             // `git rebase --continue` would lose the step that was cut off.
-            (true, _, true) if self.cut.is_some() => {
+            (true, _, true) if self.cut.is_some() => tr(
                 "A rebase is not finished, and HEAD is detached until it is. Your uncommitted \
                  changes are saved in its autostash.\n\n\"git rebase --abort\" undoes the rebase \
                  and puts them back. \"Continue\" above the history finishes it and puts them \
-                 back afterwards."
-            }
-            (true, _, false) if self.cut.is_some() => {
+                 back afterwards.",
+            ),
+            (true, _, false) if self.cut.is_some() => tr(
                 "A rebase is not finished. Finish it with \"Continue\" above the history or undo \
-                 it with \"Abort\" there."
-            }
-            (true, _, true) => {
+                 it with \"Abort\" there.",
+            ),
+            (true, _, true) => tr(
                 "A rebase is not finished, and HEAD is detached until it is. Your uncommitted \
                  changes are saved in its autostash.\n\n\"git rebase --abort\" undoes the rebase \
                  and puts them back. \"git rebase --continue\" finishes it and puts them back \
-                 afterwards."
-            }
-            (true, _, false) => {
+                 afterwards.",
+            ),
+            (true, _, false) => tr(
                 "A rebase is not finished. Finish it with \"git rebase --continue\" or undo it \
-                 with \"git rebase --abort\"."
-            }
-            (false, true, true) => {
+                 with \"git rebase --abort\".",
+            ),
+            (false, true, true) => tr(
                 "A merge is not finished. Your uncommitted changes are saved in its autostash \
                  (MERGE_AUTOSTASH).\n\n\"git merge --abort\" puts them back; so does committing \
-                 the merge once it is resolved."
-            }
+                 the merge once it is resolved.",
+            ),
             (false, true, false) => {
-                "A merge is not finished. Commit it, or undo it with \"git merge --abort\"."
+                tr("A merge is not finished. Commit it, or undo it with \"git merge --abort\".")
             }
             // git was stopped before it noted the merge, or after it was done with it.
-            (false, false, true) => {
+            (false, false, true) => tr(
                 "The pull was stopped before the end. Your uncommitted changes are saved in the \
                  merge autostash (MERGE_AUTOSTASH).\n\n\"git reset --merge\" moves them to the \
                  stash list (and drops what the pull had staged); \"git stash pop\" then puts \
-                 them back."
-            }
+                 them back.",
+            ),
             (false, false, false) => return None,
         })
     }
@@ -855,18 +856,18 @@ fn report(result: &PushResult) -> Option<String> {
         let name = pushed.remote.strip_prefix("refs/heads/");
         let name = name.unwrap_or(&pushed.remote);
         let what = match pushed.status {
-            PushStatus::FastForward => format!("updated ({})", pushed.summary),
-            PushStatus::Forced => format!("overwritten ({})", pushed.summary),
-            PushStatus::New => "created".to_owned(),
-            PushStatus::Deleted => "deleted".to_owned(),
-            PushStatus::UpToDate => "already up to date".to_owned(),
+            PushStatus::FastForward => trf("updated ({0})", &[&pushed.summary]),
+            PushStatus::Forced => trf("overwritten ({0})", &[&pushed.summary]),
+            PushStatus::New => tr("created").to_owned(),
+            PushStatus::Deleted => tr("deleted").to_owned(),
+            PushStatus::UpToDate => tr("already up to date").to_owned(),
             PushStatus::Rejected(reason) => {
                 let why = match reason {
                     RejectReason::NonFastForward | RejectReason::FetchFirst => {
-                        "the remote has commits that the local branch lacks"
+                        tr("the remote has commits that the local branch lacks")
                     }
                     RejectReason::StaleInfo => {
-                        "the branch on the remote changed after the list was read"
+                        tr("the branch on the remote changed after the list was read")
                     }
                     _ => pushed.reason.as_deref().unwrap_or(&pushed.summary),
                 };
@@ -1077,7 +1078,7 @@ impl RemoteOps {
         std::thread::Builder::new()
             .name(name.into())
             .spawn(job)
-            .map_err(|e| format!("Cannot start a thread: {e}"))
+            .map_err(|e| trf("Cannot start a thread: {0}", &[&e]))
     }
 
     /// Read the saved settings again.
@@ -1128,7 +1129,7 @@ impl RemoteOps {
             runner,
             work_tree,
             wake,
-            loading: Some("Loading…"),
+            loading: Some(tr("Loading…")),
             data: Arc::default(),
             dialog: None,
             job: None,
@@ -1410,7 +1411,7 @@ impl RemoteOps {
                     Arc::clone(&session.wake),
                     session.id,
                 );
-                session.loading = Some("Checking…");
+                session.loading = Some(tr("Checking…"));
                 let job_plan = plan.clone();
                 let spawned = self.thread("git-remote-check", move || {
                     let exists = merge_commit_exists(&runner, &onto, &current);
@@ -1418,7 +1419,7 @@ impl RemoteOps {
                     wake();
                 });
                 if let Err(e) = spawned {
-                    out.message = warning("Pull", e);
+                    out.message = warning(tr("Pull"), e);
                     if let Some(session) = &mut self.session {
                         session.loading = None;
                     }
@@ -1550,16 +1551,16 @@ impl RemoteOps {
         };
         let ff_only = session.data.config("pull.ff") == Some("only");
         let title = match &job {
-            Job::Push(plan) => format!("Push to {}", plan.destination),
-            Job::Prune(remote) => format!("Prune remote branches from {remote}"),
+            Job::Push(plan) => trf("Push to {0}", &[&plan.destination]),
+            Job::Prune(remote) => trf("Prune remote branches from {0}", &[&remote]),
             _ => command_line(&job, ff_only),
         };
         let window = Window {
             title,
             command: command_line(&job, ff_only),
             aborted_text: match job {
-                Job::Push(_) | Job::Delete { .. } => ABORTED_PUSH,
-                Job::Pull { .. } | Job::Prune(_) => "Aborted",
+                Job::Push(_) | Job::Delete { .. } => tr(ABORTED_PUSH),
+                Job::Pull { .. } | Job::Prune(_) => tr("Aborted"),
             },
         };
         if session.reading.take().is_some() {
@@ -1582,7 +1583,7 @@ impl RemoteOps {
                 job_runner.run(&job, emit)
             });
         if let Err(e) = spawned {
-            out.message = warning("Git Extensions", e);
+            out.message = warning(tr("Git Extensions"), e);
         }
     }
 
@@ -1630,7 +1631,7 @@ impl RemoteOps {
                         GitError::Failed { ref stderr, .. } if !stderr.is_empty() => stderr.clone(),
                         e => e.to_string(),
                     };
-                    let text = format!("Cannot read the branches of {of}:\n{why}");
+                    let text = trf("Cannot read the branches of {0}:\n{1}", &[&of, &why]);
                     redact_passwords(&text).into_owned()
                 });
                 Done {
@@ -1764,17 +1765,21 @@ impl RemoteOps {
         };
         if !matches!(action, PullAction::Merge | PullAction::Rebase) {
             out.message = warning(
-                "Error",
-                "Automatical pull can only be performed, when the default pull action is either \
+                tr("Error"),
+                tr(
+                    "Automatical pull can only be performed, when the default pull action is either \
                  set to Merge or Rebase.",
+                ),
             );
             return;
         }
         if action == PullAction::Rebase && merge_commit {
             out.message = warning(
-                "Error",
-                "Can not perform automatical pull, when the pull action is set to Rebase and one \
+                tr("Error"),
+                tr(
+                    "Can not perform automatical pull, when the pull action is set to Rebase and one \
                  of the commits that are about to be rebased is a merge commit.",
+                ),
             );
             return;
         }
@@ -2023,25 +2028,27 @@ fn ask(
     match question {
         Question::FetchPrune { plan, dont_ask } => dialogs::choose(
             ctx,
-            &format!(
-                "Prune remote branches from {}",
-                if plan.all {
+            &trf(
+                "Prune remote branches from {0}",
+                &[&if plan.all {
                     ALL_REMOTES.into()
                 } else {
                     redact_passwords(&plan.source)
-                }
+                }],
             ),
-            "Warning! The fetch with prune will remove all the remote-tracking references which \
+            tr(
+                "Warning! The fetch with prune will remove all the remote-tracking references which \
              no longer exist on remotes. Do you want to proceed?",
+            ),
             Icon::Warning,
-            Some(("Don't ask me again", dont_ask)),
+            Some((tr("Don't ask me again"), dont_ask)),
             &YES_NO,
             0,
         ),
         Question::RebaseMerge(_) => dialogs::choose(
             ctx,
-            "Rebase merge commit?",
-            "The current commit is a merge.\nAre you sure you want to rebase this merge?",
+            tr("Rebase merge commit?"),
+            tr("The current commit is a merge.\nAre you sure you want to rebase this merge?"),
             Icon::Warning,
             None,
             &YES_NO_CANCEL,
@@ -2049,51 +2056,53 @@ fn ask(
         ),
         Question::DetachedPull(_) => dialogs::choose(
             ctx,
-            "Not on a branch",
-            "You cannot \"pull\" when git head detached.\n\nDo you want to continue?",
+            tr("Not on a branch"),
+            tr("You cannot \"pull\" when git head detached.\n\nDo you want to continue?"),
             Icon::Warning,
             None,
             &[
-                ("Checkout branch", true),
-                ("Continue", true),
-                ("Cancel", true),
+                (tr("Checkout branch"), true),
+                (tr("Continue"), true),
+                (tr("Cancel"), true),
             ],
             0,
         ),
         Question::NoRemoteBranch(plan, local) => {
             let fetches = plan.fetches();
             let (verb, why) = if fetches {
-                ("Fetch", "Because this is not the current branch")
+                (tr("Fetch"), tr("Because this is not the current branch"))
             } else {
                 (
-                    "Pull",
-                    "Because this is not the default configured remote for your local branch",
+                    tr("Pull"),
+                    tr("Because this is not the default configured remote for your local branch"),
                 )
             };
             let source = redact_passwords(&plan.source);
-            let button = format!("{verb} from {source}/{local}");
+            let button = trf("{0} from {1}/{2}", &[&verb, &source, &local]);
             dialogs::choose(
                 ctx,
-                "Remote branch not specified",
-                &format!(
-                    "You didn't specify a remote branch\n\nYou asked to {} from the remote \
-                     '{source}',\nbut did not specify a remote branch.\n{why},\nyou must specify a \
+                tr("Remote branch not specified"),
+                &trf(
+                    "You didn't specify a remote branch\n\nYou asked to {0} from the remote \
+                     '{1}',\nbut did not specify a remote branch.\n{2},\nyou must specify a \
                      remote branch.",
-                    verb.to_lowercase(),
+                    &[&verb.to_lowercase(), &source, &why],
                 ),
                 Icon::Information,
                 None,
-                &[(button.as_str(), true), ("Cancel", true)],
+                &[(button.as_str(), true), (tr("Cancel"), true)],
                 0,
             )
         }
         Question::NewBranch { dont_ask, .. } => dialogs::choose(
             ctx,
-            "Push",
-            "The branch you are about to push seems to be a new branch for the remote.\nAre you \
+            tr("Push"),
+            tr(
+                "The branch you are about to push seems to be a new branch for the remote.\nAre you \
              sure you want to push this branch?",
+            ),
             Icon::Information,
-            Some(("Don't ask me again", dont_ask)),
+            Some((tr("Don't ask me again"), dont_ask)),
             &YES_NO,
             0,
         ),
@@ -2107,10 +2116,11 @@ fn ask(
             };
             dialogs::choose(
                 ctx,
-                "Push",
-                &format!(
-                    "The branch {local} does not have a tracking reference. Do you want to add a \
-                     tracking reference to {remote_branch}?"
+                tr("Push"),
+                &trf(
+                    "The branch {0} does not have a tracking reference. Do you want to add a \
+                     tracking reference to {1}?",
+                    &[&local, &remote_branch],
                 ),
                 Icon::Information,
                 None,
@@ -2120,9 +2130,11 @@ fn ask(
         }
         Question::ForceWithLease(_) => dialogs::choose(
             ctx,
-            "Question",
-            "Force push may overwrite changes since your last fetch. Do you want to use the \
+            tr("Question"),
+            tr(
+                "Force push may overwrite changes since your last fetch. Do you want to use the \
              safer force with lease instead?",
+            ),
             Icon::Warning,
             None,
             &YES_NO_CANCEL,
@@ -2130,47 +2142,53 @@ fn ask(
         ),
         Question::ForceTags(_) => dialogs::choose(
             ctx,
-            "Question",
-            "Force push replaces tags that already exist on the remote. Do you want to force \
+            tr("Question"),
+            tr(
+                "Force push replaces tags that already exist on the remote. Do you want to force \
              push?",
+            ),
             Icon::Warning,
             None,
             &YES_NO,
             1,
         ),
         Question::Rejected { plan, dont_ask, .. } => {
-            let default_pull = format!(
-                "Pull with the default pull action ({})",
-                match default_pull {
+            let default_pull = trf(
+                "Pull with the default pull action ({0})",
+                &[&match default_pull {
                     PullAction::Merge => "merge",
                     PullAction::Rebase => "rebase",
                     PullAction::Fetch | PullAction::FetchAll | PullAction::FetchPruneAll => "fetch",
                     PullAction::OpenDialog => "none",
-                }
+                }],
             );
             dialogs::choose(
                 ctx,
-                &format!(
-                    "Push was rejected from \"{}\"",
-                    redact_passwords(&plan.destination)
+                &trf(
+                    "Push was rejected from \"{0}\"",
+                    &[&redact_passwords(&plan.destination)],
                 ),
                 if bare {
-                    "The push was rejected because the tip of your current branch is behind its \
+                    tr(
+                        "The push was rejected because the tip of your current branch is behind its \
                      remote counterpart. A bare repository cannot pull; fetch the branch and \
-                     update it before pushing again."
+                     update it before pushing again.",
+                    )
                 } else {
-                    "Pull latest changes from remote repository\n\nThe push was rejected because \
+                    tr(
+                        "Pull latest changes from remote repository\n\nThe push was rejected because \
                      the tip of your current branch is behind its remote counterpart. Merge the \
-                     remote changes before pushing again."
+                     remote changes before pushing again.",
+                    )
                 },
                 Icon::Warning,
-                Some(("Don't show again", dont_ask)),
+                Some((tr("Don't show again"), dont_ask)),
                 &[
                     (default_pull.as_str(), !bare),
-                    ("Pull with rebase", !bare),
-                    ("Pull with merge", !bare),
-                    ("Force push with lease", true),
-                    ("Cancel", true),
+                    (tr("Pull with rebase"), !bare),
+                    (tr("Pull with merge"), !bare),
+                    (tr("Force push with lease"), true),
+                    (tr("Cancel"), true),
                 ],
                 if bare { 4 } else { 0 },
             )
@@ -2186,12 +2204,11 @@ fn ask(
                 .collect();
             dialogs::choose(
                 ctx,
-                "Delete remote branches",
-                &format!(
-                    "Delete these branches on {}?\n\n{}\n\nThis cannot be undone from this \
+                tr("Delete remote branches"),
+                &trf(
+                    "Delete these branches on {0}?\n\n{1}\n\nThis cannot be undone from this \
                      dialog. Deleting a branch can cause commits to be deleted too!",
-                    redact_passwords(&plan.destination),
-                    names.join("\n")
+                    &[&redact_passwords(&plan.destination), &names.join("\n")],
                 ),
                 Icon::Warning,
                 None,
@@ -2201,23 +2218,27 @@ fn ask(
         }
         Question::DeleteUnmerged(_) => dialogs::choose(
             ctx,
-            "Delete remote branches",
-            "At least one remote branch is unmerged. Are you sure you want to delete it?\n\
+            tr("Delete remote branches"),
+            tr(
+                "At least one remote branch is unmerged. Are you sure you want to delete it?\n\
              Deleting a branch can cause commits to be deleted too!",
+            ),
             Icon::Warning,
             None,
             &YES_NO,
             1,
         ),
         Question::Conflicts { rebasing } => {
-            let mut text = "There are unresolved merge conflicts. Solve them now?".to_owned();
+            let mut text = tr("There are unresolved merge conflicts. Solve them now?").to_owned();
             if *rebasing {
-                text += "\n\nThe rebase is not finished: once the conflicts are solved it has \
-                         to be continued.";
+                text += tr(
+                    "\n\nThe rebase is not finished: once the conflicts are solved it has \
+                         to be continued.",
+                );
             }
             dialogs::choose(
                 ctx,
-                "Merge conflicts",
+                tr("Merge conflicts"),
                 &text,
                 Icon::Warning,
                 None,
@@ -2227,9 +2248,11 @@ fn ask(
         }
         Question::PruneStale(_) => dialogs::choose(
             ctx,
-            "Pull was rejected",
-            "Remote branch no longer exist\n\nDo you want to delete all stale remote-tracking \
+            tr("Pull was rejected"),
+            tr(
+                "Remote branch no longer exist\n\nDo you want to delete all stale remote-tracking \
              branches?",
+            ),
             Icon::Information,
             None,
             &YES_NO,

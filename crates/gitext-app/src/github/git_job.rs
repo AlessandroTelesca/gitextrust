@@ -1,6 +1,7 @@
 //! The git commands of the windows (clone, fetch), with their process window and password
 //! questions.
 
+use gitext_i18n::tr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -80,7 +81,7 @@ impl Jobs {
         let window = Window {
             title: title.to_owned(),
             command: command.to_owned(),
-            aborted_text: "Aborted",
+            aborted_text: tr("Aborted"),
         };
         let wake = ctx.clone();
         let wake = Arc::new(move || wake.request_repaint_of(ViewportId::ROOT));

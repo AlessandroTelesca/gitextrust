@@ -1,6 +1,7 @@
 //! The Tools menu.
 
 use egui::Ui;
+use gitext_i18n::{tr, trf};
 use gitext_ui::Icon;
 
 use crate::external_ops::ExternalCommand;
@@ -14,24 +15,30 @@ pub(super) fn tools_menu(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
         ui.close();
     };
     let opens = match app.external.terminal() {
-        Ok(t) => format!("Opens {} in the repository folder.", t.name),
+        Ok(t) => trf("Opens {0} in the repository folder.", &[&t.name]),
         Err(why) => why.clone(),
     };
     let icon = Some(Icon::Console);
-    let bash = menu_item(ui, icon, "Git bash", Some("Ctrl+G"), has_repo);
+    let bash = menu_item(ui, icon, tr("Git bash"), Some("Ctrl+G"), has_repo);
     if bash.on_hover_text(opens).clicked() {
         pick(ui, ExternalCommand::Terminal(None));
     }
     let (gui, gitk) = match app.external.installed(ui.ctx()) {
         Some(found) => (found.git_gui.clone(), found.gitk.clone().map(drop)),
         None => {
-            let looking = Err("Looking for it...".to_owned());
+            let looking = Err(tr("Looking for it...").to_owned());
             (looking.clone(), looking)
         }
     };
     for (icon, text, found, command, needs_work_tree) in [
-        (Icon::GitGui, "Git GUI", gui, ExternalCommand::GitGui, true),
-        (Icon::Gitk, "GitK", gitk, ExternalCommand::GitK, false),
+        (
+            Icon::GitGui,
+            tr("Git GUI"),
+            gui,
+            ExternalCommand::GitGui,
+            true,
+        ),
+        (Icon::Gitk, tr("GitK"), gitk, ExternalCommand::GitK, false),
     ] {
         let enabled = has_repo && found.is_ok();
         let item = bare::menu_item(ui, Some(icon), text, None, enabled, needs_work_tree);
@@ -45,12 +52,12 @@ pub(super) fn tools_menu(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Act
     }
     menu_separator(ui);
     let icon = Some(Icon::GitCommandLog);
-    if menu_item(ui, icon, "Git command log", None, true).clicked() {
+    if menu_item(ui, icon, tr("Git command log"), None, true).clicked() {
         pick(ui, ExternalCommand::CommandLog);
     }
     menu_separator(ui);
     let icon = Some(Icon::Settings);
-    if menu_item(ui, icon, "Settings...", Some("Ctrl+,"), true).clicked() {
+    if menu_item(ui, icon, tr("Settings..."), Some("Ctrl+,"), true).clicked() {
         actions.push(Action::Settings);
         ui.close();
     }

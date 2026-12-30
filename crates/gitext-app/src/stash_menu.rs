@@ -1,6 +1,7 @@
 //! Where the stash actions are reached from in the main window: the toolbar's split button, the
 //! Commands menu, the hotkeys and the menus of the side panel, and what runs them.
 
+use gitext_i18n::{tr, trf};
 use std::sync::Arc;
 
 use egui::{
@@ -53,15 +54,15 @@ pub(crate) fn toolbar_button(ui: &mut Ui, count: Option<usize>, actions: &mut Ve
     );
     let (main_rect, arrow_rect) = rect.split_left_right_at_x(rect.right() - SPLIT_ARROW_WIDTH);
     let id = ui.scope_id().with("stash_button");
-    let tooltip = "Manage stashes";
+    let tooltip = tr("Manage stashes");
     let main = ui
         .interact(main_rect, id, Sense::click())
         .on_hover_text(tooltip);
     main.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tooltip));
     let arrow = ui
         .interact(arrow_rect, id.with("arrow"), Sense::click())
-        .on_hover_text("Stash options");
-    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Stash options"));
+        .on_hover_text(tr("Stash options"));
+    arrow.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tr("Stash options")));
     let shown = if arrow.hovered() || arrow.is_pointer_button_down_on() {
         &arrow
     } else {
@@ -72,15 +73,15 @@ pub(crate) fn toolbar_button(ui: &mut Ui, count: Option<usize>, actions: &mut Ve
         actions.push(Action::Stash(StashCommand::Window(StashStart::Newest)));
     }
     if bare::blocks(ui.ctx(), true) {
-        main.on_disabled_hover_text(bare::REASON);
-        arrow.clone().on_disabled_hover_text(bare::REASON);
+        main.on_disabled_hover_text(tr(bare::REASON));
+        arrow.clone().on_disabled_hover_text(tr(bare::REASON));
     }
     Popup::menu(&arrow).style(popup_style).show(|ui| {
         let stash = Some(Icon::Stash);
         entry(
             ui,
             stash,
-            "Stash",
+            tr("Stash"),
             Some(STASH),
             StashCommand::Stash,
             actions,
@@ -89,26 +90,26 @@ pub(crate) fn toolbar_button(ui: &mut Ui, count: Option<usize>, actions: &mut Ve
         entry(
             ui,
             None,
-            "Stash staged",
+            tr("Stash staged"),
             Some(STASH_STAGED),
             staged,
             actions,
         );
         let pop = StashCommand::PopLatest;
-        entry(ui, None, "Stash pop", Some(STASH_POP), pop, actions);
+        entry(ui, None, tr("Stash pop"), Some(STASH_POP), pop, actions);
         let apply = StashCommand::ApplyLatest;
-        entry(ui, None, "Stash apply latest", None, apply, actions);
+        entry(ui, None, tr("Stash apply latest"), None, apply, actions);
         menu_separator(ui);
         let manage = StashCommand::Window(StashStart::Newest);
-        entry(ui, None, "Manage stashes...", None, manage, actions);
+        entry(ui, None, tr("Manage stashes..."), None, manage, actions);
         let create = StashCommand::Window(StashStart::WorkTree);
-        entry(ui, None, "Create a stash...", None, create, actions);
+        entry(ui, None, tr("Create a stash..."), None, create, actions);
     });
 }
 
 /// "Manage stashes..." of the Commands menu.
 pub(crate) fn commands_item(ui: &mut Ui, has_repo: bool, actions: &mut Vec<Action>) {
-    let text = "Manage stashes...";
+    let text = tr("Manage stashes...");
     if bare::menu_item(ui, Some(Icon::Stash), text, None, has_repo, true).clicked() {
         actions.push(Action::Stash(StashCommand::Window(StashStart::Newest)));
         ui.close();
@@ -139,7 +140,7 @@ pub(crate) fn root_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
     entry(
         ui,
         Some(Icon::Stash),
-        "Stash",
+        tr("Stash"),
         Some(STASH),
         StashCommand::Stash,
         actions,
@@ -148,25 +149,25 @@ pub(crate) fn root_menu(ui: &mut Ui, actions: &mut Vec<Action>) {
     entry(
         ui,
         None,
-        "Stash staged",
+        tr("Stash staged"),
         Some(STASH_STAGED),
         staged,
         actions,
     );
     let manage = StashCommand::Window(StashStart::Newest);
-    entry(ui, None, "Manage stashes...", None, manage, actions);
+    entry(ui, None, tr("Manage stashes..."), None, manage, actions);
 }
 
 /// The menu of one stash in the side panel.
 pub(crate) fn node_menu(ui: &mut Ui, stash: &Stash, actions: &mut Vec<Action>) {
     let open = StashCommand::Window(StashStart::Stash(stash.id));
-    entry(ui, Some(Icon::Stash), "Open stash", None, open, actions);
+    entry(ui, Some(Icon::Stash), tr("Open stash"), None, open, actions);
     let apply = StashCommand::Apply(stash.clone());
-    entry(ui, None, "Apply stash", None, apply, actions);
+    entry(ui, None, tr("Apply stash"), None, apply, actions);
     let pop = StashCommand::Pop(stash.clone());
-    entry(ui, None, "Pop stash", None, pop, actions);
+    entry(ui, None, tr("Pop stash"), None, pop, actions);
     let drop = StashCommand::Drop(stash.clone());
-    entry(ui, None, "Drop stash...", None, drop, actions);
+    entry(ui, None, tr("Drop stash..."), None, drop, actions);
 }
 
 impl GitExtApp {
@@ -222,7 +223,7 @@ impl GitExtApp {
         self.offer_resolve(
             ctx,
             title,
-            format!("{text}\n\nSolve the merge conflicts now?"),
+            trf("{0}\n\nSolve the merge conflicts now?", &[&text]),
         );
     }
 

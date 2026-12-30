@@ -4,6 +4,7 @@
 //! "Reset current branch" is the reset dialog, with its confirmations; GE's own extra question
 //! about uncommitted changes would only repeat what that dialog says is lost.
 
+use gitext_i18n::{tr, trf};
 use std::borrow::Cow;
 use std::sync::mpsc::{self, Receiver};
 
@@ -167,21 +168,23 @@ impl ReflogDialog {
         let dirty = repo.status().is_some_and(|s| !s.entries.is_empty());
         let mut pick = None;
         let mut picked = None;
-        let ((), close) = dialogs::dialog(ctx, "reflog_dialog", "Reflog", WIDTH, |ui| {
+        let ((), close) = dialogs::dialog(ctx, "reflog_dialog", tr("Reflog"), WIDTH, |ui| {
             if dirty {
                 error_line(
                     ui,
-                    "Warning: you've got changes in your working directory that could be lost if \
+                    tr(
+                        "Warning: you've got changes in your working directory that could be lost if \
                      you want to reset the current branch to another commit.\nStash them before \
                      if you don't want to lose them.",
+                    ),
                 );
                 ui.add_space(4.0);
             }
-            labeled(ui, "Reference:", LABEL, |ui, label| {
+            labeled(ui, tr("Reference:"), LABEL, |ui, label| {
                 let drop_down = DropDown {
                     id: egui::Id::unique("reflog_ref"),
                     size: egui::vec2(320.0, metrics::TEXT_BOX_HEIGHT),
-                    name: "Reference",
+                    name: tr("Reference"),
                     shown: &self.name,
                     current: self.refs.iter().position(|r| *r == self.name),
                     focusable: true,
@@ -192,9 +195,9 @@ impl ReflogDialog {
                     pick = self.refs.get(at).cloned();
                 }
             });
-            labeled(ui, "Display reflog for:", LABEL, |ui, _| {
+            labeled(ui, tr("Display reflog for:"), LABEL, |ui, _| {
                 if let Some(branch) = &self.branch {
-                    if ui.link(format!("current branch ({branch})")).clicked() {
+                    if ui.link(trf("current branch ({0})", &[&branch])).clicked() {
                         pick = Some(branch.clone());
                     }
                     ui.add_space(8.0);
@@ -213,7 +216,7 @@ impl ReflogDialog {
             ui.add_space(4.0);
             picked = self.list(ui, asked);
             button_row(ui, |ui| {
-                if button(ui, "Close", true).clicked() {
+                if button(ui, tr("Close"), true).clicked() {
                     asked.close = true;
                 }
             });
@@ -234,8 +237,8 @@ impl ReflogDialog {
     fn list(&mut self, ui: &mut egui::Ui, asked: &mut Asked) -> Option<ObjectId> {
         let columns = [
             mono("SHA-1", 300.0),
-            column("Ref", 140.0),
-            column("Action", 0.0),
+            column(tr("Ref"), 140.0),
+            column(tr("Action"), 0.0),
         ];
         let entries = &self.entries;
         let selected = self.selected;
@@ -246,16 +249,16 @@ impl ReflogDialog {
         let mut menu = |ui: &mut egui::Ui, at: usize| {
             use crate::ui_chrome::menu_item;
             let id = entries[at].id;
-            if menu_item(ui, None, "Copy SHA-1", None, true).clicked() {
+            if menu_item(ui, None, tr("Copy SHA-1"), None, true).clicked() {
                 copy = Some(id);
                 ui.close();
             }
-            let text = "Create a branch on this commit...";
+            let text = tr("Create a branch on this commit...");
             if menu_item(ui, Some(Icon::BranchCreate), text, None, true).clicked() {
                 create = Some(id);
                 ui.close();
             }
-            let text = "Reset current branch to this commit...";
+            let text = tr("Reset current branch to this commit...");
             if menu_item(ui, None, text, None, attached).clicked() {
                 reset = Some(id);
                 ui.close();

@@ -1,6 +1,7 @@
 //! "Create Pull Request" (GE's `CreatePullRequestForm`): ask the owner of another repository on
 //! GitHub to merge a branch of the own one.
 
+use gitext_i18n::{tr, trf};
 use std::io::Read as _;
 use std::path::Path;
 
@@ -54,7 +55,7 @@ impl Branches {
     fn combo(&mut self, ui: &mut Ui, caption: &str, id: &'static str) {
         labeled(ui, caption, LABEL, |ui, label| {
             let text = if self.task.is_some() {
-                "Loading..."
+                tr("Loading...")
             } else {
                 &self.chosen
             };
@@ -71,9 +72,9 @@ impl Branches {
                 .labelled_by(label);
         });
         if let Some(list) = self.list.as_ref().filter(|l| l.more) {
-            ui.label(format!(
-                "Only the first {} branches are listed.",
-                list.items.len()
+            ui.label(trf(
+                "Only the first {0} branches are listed.",
+                &[&list.items.len()],
             ));
         }
         if let Some(why) = &self.error {
@@ -113,7 +114,7 @@ pub(super) struct CreatePullRequest {
 /// a link must not lead out of the repository.
 fn read_template(root: &Path) -> Result<Option<String>, Failure> {
     let failed =
-        |why: String| Failure::other(format!("Failed to load PR template from file.\n{why}"));
+        |why: String| Failure::other(trf("Failed to load PR template from file.\n{0}", &[&why]));
     let path = root.join(".github").join("PULL_REQUEST_TEMPLATE.md");
     if !path.is_file() {
         return Ok(None);
@@ -122,7 +123,7 @@ fn read_template(root: &Path) -> Result<Option<String>, Failure> {
     let root = root.canonicalize().map_err(|e| failed(e.to_string()))?;
     if !real.starts_with(&root) {
         return Err(failed(
-            "It is a link that leads out of the repository.".to_owned(),
+            tr("It is a link that leads out of the repository.").to_owned(),
         ));
     }
     let file = std::fs::File::open(&real).map_err(|e| failed(e.to_string()))?;
@@ -182,7 +183,7 @@ impl CreatePullRequest {
                         self.account = Some(Account::new(&preferred.slug.host));
                         self.remotes = Some(remotes);
                     }
-                    None => self.error = Some(NO_REMOTE.to_owned()),
+                    None => self.error = Some(tr(NO_REMOTE).to_owned()),
                 },
             }
         }
@@ -216,19 +217,22 @@ impl CreatePullRequest {
             .partition(|r| r.slug.owner.eq_ignore_ascii_case(login));
         if targets.is_empty() {
             out.message = Some((
-                "Error",
-                "Failed to create pull request.\nPlease clone GitHub repository before pull \
-                 request."
-                    .to_owned(),
+                tr("Error"),
+                tr(
+                    "Failed to create pull request.\nPlease clone GitHub repository before pull \
+                 request.",
+                )
+                .to_owned(),
             ));
             out.close = true;
             return;
         }
         self.mine = mine.into_iter().next();
         if self.mine.is_none() {
-            self.source.error = Some(format!(
-                "None of the remotes of this repository belongs to {login}: there is no branch \
-                 of yours to ask for."
+            self.source.error = Some(trf(
+                "None of the remotes of this repository belongs to {0}: there is no branch \
+                 of yours to ask for.",
+                &[&login],
             ));
         }
         self.targets = Some(targets);
@@ -281,7 +285,7 @@ impl CreatePullRequest {
                 if failure.kind == Kind::Unauthorized {
                     refused = Some(failure.text);
                 } else {
-                    side.error = Some(format!("Fail to load target branches\n{}", failure.text));
+                    side.error = Some(trf("Fail to load target branches\n{0}", &[&failure.text]));
                 }
             }
         }
@@ -295,7 +299,7 @@ impl CreatePullRequest {
                 refused = Some(failure.text);
             }
             Some(Err(failure)) => {
-                self.error = Some(format!("Failed to create pull request.\n{}", failure.text));
+                self.error = Some(trf("Failed to create pull request.\n{0}", &[&failure.text]));
             }
         }
         if let Some(why) = refused
@@ -339,7 +343,7 @@ impl CreatePullRequest {
         self.error = None;
         let title = self.title.trim().to_owned();
         if title.is_empty() {
-            self.error = Some("You must specify a title.".to_owned());
+            self.error = Some(tr("You must specify a title.").to_owned());
             return;
         }
         let (Some(api), Some(mine), Some(target)) = (
@@ -366,7 +370,7 @@ impl CreatePullRequest {
         };
         let names: Vec<String> = targets.iter().map(|r| r.slug.full_name()).collect();
         let mut target = self.target;
-        labeled(ui, "Target repository:", LABEL, |ui, label| {
+        labeled(ui, tr("Target repository:"), LABEL, |ui, label| {
             egui::ComboBox::from_id_salt("github_pr_target")
                 .width(ui.available_width() - 8.0)
                 .truncate()
@@ -383,15 +387,16 @@ impl CreatePullRequest {
             self.target = target;
             self.load_target(ui.ctx());
         }
-        self.source.combo(ui, "Your branch:", "github_pr_source");
-        self.base.combo(ui, "Target branch:", "github_pr_base");
-        group(ui, "Pull request data", |ui| {
-            labeled(ui, "Title:", 48.0, |ui, label| {
+        self.source
+            .combo(ui, tr("Your branch:"), "github_pr_source");
+        self.base.combo(ui, tr("Target branch:"), "github_pr_base");
+        group(ui, tr("Pull request data"), |ui| {
+            labeled(ui, tr("Title:"), 48.0, |ui, label| {
                 let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
                 ui.add_sized(size, widgets::text_box(&mut self.title))
                     .labelled_by(label);
             });
-            let label = ui.label("Body:");
+            let label = ui.label(tr("Body:"));
             let height = (ui.ctx().content_rect().height() - 360.0).clamp(48.0, 150.0);
             widgets::scroll_area(
                 ui,
@@ -412,8 +417,8 @@ impl CreatePullRequest {
     }
 
     fn result(ui: &mut Ui, created: &NewPullRequest) {
-        ui.label("Done");
-        ui.add(egui::Label::new(format!("Pull request #{} was created.", created.number)).wrap());
+        ui.label(tr("Done"));
+        ui.add(egui::Label::new(trf("Pull request #{0} was created.", &[&created.number])).wrap());
         if ui.link(&created.url).clicked() {
             open_page(ui.ctx(), &created.url);
         }
@@ -432,7 +437,7 @@ impl CreatePullRequest {
             return out;
         }
         let width = WIDTH.min(ctx.content_rect().width() - 16.0);
-        let (leave, close) = dialogs::dialog(ctx, "github_create_pr", TITLE, width, |ui| {
+        let (leave, close) = dialogs::dialog(ctx, "github_create_pr", tr(TITLE), width, |ui| {
             super::scrolling(ui, |ui| self.body(ui, env))
         });
         out.close = leave || close;
@@ -466,7 +471,7 @@ impl CreatePullRequest {
         ui.horizontal(|ui| {
             if self.created.is_none()
                 && ui
-                    .add_enabled(ready, egui::Button::new("Create").min_size(size))
+                    .add_enabled(ready, egui::Button::new(tr("Create")).min_size(size))
                     .clicked()
             {
                 let ctx = ui.ctx().clone();
@@ -474,9 +479,11 @@ impl CreatePullRequest {
             }
             if self.creating.is_some() {
                 ui.spinner();
-                ui.label("Creating...");
+                ui.label(tr("Creating..."));
             }
-            close = ui.add(egui::Button::new("Close").min_size(size)).clicked();
+            close = ui
+                .add(egui::Button::new(tr("Close")).min_size(size))
+                .clicked();
         });
         close
     }

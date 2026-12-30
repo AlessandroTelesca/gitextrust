@@ -2,6 +2,7 @@
 //! `FormManageWorktree`): what they show and what is typed into them.
 //! [`crate::worktree_ops`] runs git.
 
+use gitext_i18n::{tr, trf};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -129,13 +130,16 @@ impl CreateDialog {
             self.all
                 .iter()
                 .any(|b| b == chosen)
-                .then(|| format!("A branch named '{chosen}' already exists."))
+                .then(|| trf("A branch named '{0}' already exists.", &[&chosen]))
         } else if !self.choices.iter().any(|b| b == chosen) {
-            Some("Choose a local branch that is not checked out here.".to_owned())
+            Some(tr("Choose a local branch that is not checked out here.").to_owned())
         } else {
-            self.taken
-                .get(chosen)
-                .map(|path| format!("'{chosen}' is already checked out in {}.", path.display()))
+            self.taken.get(chosen).map(|path| {
+                trf(
+                    "'{0}' is already checked out in {1}.",
+                    &[&chosen, &path.display()],
+                )
+            })
         }
     }
 
@@ -149,8 +153,10 @@ impl CreateDialog {
             Ok(mut entries) => entries
                 .next()
                 .is_some()
-                .then_some("The directory is not empty."),
-            Err(_) if path.symlink_metadata().is_ok() => Some("Something of that name is there."),
+                .then_some(tr("The directory is not empty.")),
+            Err(_) if path.symlink_metadata().is_ok() => {
+                Some(tr("Something of that name is there."))
+            }
             Err(_) => None,
         }
     }
@@ -181,7 +187,7 @@ impl CreateDialog {
         let ((), close) = dialogs::dialog(
             ctx,
             "create_worktree_dialog",
-            "Create a new worktree",
+            tr("Create a new worktree"),
             CREATE_WIDTH,
             |ui| {
                 if covered || busy {
@@ -202,10 +208,10 @@ impl CreateDialog {
                 if busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Creating the worktree…");
+                        ui.label(tr("Creating the worktree…"));
                     });
                 }
-                let text = "Create the new worktree";
+                let text = tr("Create the new worktree");
                 if default_button(ui, Some(Icon::Worktree), text, 200.0, ready) || (enter && ready)
                 {
                     request = Some(self.request());
@@ -225,14 +231,14 @@ impl CreateDialog {
             field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
         };
         let before = (self.new_branch, self.chosen().to_owned());
-        group(ui, "What to checkout:", |ui| {
+        group(ui, tr("What to checkout:"), |ui| {
             ui.horizontal(|ui| {
                 let radio = ui
                     .allocate_ui(vec2(230.0, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(230.0);
                         let radio = egui::RadioButton::new(
                             !self.new_branch,
-                            "Checkout an existing branch:",
+                            tr("Checkout an existing branch:"),
                         );
                         widgets::with_toggle_border(ui, |ui| {
                             ui.add_enabled(!self.choices.is_empty(), radio)
@@ -248,7 +254,7 @@ impl CreateDialog {
                         ui,
                         &mut self.branch,
                         "worktree_branch",
-                        "Branches",
+                        tr("Branches"),
                         radio.id,
                         width,
                         &self.choices,
@@ -264,10 +270,10 @@ impl CreateDialog {
                 let radio = ui
                     .allocate_ui(vec2(230.0, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(230.0);
-                        widgets::radio(ui, self.new_branch, "Create a new branch:")
+                        widgets::radio(ui, self.new_branch, tr("Create a new branch:"))
                     })
                     .inner
-                    .on_hover_text("From the current commit");
+                    .on_hover_text(tr("From the current commit"));
                 if radio.clicked() {
                     self.new_branch = true;
                 }
@@ -292,24 +298,30 @@ impl CreateDialog {
             self.propose();
         }
         ui.add_space(6.0);
-        let browse = labeled(ui, "New worktree directory:", LABEL_WIDTH, |ui, label| {
-            let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
-            let field = ui
-                .add_sized(
-                    vec2(width, metrics::TEXT_BOX_HEIGHT),
-                    widgets::text_box(&mut self.directory)
-                        .id(egui::Id::unique("worktree_directory")),
-                )
-                .labelled_by(label);
-            // The field shows the start of a long path.
-            let field = field.on_hover_text(&self.directory);
-            if field.changed() {
-                self.edited = true;
-            }
-            enter |= entered(ui, &field);
-            let size = vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT);
-            ui.add_sized(size, egui::Button::new("Browse")).clicked()
-        });
+        let browse = labeled(
+            ui,
+            tr("New worktree directory:"),
+            LABEL_WIDTH,
+            |ui, label| {
+                let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
+                let field = ui
+                    .add_sized(
+                        vec2(width, metrics::TEXT_BOX_HEIGHT),
+                        widgets::text_box(&mut self.directory)
+                            .id(egui::Id::unique("worktree_directory")),
+                    )
+                    .labelled_by(label);
+                // The field shows the start of a long path.
+                let field = field.on_hover_text(&self.directory);
+                if field.changed() {
+                    self.edited = true;
+                }
+                enter |= entered(ui, &field);
+                let size = vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT);
+                ui.add_sized(size, egui::Button::new(tr("Browse")))
+                    .clicked()
+            },
+        );
         self.browsing ^= browse;
         if self.browsing
             && let Some(picked) = self
@@ -425,7 +437,7 @@ impl ManageDialog {
         let ((), close) = dialogs::dialog(
             ctx,
             "manage_worktrees_dialog",
-            "Existing worktrees",
+            tr("Existing worktrees"),
             MANAGE_WIDTH,
             |ui| {
                 if covered {
@@ -446,7 +458,10 @@ impl ManageDialog {
         let at = [0.0, 440.0, 560.0, 750.0];
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (i, title) in ["Path", "State", "Branch", "SHA-1"].iter().enumerate() {
+            for (i, title) in [tr("Path"), tr("State"), tr("Branch"), "SHA-1"]
+                .iter()
+                .enumerate()
+            {
                 let width = at.get(i + 1).map_or(60.0, |next| next - at[i]);
                 ui.allocate_ui(vec2(width, metrics::TEXT_BOX_HEIGHT), |ui| {
                     ui.set_min_width(width);
@@ -457,7 +472,7 @@ impl ManageDialog {
         let mut open = None;
         list_frame(ui, "worktree_list", LIST_HEIGHT, |ui| {
             let Some(worktrees) = &self.worktrees else {
-                ui.label("Reading…");
+                ui.label(tr("Reading…"));
                 return;
             };
             for worktree in worktrees {
@@ -497,21 +512,21 @@ impl ManageDialog {
                 let button = egui::Button::new(text).min_size(size);
                 ui.add_enabled(enabled, button).clicked()
             };
-            if button(ui, "Prune deleted worktrees", prunable) {
+            if button(ui, tr("Prune deleted worktrees"), prunable) {
                 *request = Some(ManageRequest::Prune);
             }
-            if button(ui, "Create...", self.worktrees.is_some()) {
+            if button(ui, tr("Create..."), self.worktrees.is_some()) {
                 *request = Some(ManageRequest::Create);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let open = selected.as_ref().filter(|w| openable(w));
-                if button(ui, "Open selected", open.is_some())
+                if button(ui, tr("Open selected"), open.is_some())
                     && let Some(worktree) = open
                 {
                     *request = Some(ManageRequest::Open(worktree.path.clone()));
                 }
                 let delete = selected.as_ref().filter(|w| removable(w));
-                if button(ui, "Delete selected", delete.is_some())
+                if button(ui, tr("Delete selected"), delete.is_some())
                     && let Some(worktree) = delete
                 {
                     *request = Some(ManageRequest::Delete(worktree.path.clone()));

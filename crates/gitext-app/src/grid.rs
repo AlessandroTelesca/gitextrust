@@ -7,6 +7,7 @@
 //! ([`GridPrefs`]). The avatar and notes columns are not shown (avatars need network access;
 //! notes are off by default). Typing in the grid searches it (GE's `QuickSearchProvider`).
 
+use gitext_i18n::{tr, trf};
 use std::borrow::{Borrow, Cow};
 use std::sync::Arc;
 
@@ -340,7 +341,7 @@ impl GridState {
         } else {
             p.tooltip_text
         };
-        let text = format!("Searching for: {}", self.search.text);
+        let text = trf("Searching for: {0}", &[&self.search.text]);
         let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
         let painter = ui.painter_at(area);
         let galley = painter.layout_no_wrap(text.clone(), font, color);
@@ -390,8 +391,8 @@ fn build_text(column: BuildColumn, build: &BuildInfo) -> String {
 fn build_entries(ui: &mut Ui, build: Option<&BuildInfo>) {
     let Some(build) = build else { return };
     let entries = [
-        ("Open build report", &build.url),
-        ("Open pull request page", &build.pull_request_url),
+        (tr("Open build report"), &build.url),
+        (tr("Open pull request page"), &build.pull_request_url),
     ];
     if entries.iter().all(|(_, url)| url.is_none()) {
         return;
@@ -1148,7 +1149,7 @@ fn show_inner(
             if let Some((_, build)) = &build {
                 let r = ui.interact(build_cell, resp.id.with("build"), Sense::click());
                 r.widget_info(|| {
-                    let text = format!("Build status: {}", build.tooltip_text());
+                    let text = trf("Build status: {0}", &[&build.tooltip_text()]);
                     let role = match build.url {
                         Some(_) => Role::Link,
                         None => Role::Label,
@@ -1225,9 +1226,9 @@ fn show_inner(
         matches!(view.state, crate::repo::LoadState::Finished { .. }) && view.is_filtered();
     if (total == 0 && !filtered_away) || (view.is_loading() && view.graph.cached_count() == 0) {
         let text = match &view.state {
-            crate::repo::LoadState::Loading => "Loading…".to_owned(),
-            crate::repo::LoadState::Finished { .. } => "No commits".to_owned(),
-            crate::repo::LoadState::Failed(e) => format!("Could not load the history: {e}"),
+            crate::repo::LoadState::Loading => tr("Loading…").to_owned(),
+            crate::repo::LoadState::Finished { .. } => tr("No commits").to_owned(),
+            crate::repo::LoadState::Failed(e) => trf("Could not load the history: {0}", &[&e]),
         };
         ui.painter().text(
             area.center_top() + vec2(0.0, 20.0),

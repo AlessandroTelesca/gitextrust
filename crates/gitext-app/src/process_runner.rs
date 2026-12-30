@@ -13,6 +13,7 @@
 //! 4. calls [`cancel`](CommandRunner::cancel) when it gives the command up, and
 //!    [`shutdown`](CommandRunner::shutdown) when the application ends.
 
+use gitext_i18n::trf;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -147,7 +148,7 @@ impl<T: CommandResult> CommandRunner<T> {
             }
             Err(e) => {
                 self.window = None;
-                Err(format!("Cannot start a thread: {e}"))
+                Err(trf("Cannot start a thread: {0}", &[&e]))
             }
         }
     }

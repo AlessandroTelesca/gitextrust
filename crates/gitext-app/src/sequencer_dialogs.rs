@@ -11,6 +11,7 @@ use gitext_git::{
     CherryPickOptions, CommandCache, GitRunner, MergeOptions, ObjectId, RebaseOptions,
     RevertOptions, Revision, TodoList, list_branches, read_revision,
 };
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
@@ -83,7 +84,7 @@ impl DialogData {
         let read = |id: &ObjectId| {
             read_revision(runner, &cache, id, false)
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("Commit {id} does not exist."))
+                .ok_or_else(|| trf("Commit {0} does not exist.", &[&id]))
         };
         let commit = read(&id)?;
         let parents = if commit.parents.len() > 1 {
@@ -183,9 +184,9 @@ impl OpDialog {
             // These draw their own boxes.
             Self::Rebase(d) => return d.show(ctx, covered),
             Self::Todo(d) => return d.show(ctx, covered),
-            Self::Merge(_) => ("merge_dialog", "Merge branches", MERGE_WIDTH),
-            Self::Pick(d) if d.revert => ("revert_dialog", "Revert commit", PICK_WIDTH),
-            Self::Pick(_) => ("cherry_pick_dialog", "Cherry pick commit", PICK_WIDTH),
+            Self::Merge(_) => ("merge_dialog", tr("Merge branches"), MERGE_WIDTH),
+            Self::Pick(d) if d.revert => ("revert_dialog", tr("Revert commit"), PICK_WIDTH),
+            Self::Pick(_) => ("cherry_pick_dialog", tr("Cherry pick commit"), PICK_WIDTH),
         };
         // "Show advanced options" makes the merge dialog taller.
         let (result, close) = dialogs::steady_dialog(ctx, id, title, width, true, |ui| {
@@ -230,14 +231,14 @@ impl MergeDialog {
         const LABEL: f32 = 140.0;
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut submit = false;
-        group(ui, "Merge", |ui| {
+        group(ui, tr("Merge"), |ui| {
             let width = width - 16.0;
-            labeled(ui, "Merge branch", LABEL, |ui, label| {
+            labeled(ui, tr("Merge branch"), LABEL, |ui, label| {
                 let field = combo_box(
                     ui,
                     &mut self.branch,
                     "merge_branch",
-                    "Branch list",
+                    tr("Branch list"),
                     label,
                     width,
                     &self.branches,
@@ -250,8 +251,8 @@ impl MergeDialog {
                 }
                 submit |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
-            labeled(ui, "Into current branch", LABEL, |ui, _| {
-                let name = self.current.as_deref().unwrap_or("(detached HEAD)");
+            labeled(ui, tr("Into current branch"), LABEL, |ui, _| {
+                let name = self.current.as_deref().unwrap_or(tr("(detached HEAD)"));
                 ui.strong(name);
             });
             ui.add_space(4.0);
@@ -259,17 +260,17 @@ impl MergeDialog {
                 ui,
                 &mut self.no_ff,
                 false,
-                "Keep a single branch line if possible (fast forward)",
+                tr("Keep a single branch line if possible (fast forward)"),
             );
             widgets::radio_value(
                 ui,
                 &mut self.no_ff,
                 true,
-                "Always create a new merge commit",
+                tr("Always create a new merge commit"),
             );
-            ui.checkbox(&mut self.no_commit, "Do not commit");
+            ui.checkbox(&mut self.no_commit, tr("Do not commit"));
             if ui
-                .checkbox(&mut self.advanced, "Show advanced options")
+                .checkbox(&mut self.advanced, tr("Show advanced options"))
                 .changed()
                 && !self.advanced
             {
@@ -288,13 +289,13 @@ impl MergeDialog {
         if let Some(error) = self.error {
             error_line(ui, error);
         }
-        submit |= submit_button(ui, "Merge", true, "merge_dialog");
+        submit |= submit_button(ui, tr("Merge"), true, "merge_dialog");
         if !submit {
             return DialogResult::Open;
         }
         let branch = self.branch.trim();
         if branch.is_empty() {
-            self.error = Some("Choose the branch to merge.");
+            self.error = Some(tr("Choose the branch to merge."));
             return DialogResult::Open;
         }
         DialogResult::Submit(Job::Merge(MergeOptions {
@@ -313,15 +314,15 @@ impl MergeDialog {
     fn advanced_options(&mut self, ui: &mut Ui) {
         ui.indent("merge_advanced", |ui| {
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.use_strategy, "Use non-default merge strategy");
+                ui.checkbox(&mut self.use_strategy, tr("Use non-default merge strategy"));
                 ui.add_enabled_ui(self.use_strategy, |ui| {
-                    let label = ui.label("Strategy").id;
+                    let label = ui.label(tr("Strategy")).id;
                     let items = STRATEGIES.map(str::to_owned);
                     combo_box(
                         ui,
                         &mut self.strategy,
                         "merge_strategy",
-                        "Strategy list",
+                        tr("Strategy list"),
                         label,
                         120.0,
                         &items,
@@ -331,21 +332,21 @@ impl MergeDialog {
             // git cannot squash into a merge commit.
             ui.add_enabled(
                 !self.no_ff,
-                egui::Checkbox::new(&mut self.squash, "Squash commits"),
+                egui::Checkbox::new(&mut self.squash, tr("Squash commits")),
             );
-            ui.checkbox(&mut self.unrelated, "Allow unrelated histories");
+            ui.checkbox(&mut self.unrelated, tr("Allow unrelated histories"));
             ui.checkbox(
                 &mut self.autostash,
-                "Stash and reapply local changes (autostash)",
+                tr("Stash and reapply local changes (autostash)"),
             );
             ui.horizontal(|ui| {
-                let label = ui.checkbox(&mut self.add_log, "Add log messages").id;
+                let label = ui.checkbox(&mut self.add_log, tr("Add log messages")).id;
                 ui.add_enabled(self.add_log, DragValue::new(&mut self.log).range(1..=999))
                     .labelled_by(label);
             });
-            ui.checkbox(&mut self.add_message, "Specify merge message");
+            ui.checkbox(&mut self.add_message, tr("Specify merge message"));
             if self.add_message {
-                let label = ui.label("Merge message").id;
+                let label = ui.label(tr("Merge message")).id;
                 ui.add(
                     TextEdit::multiline(&mut self.message)
                         .id(Id::unique("merge_message"))
@@ -366,37 +367,37 @@ pub(crate) fn summary(ui: &mut Ui, commit: &Revision) {
         .inner_margin(Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(format!("Author:  {}", commit.author));
+            ui.label(trf("Author:  {0}", &[&commit.author]));
             let date = fmt::relative_date(fmt::now_unix(), commit.author_time);
-            ui.label(format!("Date:  {date}"));
-            ui.label(format!("Commit hash:  {}", commit.id.to_hex()));
-            ui.add(egui::Label::new(format!("Message:  {}", commit.subject)).truncate());
+            ui.label(trf("Date:  {0}", &[&date]));
+            ui.label(trf("Commit hash:  {0}", &[&commit.id.to_hex()]));
+            ui.add(egui::Label::new(trf("Message:  {0}", &[&commit.subject])).truncate());
         });
 }
 
 impl PickDialog {
     fn show(&mut self, ui: &mut Ui) -> DialogResult {
         ui.label(if self.revert {
-            "Revert this commit:"
+            tr("Revert this commit:")
         } else {
-            "Cherry pick this commit:"
+            tr("Cherry pick this commit:")
         });
         summary(ui, &self.commit);
         if !self.parents.is_empty() {
             self.parent_list(ui);
         }
         ui.add_space(4.0);
-        ui.checkbox(&mut self.make_commit, "Automatically create a commit");
+        ui.checkbox(&mut self.make_commit, tr("Automatically create a commit"));
         if !self.revert {
             ui.checkbox(
                 &mut self.reference,
-                "Add commit reference to commit message",
+                tr("Add commit reference to commit message"),
             );
         }
         let text = if self.revert {
-            "Revert this commit"
+            tr("Revert this commit")
         } else {
-            "Cherry pick"
+            tr("Cherry pick")
         };
         let mut abort = false;
         ui.add_space(8.0);
@@ -409,7 +410,9 @@ impl PickDialog {
                     metrics::DIALOG_BUTTON_HEIGHT,
                 );
                 // GE's cancel button is named "Abort".
-                abort = ui.add(egui::Button::new("Abort").min_size(size)).clicked();
+                abort = ui
+                    .add(egui::Button::new(tr("Abort")).min_size(size))
+                    .clicked();
                 let response = ui.add(egui::Button::new(text).min_size(size));
                 dialogs::default_focus(ui, &response, "pick_dialog");
                 response.clicked()
@@ -441,7 +444,7 @@ impl PickDialog {
 
     fn parent_list(&mut self, ui: &mut Ui) {
         ui.add_space(4.0);
-        ui.label("This commit is a merge, select parent:");
+        ui.label(tr("This commit is a merge, select parent:"));
         widgets::scroll_area(ui, ScrollArea::vertical().max_height(90.0), |ui| {
             for (i, parent) in self.parents.iter().enumerate() {
                 let date = fmt::relative_date(fmt::now_unix(), parent.commit_time);

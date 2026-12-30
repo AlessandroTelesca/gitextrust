@@ -6,6 +6,7 @@
 //! need GE's option, are not ticked by it and are named in the question; a remote branch is
 //! deleted with a lease; and the ids are shown afterwards, to restore a branch by.
 
+use gitext_i18n::{tr, trf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{Align, Context, Layout, ScrollArea, Ui, vec2};
@@ -143,11 +144,11 @@ fn form(ui: &mut Ui, prefs: &mut DeletePrefs, remotes: &[String]) -> bool {
         field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
     let mut enter = false;
-    let caption = "Delete branches older than x days";
+    let caption = tr("Delete branches older than x days");
     labeled(ui, caption, CAPTION, |ui, label| {
         enter |= super::number(ui, &mut prefs.days, label);
     });
-    let caption = "Delete branches fully merged into branch";
+    let caption = tr("Delete branches fully merged into branch");
     labeled(ui, caption, CAPTION, |ui, label| {
         let size = vec2(field_width(ui), metrics::TEXT_BOX_HEIGHT);
         let field = ui
@@ -158,20 +159,20 @@ fn form(ui: &mut Ui, prefs: &mut DeletePrefs, remotes: &[String]) -> bool {
     let field = ticked_field(
         ui,
         &mut prefs.from_remote,
-        "Delete remote branches from",
+        tr("Delete remote branches from"),
         &mut prefs.remote,
-        "Remote name",
+        tr("Remote name"),
     );
     enter |= entered(ui, &field);
     if !remotes.is_empty() {
-        field.on_hover_text(format!("Remotes: {}", remotes.join(", ")));
+        field.on_hover_text(trf("Remotes: {0}", &[&remotes.join(", ")]));
     }
     let field = ticked_field(
         ui,
         &mut prefs.use_regex,
-        "Use regex to filter branches",
+        tr("Use regex to filter branches"),
         &mut prefs.regex,
-        "Regular expression",
+        tr("Regular expression"),
     );
     enter |= entered(ui, &field);
     let under_the_fields = ui.available_width() >= CAPTION + FIELD;
@@ -179,14 +180,14 @@ fn form(ui: &mut Ui, prefs: &mut DeletePrefs, remotes: &[String]) -> bool {
         if under_the_fields {
             ui.add_space(CAPTION);
         }
-        ui.checkbox(&mut prefs.ignore_case, "Case insensitive");
-        ui.checkbox(&mut prefs.does_not_match, "Does not match");
+        ui.checkbox(&mut prefs.ignore_case, tr("Case insensitive"));
+        ui.checkbox(&mut prefs.does_not_match, tr("Does not match"));
     });
-    ui.checkbox(&mut prefs.include_unmerged, "Include unmerged branches");
+    ui.checkbox(&mut prefs.include_unmerged, tr("Include unmerged branches"));
     if prefs.include_unmerged {
         error_line(
             ui,
-            "Deleting unmerged branches will result in dangling commits. Use with caution!",
+            tr("Deleting unmerged branches will result in dangling commits. Use with caution!"),
         );
     }
     enter
@@ -194,7 +195,7 @@ fn form(ui: &mut Ui, prefs: &mut DeletePrefs, remotes: &[String]) -> bool {
 
 pub(super) fn settings(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
     let mut enter = false;
-    group(ui, "Delete obsolete branches", |ui| {
+    group(ui, tr("Delete obsolete branches"), |ui| {
         enter = form(ui, &mut settings.delete_branches, &[]);
     });
     enter
@@ -234,7 +235,7 @@ fn name_filter(form: &DeletePrefs) -> Result<Option<Regex>, String> {
         .case_insensitive(form.ignore_case)
         .build()
         .map(Some)
-        .map_err(|e| format!("Invalid regular expression:\n{e}"))
+        .map_err(|e| trf("Invalid regular expression:\n{0}", &[&e]))
 }
 
 fn query(form: &DeletePrefs) -> UnusedQuery {
@@ -351,9 +352,9 @@ fn delete(
 fn report(query: &UnusedQuery, done: &Deleted) -> String {
     let count = done.deleted.len();
     let plural = if count == 1 { "" } else { "es" };
-    let mut text = format!("Deleted {count} branch{plural}.");
+    let mut text = trf("Deleted {0} branch{1}.", &[&count, &plural]);
     if !done.deleted.is_empty() {
-        text += " To restore one:\n";
+        text += tr(" To restore one:\n");
         for branch in &done.deleted {
             let id = branch.id.to_hex();
             text += "\n";
@@ -368,7 +369,7 @@ fn report(query: &UnusedQuery, done: &Deleted) -> String {
         }
     }
     if !done.kept.is_empty() {
-        text += "\n\nKept:";
+        text += tr("\n\nKept:");
         for (name, why) in &done.kept {
             text += &format!("\n{name}: {why}");
         }
@@ -434,9 +435,9 @@ impl DeleteWindow {
         let wake = self.target.wake.clone();
         // A push has a window, for its output and Abort.
         let window = query.remote.as_ref().map(|remote| Window {
-            title: "Delete branches".to_owned(),
+            title: tr("Delete branches").to_owned(),
             command: format!("git push --force-with-lease {remote} --delete"),
-            aborted_text: "Aborted. Branches that are already deleted stay deleted.",
+            aborted_text: tr("Aborted. Branches that are already deleted stay deleted."),
         });
         let started = self.job.start(
             "git-delete-branches",
@@ -477,15 +478,15 @@ impl DeleteWindow {
                 let any = !self.rows.is_empty();
                 let header = ui.add_enabled(any, egui::Checkbox::without_text(&mut all));
                 ui.ctx()
-                    .accesskit_node_builder(header.id, |node| node.set_label("Select all"));
+                    .accesskit_node_builder(header.id, |node| node.set_label(tr("Select all")));
                 if header.changed() {
                     for row in &mut self.rows {
                         row.ticked = all;
                     }
                 }
-                ui.strong("Name");
+                ui.strong(tr("Name"));
             });
-            let names = ["Last activity", "Last author", "Last message"];
+            let names = [tr("Last activity"), tr("Last author"), tr("Last message")];
             for (width, name) in WIDTHS[1..].iter().zip(names) {
                 cell(ui, *width, |ui| {
                     ui.strong(name);
@@ -524,10 +525,10 @@ impl DeleteWindow {
             return;
         };
         let text = if confirm.dangerous {
-            format!(
-                "DANGEROUS ACTION!\nBranches will be deleted on the remote '{}'. This can not \
+            trf(
+                "DANGEROUS ACTION!\nBranches will be deleted on the remote '{0}'. This can not \
                  be undone.\nAre you sure you want to continue?",
-                confirm.query.remote.as_deref().unwrap_or_default()
+                &[&confirm.query.remote.as_deref().unwrap_or_default()],
             )
         } else {
             let names = |unmerged: bool| -> String {
@@ -535,23 +536,24 @@ impl DeleteWindow {
                 let of = branches.filter(|b| !unmerged || !b.merged);
                 of.map(|b| format!("\n{}", b.name)).collect()
             };
-            let mut text = format!(
-                "Are you sure to delete {} selected branches?\n{}",
-                confirm.branches.len(),
-                names(false)
+            let mut text = trf(
+                "Are you sure to delete {0} selected branches?\n{1}",
+                &[&confirm.branches.len(), &names(false)],
             );
             let unmerged = names(true);
             if !unmerged.is_empty() {
                 let into = &confirm.query.reference;
                 let into = if into.is_empty() { "HEAD" } else { into };
-                text += &format!(
-                    "\n\nNOT merged into {into}, their commits are left dangling:{unmerged}"
+                text += &trf(
+                    "\n\nNOT merged into {0}, their commits are left dangling:{1}",
+                    &[&into, &unmerged],
                 );
             }
             text
         };
-        let buttons = [("Yes", true), ("No", true)];
-        let Some(answer) = dialogs::choose(ctx, "Delete", &text, Icon::Warning, None, &buttons, 1)
+        let buttons = [(tr("Yes"), true), (tr("No"), true)];
+        let Some(answer) =
+            dialogs::choose(ctx, tr("Delete"), &text, Icon::Warning, None, &buttons, 1)
         else {
             return;
         };
@@ -622,7 +624,7 @@ impl PluginWindow for DeleteWindow {
 
     fn show(&mut self, ctx: &Context, keep_open: bool) -> Outcome {
         let mut outcome = Outcome::default();
-        let title = PluginId::DeleteUnusedBranches.plugin().name;
+        let title = tr(PluginId::DeleteUnusedBranches.plugin().name);
         let width = (ctx.content_rect().width() - 40.0).min(740.0);
         // What the fields, the buttons and a margin leave of the window.
         let height = (ctx.content_rect().height() - 420.0).clamp(80.0, 300.0);
@@ -630,19 +632,19 @@ impl PluginWindow for DeleteWindow {
         let mut delete = false;
         let ((), close) = dialogs::dialog(ctx, "delete_branches", title, width, |ui| {
             let unmerged = if self.form.include_unmerged {
-                ", unmerged ones only if you tick them"
+                tr(", unmerged ones only if you tick them")
             } else {
                 ""
             };
-            ui.label(format!(
-                "Choose branches to delete. Only branches that are fully merged in '{}' will be \
-                 deleted{unmerged}.",
-                self.form.merged_into
+            ui.label(trf(
+                "Choose branches to delete. Only branches that are fully merged in '{0}' will be \
+                 deleted{1}.",
+                &[&self.form.merged_into, &unmerged],
             ));
             let busy = self.job.is_running();
             ui.add_enabled_ui(!busy, |ui| {
                 search |= form(ui, &mut self.form, &self.remotes);
-                search |= ui.button("Search branches").clicked();
+                search |= ui.button(tr("Search branches")).clicked();
             });
             // What is listed is what the fields say.
             if self.listed.as_ref().is_some_and(|l| l.form != self.form) {
@@ -659,18 +661,18 @@ impl PluginWindow for DeleteWindow {
             ui.separator();
             let ticked = self.rows.iter().filter(|r| r.ticked).count();
             ui.label(if busy && self.deleting {
-                "Deleting branches...".to_owned()
+                tr("Deleting branches...").to_owned()
             } else if busy {
-                "Loading...".to_owned()
+                tr("Loading...").to_owned()
             } else if self.listed.is_none() {
-                "Press 'Search branches' to search for branches to delete.".to_owned()
+                tr("Press 'Search branches' to search for branches to delete.").to_owned()
             } else {
                 format!("{ticked}/{} branches selected.", self.rows.len())
             });
             ui.horizontal(|ui| {
                 let size = vec2(90.0, metrics::DIALOG_BUTTON_HEIGHT);
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Settings").min_size(size))
+                    .add_enabled(!busy, egui::Button::new(tr("Settings")).min_size(size))
                     .clicked()
                 {
                     outcome.close = true;
@@ -678,9 +680,9 @@ impl PluginWindow for DeleteWindow {
                         PluginId::DeleteUnusedBranches,
                     )));
                 }
-                let button = egui::Button::new("Delete").min_size(size);
+                let button = egui::Button::new(tr("Delete")).min_size(size);
                 delete = ui.add_enabled(!busy && ticked > 0, button).clicked();
-                let button = egui::Button::new("Close").min_size(size);
+                let button = egui::Button::new(tr("Close")).min_size(size);
                 if ui.add_enabled(!self.deleting, button).clicked() {
                     outcome.close = true;
                 }

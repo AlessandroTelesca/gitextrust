@@ -1,6 +1,7 @@
 //! The tab strip, and the Commit / Diff / File tree / Build Report pages below the grid.
 
 use egui::{Color32, Panel, Rect, Response, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
+use gitext_i18n::tr;
 use gitext_ui::theme::{icon_tint, metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
@@ -153,10 +154,10 @@ pub(crate) fn join_tab(ui: &Ui, slot: Rect) {
 /// commit no Build Report tab.
 pub(super) fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let pages = [
-        (Tab::Commit, Icon::CommitSummary, "Commit"),
-        (Tab::Diff, Icon::Diff, "Diff"),
-        (Tab::FileTree, Icon::FileTree, "File tree"),
-        (Tab::BuildReport, Icon::Information, "Build Report"),
+        (Tab::Commit, Icon::CommitSummary, tr("Commit")),
+        (Tab::Diff, Icon::Diff, tr("Diff")),
+        (Tab::FileTree, Icon::FileTree, tr("File tree")),
+        (Tab::BuildReport, Icon::Information, tr("Build Report")),
     ];
     let below = app.layout.commit_info == CommitInfoPosition::Below;
     let build = app

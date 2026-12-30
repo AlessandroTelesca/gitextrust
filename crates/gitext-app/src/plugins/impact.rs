@@ -6,6 +6,7 @@
 //! block is `ln(lines)^1.5 * 4` high and the highest column fills 90 % of the window. A week
 //! starts on Monday (GE takes the locale's first day).
 
+use gitext_i18n::{tr, trf};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -507,20 +508,21 @@ impl ImpactWindow {
                     Stroke::new(1.0, p.border),
                     egui::StrokeKind::Inside,
                 );
-                ui.label(format!(
-                    "{} ({} Commits, {} Changed Lines)",
-                    author.name, author.commits, author.changed
+                ui.label(trf(
+                    "{0} ({1} Commits, {2} Changed Lines)",
+                    &[&author.name, &author.commits, &author.changed],
                 ));
             }
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
                 ui.add_space(8.0);
-                let tick = egui::Checkbox::new(&mut self.with_submodules, "Including submodules");
+                let tick =
+                    egui::Checkbox::new(&mut self.with_submodules, tr("Including submodules"));
                 if ui.add_enabled(!self.bare, tick).changed() {
                     self.include_submodules();
                 }
                 if self.is_reading() {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr("Cancel")).clicked() {
                         self.cancel();
                         self.main.stopped = true;
                         self.submodules.stopped = true;
@@ -533,17 +535,18 @@ impl ImpactWindow {
                     };
                     let (done, total) = (source.commits.len(), source.total);
                     let part = done as f32 / total.max(1) as f32;
-                    ui.label(format!(
-                        "Loading... {} of {} commits",
-                        grouped(done as u64),
-                        grouped(total as u64)
+                    ui.label(trf(
+                        "Loading... {0} of {1} commits",
+                        &[&grouped(done as u64), &grouped(total as u64)],
                     ));
                     ui.add(ProgressBar::new(part).desired_width(120.0));
                 } else if self.main.stopped && !self.main.finished {
-                    ui.label(format!(
-                        "Cancelled: the newest {} of {} commits.",
-                        grouped(self.main.commits.len() as u64),
-                        grouped(self.main.total as u64)
+                    ui.label(trf(
+                        "Cancelled: the newest {0} of {1} commits.",
+                        &[
+                            &grouped(self.main.commits.len() as u64),
+                            &grouped(self.main.total as u64),
+                        ],
                     ));
                 }
             });
@@ -562,10 +565,9 @@ impl ImpactWindow {
             let layout = &self.layout;
             let width = layout.width().max(ui.available_width());
             let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            let summary = format!(
-                "Impact graph: {} authors, {} weeks",
-                self.graph.authors.len(),
-                layout.weeks.len()
+            let summary = trf(
+                "Impact graph: {0} authors, {1} weeks",
+                &[&self.graph.authors.len(), &layout.weeks.len()],
             );
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Image, true, summary.clone())
@@ -594,9 +596,9 @@ impl ImpactWindow {
         }
         if self.layout.weeks.is_empty() {
             ui.label(if self.is_reading() {
-                "Loading..."
+                tr("Loading...")
             } else {
-                "No commits."
+                tr("No commits.")
             });
             return;
         }

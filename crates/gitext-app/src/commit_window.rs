@@ -12,6 +12,7 @@
 
 mod actions;
 
+use gitext_i18n::{tr, trf};
 use std::collections::{BTreeSet, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -484,7 +485,7 @@ fn perform_on_lines(
 ) -> Written {
     let result = match is_current(runner, side, diff) {
         Ok(true) => command(runner, diff, lines).map(drop),
-        Ok(false) => return Written::Problem(title, STALE_DIFF.to_owned()),
+        Ok(false) => return Written::Problem(title, tr(STALE_DIFF).to_owned()),
         Err(e) => Err(e),
     };
     match result {
@@ -540,9 +541,9 @@ fn perform(runner: &GitRunner, write: Write) -> Written {
                 unresolved_among(runner, &paths)
             };
             match marked {
-                Ok(marked) if marked.is_empty() => ("Stage", stage_paths(runner, &paths)),
+                Ok(marked) if marked.is_empty() => (tr("Stage"), stage_paths(runner, &paths)),
                 Ok(marked) => return Written::ConflictMarkers { paths, marked },
-                Err(e) => ("Stage", Err(e)),
+                Err(e) => (tr("Stage"), Err(e)),
             }
         }
         Write::Unstage { paths, confirmed } => {
@@ -552,21 +553,21 @@ fn perform(runner: &GitRunner, write: Write) -> Written {
                 unmerged_among(runner, &paths)
             };
             match conflicted {
-                Ok(c) if c.is_empty() => ("Unstage", unstage_paths(runner, &paths)),
+                Ok(c) if c.is_empty() => (tr("Unstage"), unstage_paths(runner, &paths)),
                 Ok(conflicted) => return Written::ConflictedUnstage { paths, conflicted },
-                Err(e) => ("Unstage", Err(e)),
+                Err(e) => (tr("Unstage"), Err(e)),
             }
         }
         Write::StageLines(diff, lines) => {
-            let title = "Stage selected lines";
+            let title = tr("Stage selected lines");
             return perform_on_lines(runner, title, Side::Unstaged, stage_lines, &diff, &lines);
         }
         Write::UnstageLines(diff, lines) => {
-            let title = "Unstage selected lines";
+            let title = tr("Unstage selected lines");
             return perform_on_lines(runner, title, Side::Staged, unstage_lines, &diff, &lines);
         }
         Write::ResetLines(diff, lines) => {
-            let title = "Reset selected lines";
+            let title = tr("Reset selected lines");
             let command = reset_lines_worktree;
             return perform_on_lines(runner, title, Side::Unstaged, command, &diff, &lines);
         }
@@ -578,13 +579,13 @@ fn perform(runner: &GitRunner, write: Write) -> Written {
         Write::SoftReset => {
             return match gitext_git::reset(runner, "HEAD~1", ResetMode::Soft) {
                 Ok(_) => Written::SoftReset,
-                Err(e) => Written::Problem("Reset soft", error_text(e)),
+                Err(e) => Written::Problem(tr("Reset soft"), error_text(e)),
             };
         }
         Write::Commit(options) => {
             return match commit(runner, &options) {
                 Ok(_) => Written::Committed,
-                Err(e) => Written::Problem("Commit failed", error_text(e)),
+                Err(e) => Written::Problem(tr("Commit failed"), error_text(e)),
             };
         }
     };
@@ -610,7 +611,7 @@ pub(crate) fn reset_files(
     let report = unstaged.and_then(|()| reset_paths_worktree(runner, &paths, delete_new));
     let report = match report {
         Ok(report) => report,
-        Err(e) => return Written::Problem("Reset changes", error_text(e)),
+        Err(e) => return Written::Problem(tr("Reset changes"), error_text(e)),
     };
     // New files that were to be kept are no surprise.
     let kept =
@@ -624,8 +625,8 @@ pub(crate) fn reset_files(
     if skipped.is_empty() {
         Written::Done
     } else {
-        let text = format!("These files were not reset:\n\n{}", skipped.join("\n"));
-        Written::Problem("Reset changes", text)
+        let text = trf("These files were not reset:\n\n{0}", &[&skipped.join("\n")]);
+        Written::Problem(tr("Reset changes"), text)
     }
 }
 
@@ -754,7 +755,7 @@ impl CommitWindow {
         if let Err(e) = spawned {
             self.busy = None;
             self.reading_diff = false;
-            self.inform("Error", e.to_string(), Icon::Warning);
+            self.inform(tr("Error"), e.to_string(), Icon::Warning);
         }
     }
 
@@ -876,10 +877,10 @@ impl CommitWindow {
                 Event::Generated(generated) => match generated {
                     Ok(Some(message)) => self.offer_message(message),
                     Ok(None) => {
-                        let text = "No staged submodule moved from one commit to another.";
-                        self.inform("Commit message", text.to_owned(), Icon::Information);
+                        let text = tr("No staged submodule moved from one commit to another.");
+                        self.inform(tr("Commit message"), text.to_owned(), Icon::Information);
                     }
-                    Err(e) => self.inform("Commit message", e, Icon::Warning),
+                    Err(e) => self.inform(tr("Commit message"), e, Icon::Warning),
                 },
             }
             // Asked for while the command that just ended was running.
@@ -914,7 +915,7 @@ impl CommitWindow {
         self.message_files = Some((opening.message_file, opening.merge_file));
         match opening.template {
             Ok(template) => self.template = template.filter(|t| !t.is_empty()),
-            Err(e) => self.inform("Template could not be loaded", e, Icon::Warning),
+            Err(e) => self.inform(tr("Template could not be loaded"), e, Icon::Warning),
         }
         // Unless something was typed while git was read.
         if !self.message.is_empty() {
@@ -1399,12 +1400,14 @@ impl CommitWindow {
             return;
         };
         if status.has_conflicts() {
-            let text = "There are unresolved merge conflicts, solve merge conflicts before \
-                        committing.";
-            self.inform("Merge conflicts", text.to_owned(), Icon::Warning);
+            let text = tr(
+                "There are unresolved merge conflicts, solve merge conflicts before \
+                        committing.",
+            );
+            self.inform(tr("Merge conflicts"), text.to_owned(), Icon::Warning);
         } else if self.message.trim().is_empty() || Some(&self.message) == self.template.as_ref() {
-            let text = "Please enter commit message".to_owned();
-            self.inform("Commit message", text, Icon::Information);
+            let text = tr("Please enter commit message").to_owned();
+            self.inform(tr("Commit message"), text, Icon::Information);
         } else {
             let found = commit_templates::violations(
                 &self.message,
@@ -1414,7 +1417,7 @@ impl CommitWindow {
             if found.is_empty() {
                 self.commit_checked();
             } else {
-                let text = format!("{}\n\nDo you want to continue?", found.join("\n\n"));
+                let text = trf("{0}\n\nDo you want to continue?", &[&found.join("\n\n")]);
                 self.prompt = Some(Prompt::Validation(text));
             }
         }
@@ -1464,10 +1467,10 @@ impl CommitWindow {
         let branch = self.snapshot.as_ref().and_then(|s| s.status.as_ref().ok());
         match branch {
             Some(status) => {
-                let branch = status.branch.head.as_deref().unwrap_or("(no branch)");
-                format!("Commit to {branch} ({path})")
+                let branch = status.branch.head.as_deref().unwrap_or(tr("(no branch)"));
+                trf("Commit to {0} ({1})", &[&branch, &path])
             }
-            None => format!("Commit ({path})"),
+            None => trf("Commit ({0})", &[&path]),
         }
     }
 
@@ -1486,7 +1489,7 @@ impl CommitWindow {
         let upstream = status.branch.upstream.as_deref();
         Some((
             status.branch.head.as_deref()?,
-            upstream.unwrap_or("(remote not configured)"),
+            upstream.unwrap_or(tr("(remote not configured)")),
         ))
     }
 

@@ -4,6 +4,7 @@
 //! The push, branch and reset dialogs are those of the main window, run by controllers of this
 //! window's own so that they lie over it.
 
+use gitext_i18n::{tr, trf};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -157,7 +158,7 @@ impl CommitWindow {
                 let dialog = IgnoreDialog::new(self.runner.clone(), file, patterns);
                 self.sessions.ignore = Some(Box::new(dialog));
             }
-            Err(e) => self.say("Error", e, Icon::Warning),
+            Err(e) => self.say(tr("Error"), e, Icon::Warning),
         }
     }
 
@@ -221,11 +222,11 @@ impl CommitWindow {
             s.status.is_ok() && !s.merging && self.entries.iter().all(Vec::is_empty)
         });
         if (self.amend || self.soft_reset) && self.prefs.force_push_when_amend {
-            ("Commit & force push", false)
+            (tr("Commit & force push"), false)
         } else if nothing && !self.amend && !self.soft_reset {
-            ("Push", true)
+            (tr("Push"), true)
         } else {
-            ("Commit & push", false)
+            (tr("Commit & push"), false)
         }
     }
 
@@ -271,8 +272,8 @@ impl CommitWindow {
             self.stage_in_superproject_now();
             self.close_after_commit();
         } else {
-            let text = "The commit was made, but it was not pushed.".to_owned();
-            self.say("Commit & push", text, Icon::Warning);
+            let text = tr("The commit was made, but it was not pushed.").to_owned();
+            self.say(tr("Commit & push"), text, Icon::Warning);
         }
     }
 
@@ -306,9 +307,15 @@ impl CommitWindow {
             self.branch_command(BranchCommand::Delete { names });
         }
         if out.manage.is_some() {
-            let text = "Add or change remotes with \"Remote repositories...\" in the Repository \
-                        menu of the main window.";
-            self.say("Remote repositories", text.to_owned(), Icon::Information);
+            let text = tr(
+                "Add or change remotes with \"Remote repositories...\" in the Repository \
+                        menu of the main window.",
+            );
+            self.say(
+                tr("Remote repositories"),
+                text.to_owned(),
+                Icon::Information,
+            );
         }
     }
 
@@ -388,8 +395,8 @@ impl CommitWindow {
                 submodule_ops::ask(&ctx, done);
             });
         if let Err(e) = spawned {
-            let text = format!("Cannot start a thread: {e}");
-            self.say("Stage in superproject", text, Icon::Warning);
+            let text = trf("Cannot start a thread: {0}", &[&e]);
+            self.say(tr("Stage in superproject"), text, Icon::Warning);
         }
     }
 

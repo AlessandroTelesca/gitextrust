@@ -1,6 +1,7 @@
 //! The main area: the start page, or left panel, revision grid and tabs.
 
 use egui::{Align, Layout, Panel, PanelState, Rect, RichText, Ui, UiBuilder, pos2, vec2};
+use gitext_i18n::trf;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
@@ -35,10 +36,11 @@ fn split_fraction_key() -> egui::Id {
 /// not complete. GE has no status bar (`lblStatus IsVisible="False"`, `FormBrowse.axaml:480`).
 fn load_note(ui: &mut Ui, view: &RepoView) {
     let text = match &view.state {
-        LoadState::Loading => format!("Loading… {} commits", view.commit_count()),
-        LoadState::Failed(e) => {
-            format!("Loading failed after {} commits: {e}", view.commit_count())
-        }
+        LoadState::Loading => trf("Loading… {0} commits", &[&view.commit_count()]),
+        LoadState::Failed(e) => trf(
+            "Loading failed after {0} commits: {1}",
+            &[&view.commit_count(), &e],
+        ),
         LoadState::Finished { .. } => return,
     };
     let rect = ui.max_rect().shrink2(vec2(24.0, 4.0));

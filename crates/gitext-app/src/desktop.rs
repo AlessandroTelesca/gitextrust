@@ -5,6 +5,7 @@
 //! this one (Ctrl+C in the terminal it came from) leaves it alone; a thread waits for it, so it
 //! leaves no zombie; and it does not get what only the git processes of this program are for.
 
+use gitext_i18n::trf;
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
@@ -154,7 +155,7 @@ impl Host for System {
                     && !status.success()
                     && started.elapsed() < STARTING
                 {
-                    failed(format!("{program} failed ({status})."));
+                    failed(trf("{0} failed ({1}).", &[&program, &status]));
                 }
             })?;
         Ok(())

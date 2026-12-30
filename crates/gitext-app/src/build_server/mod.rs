@@ -20,6 +20,7 @@ mod tests;
 mod watcher;
 mod xml;
 
+use gitext_i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -134,21 +135,22 @@ impl BuildServers {
     fn store_login(&mut self, ctx: &Context, git: GitRunner, place: Place, login: Login) {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new()
-            .name("build-server-login".into())
-            .spawn(move || {
-                let note = match login::store(&git, &place, &login) {
+        let spawned =
+            std::thread::Builder::new()
+                .name("build-server-login".into())
+                .spawn(move || {
+                    let note = match login::store(&git, &place, &login) {
                     Ok(true) => None,
                     Ok(false) => Some(
-                        "No git credential helper is configured: the login is kept for this \
-                         run only."
+                        tr("No git credential helper is configured: the login is kept for this \
+                         run only.")
                             .to_owned(),
                     ),
-                    Err(e) => Some(format!("The login could not be stored: {e}")),
+                    Err(e) => Some(trf("The login could not be stored: {0}", &[&e])),
                 };
-                let _ = tx.send(note);
-                ctx.request_repaint_of(ViewportId::ROOT);
-            });
+                    let _ = tx.send(note);
+                    ctx.request_repaint_of(ViewportId::ROOT);
+                });
         if spawned.is_ok() {
             self.storing.push(rx);
         }
@@ -160,7 +162,7 @@ impl BuildServers {
 pub(crate) fn notice(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<crate::Action>) {
     let Some(repo) = &app.builds.repo else { return };
     let message = match (&repo.error, &repo.note) {
-        (Some(error), _) => format!("Build status: {error}"),
+        (Some(error), _) => trf("Build status: {0}", &[&error]),
         (None, Some(note)) => note.clone(),
         (None, None) => return,
     };
@@ -187,15 +189,15 @@ pub(crate) fn notice(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<crate::Acti
                             ui.add(egui::Label::new(text).truncate())
                                 .on_hover_text(&message);
                         });
-                        if repo.refused && ui.button("Credentials...").clicked() {
+                        if repo.refused && ui.button(tr("Credentials...")).clicked() {
                             actions.push(crate::Action::Build(BuildCommand::Credentials));
                         }
-                        let close = ui.button("✖").on_hover_text("Hide this message");
+                        let close = ui.button("✖").on_hover_text(tr("Hide this message"));
                         close.widget_info(|| {
                             egui::WidgetInfo::labeled(
                                 egui::Role::Button,
                                 true,
-                                "Hide the build server message",
+                                tr("Hide the build server message"),
                             )
                         });
                         if close.clicked() {
@@ -424,7 +426,7 @@ impl GitExtApp {
             BuildCommand::Dismiss => {
                 if let Some(repo) = &mut self.builds.repo {
                     repo.dismissed = match (&repo.error, &repo.note) {
-                        (Some(error), _) => Some(format!("Build status: {error}")),
+                        (Some(error), _) => Some(trf("Build status: {0}", &[&error])),
                         (None, note) => note.clone(),
                     };
                 }
@@ -463,7 +465,7 @@ impl GitExtApp {
         if let Some(dir) = dir
             && let Err(e) = repo.settings.store(&before, &dir, &repo.common_dir)
         {
-            repo.note = Some(format!("The build server settings cannot be saved: {e}"));
+            repo.note = Some(trf("The build server settings cannot be saved: {0}", &[&e]));
         }
         // Start over with it.
         repo.watcher = None;

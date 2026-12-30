@@ -7,6 +7,7 @@ use egui::{
     ScrollArea, Stroke, TextEdit, Ui, vec2,
 };
 use gitext_git::{CreateTag, ForceMode, ObjectId, TagDetails, TagKind};
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
@@ -122,7 +123,7 @@ impl CreateDialog {
     fn name_error(&self) -> Option<&str> {
         let name = self.name.trim();
         if name.is_empty() {
-            return Some("Enter tag name.");
+            return Some(tr("Enter tag name."));
         }
         // "Force" moves a tag that is there.
         if self.force && self.tags.iter().any(|t| t == name) {
@@ -155,7 +156,7 @@ impl CreateDialog {
     fn show(&mut self, ui: &mut Ui, repo: Option<&RepoView>, enter: bool) -> TagResult {
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut submit = enter;
-        let field = labeled(ui, "Tag name", LABEL, |ui, label| {
+        let field = labeled(ui, tr("Tag name"), LABEL, |ui, label| {
             ui.add_sized(
                 vec2(width, metrics::TEXT_BOX_HEIGHT),
                 widgets::text_box(&mut self.name).id(Id::unique("create_tag_name")),
@@ -166,28 +167,28 @@ impl CreateDialog {
             field.request_focus();
         }
         submit |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        labeled(ui, "Create tag at this revision", LABEL, |ui, label| {
+        labeled(ui, tr("Create tag at this revision"), LABEL, |ui, label| {
             ui.add_sized(
                 vec2(width - 70.0, metrics::TEXT_BOX_HEIGHT),
                 widgets::text_box(&mut self.revision),
             )
             .labelled_by(label);
-            ui.checkbox(&mut self.force, "Force")
-                .on_hover_text("Move the tag if it exists");
+            ui.checkbox(&mut self.force, tr("Force"))
+                .on_hover_text(tr("Move the tag if it exists"));
         });
         let commit = summary_commit(repo, &self.revision, self.preset.as_ref());
         commit_summary(ui, repo, commit);
         labeled(ui, "", LABEL, |ui, _| match &self.remote {
             Some(remote) => {
-                ui.checkbox(&mut self.push, format!("Push tag to '{remote}'"));
+                ui.checkbox(&mut self.push, trf("Push tag to '{0}'", &[&remote]));
             }
             None => {
-                ui.add_enabled(false, egui::Checkbox::new(&mut self.push, "Push tag"))
-                    .on_disabled_hover_text("The repository has no remote");
+                ui.add_enabled(false, egui::Checkbox::new(&mut self.push, tr("Push tag")))
+                    .on_disabled_hover_text(tr("The repository has no remote"));
             }
         });
-        labeled(ui, "Type of tag", LABEL, |ui, label| {
-            let items = Kind::ALL.map(|(_, text)| text.to_owned());
+        labeled(ui, tr("Type of tag"), LABEL, |ui, label| {
+            let items = Kind::ALL.map(|(_, text)| tr(text).to_owned());
             let (response, picked) = DropDown {
                 id: ui.make_persistent_id("create_tag_kind"),
                 size: vec2(width, metrics::TEXT_BOX_HEIGHT),
@@ -202,7 +203,7 @@ impl CreateDialog {
                 self.kind = Kind::ALL[i].0;
             }
         });
-        labeled(ui, "Specific Key Id", LABEL, |ui, label| {
+        labeled(ui, tr("Specific Key Id"), LABEL, |ui, label| {
             ui.add_enabled_ui(self.kind == Kind::SignWithKey, |ui| {
                 ui.add_sized(
                     vec2(width, metrics::TEXT_BOX_HEIGHT),
@@ -211,7 +212,7 @@ impl CreateDialog {
                 .labelled_by(label);
             });
         });
-        let label = ui.label("Message");
+        let label = ui.label(tr("Message"));
         ui.add_enabled(
             self.kind != Kind::Lightweight,
             TextEdit::multiline(&mut self.message)
@@ -221,7 +222,7 @@ impl CreateDialog {
         .labelled_by(label.id);
         error_slot(ui, self.name_error());
         let enabled = self.name_error().is_none();
-        submit |= default_button(ui, Some(Icon::TagCreate), "Create tag", 100.0, enabled);
+        submit |= default_button(ui, Some(Icon::TagCreate), tr("Create tag"), 100.0, enabled);
         if !(submit && enabled) {
             return TagResult::Open;
         }
@@ -231,14 +232,20 @@ impl CreateDialog {
             .map(|id| id.to_hex())
             .or_else(|| (!typed.is_empty()).then(|| typed.to_owned()));
         let Some(target) = target else {
-            return TagResult::Refuse("Tag", "Select 1 revision to create the tag on.".to_owned());
+            return TagResult::Refuse(
+                tr("Tag"),
+                tr("Select 1 revision to create the tag on.").to_owned(),
+            );
         };
         let kind = match self.kind {
             Kind::Lightweight => TagKind::Lightweight,
             Kind::Annotated => TagKind::Annotated,
             Kind::SignDefault => TagKind::Signed { key: None },
             Kind::SignWithKey if self.key.trim().is_empty() => {
-                return TagResult::Refuse("Tag", "Enter the id of the signing key.".to_owned());
+                return TagResult::Refuse(
+                    tr("Tag"),
+                    tr("Enter the id of the signing key.").to_owned(),
+                );
             }
             Kind::SignWithKey => TagKind::Signed {
                 key: Some(self.key.trim().to_owned()),
@@ -274,7 +281,7 @@ fn remote_combo(
     let (response, picked) = DropDown {
         id,
         size: vec2(width, metrics::TEXT_BOX_HEIGHT),
-        name: "Remote",
+        name: tr("Remote"),
         shown: remote,
         current: names.iter().position(|name| name == remote),
         focusable: true,
@@ -317,7 +324,7 @@ impl DeleteDialog {
     fn show(&mut self, ui: &mut Ui, enter: bool) -> TagResult {
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut submit = enter;
-        let field = labeled(ui, "Select tags", LABEL, |ui, label| {
+        let field = labeled(ui, tr("Select tags"), LABEL, |ui, label| {
             let mut margin = widgets::TEXT_BOX_MARGIN;
             margin.right += ARROW as i8;
             ui.add_sized(
@@ -336,13 +343,15 @@ impl DeleteDialog {
         }
         submit |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         self.check_list(ui, field.rect);
-        ui.label("This will delete the selected tags from the (local) repository.");
+        ui.label(tr(
+            "This will delete the selected tags from the (local) repository.",
+        ));
         let has_remote = !self.remotes.is_empty();
         ui.add_enabled(
             has_remote,
             egui::Checkbox::new(
                 &mut self.from_remote,
-                "Delete tag also from the following remote:",
+                tr("Delete tag also from the following remote:"),
             ),
         );
         labeled(ui, "", LABEL, |ui, _| {
@@ -357,20 +366,20 @@ impl DeleteDialog {
             });
         });
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(tr(
                 "(includes information about deleting tags which are already pushed)",
-            )
+            ))
             .color(palette().text_muted),
         );
         error_slot(ui, self.error.as_deref());
         let enabled = self.names().next().is_some();
-        submit |= default_button(ui, Some(Icon::TagDelete), "Delete", 75.0, enabled);
+        submit |= default_button(ui, Some(Icon::TagDelete), tr("Delete"), 75.0, enabled);
         if !(submit && enabled) {
             return TagResult::Open;
         }
         let names: Vec<String> = self.names().map(str::to_owned).collect();
         if let Some(unknown) = names.iter().find(|n| !self.tags.contains(n)) {
-            self.error = Some(format!("“{unknown}” is not a tag."));
+            self.error = Some(trf("“{0}” is not a tag.", &[&unknown]));
             return TagResult::Open;
         }
         TagResult::Delete {
@@ -381,7 +390,7 @@ impl DeleteDialog {
 
     /// The drop-down of the box: a check box per tag.
     fn check_list(&mut self, ui: &mut Ui, field: Rect) {
-        let arrow = combo_arrow(ui, field, Id::unique("delete_tag_arrow"), "Tag list");
+        let arrow = combo_arrow(ui, field, Id::unique("delete_tag_arrow"), tr("Tag list"));
         let p = palette();
         Popup::from_toggle_button_response(&arrow)
             .anchor(field)
@@ -442,8 +451,8 @@ impl PushDialog {
 
     fn show(&mut self, ui: &mut Ui, enter: bool) -> TagResult {
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
-        ui.label(format!("Push the tag '{}' to a remote.", self.tag));
-        let (remote, entered) = labeled(ui, "Remote", LABEL, |ui, _| {
+        ui.label(trf("Push the tag '{0}' to a remote.", &[&self.tag]));
+        let (remote, entered) = labeled(ui, tr("Remote"), LABEL, |ui, _| {
             remote_combo(
                 ui,
                 "push_tag_remote",
@@ -457,10 +466,11 @@ impl PushDialog {
             self.focus = false;
         }
         labeled(ui, "", LABEL, |ui, _| {
-            ui.checkbox(&mut self.force, "Force")
-                .on_hover_text("Overwrite the tag if the remote has another one of this name");
+            ui.checkbox(&mut self.force, tr("Force")).on_hover_text(tr(
+                "Overwrite the tag if the remote has another one of this name",
+            ));
         });
-        if default_button(ui, Some(Icon::Push), "Push", 75.0, true) || enter || entered {
+        if default_button(ui, Some(Icon::Push), tr("Push"), 75.0, true) || enter || entered {
             return TagResult::Push {
                 tag: self.tag.clone(),
                 remote: self.remote.clone(),
@@ -481,25 +491,27 @@ fn details(ui: &mut Ui, tag: &TagDetails, enter: bool) -> TagResult {
             ui.add(egui::Label::new(value).wrap());
         });
     };
-    row(ui, "Tag:", tag.name.clone());
-    row(ui, "Commit:", tag.target.to_hex());
+    row(ui, tr("Tag:"), tag.name.clone());
+    row(ui, tr("Commit:"), tag.target.to_hex());
     match &tag.annotation {
         None => {
-            ui.label("A lightweight tag: it has no tagger, date or message of its own.");
+            ui.label(tr(
+                "A lightweight tag: it has no tagger, date or message of its own.",
+            ));
         }
         Some(note) => {
             row(
                 ui,
-                "Tagger:",
+                tr("Tagger:"),
                 format!("{} <{}>", note.tagger_name, note.tagger_email),
             );
             row(
                 ui,
-                "Date:",
+                tr("Date:"),
                 fmt::relative_and_full(fmt::now_unix(), note.time),
             );
             if note.signed {
-                ui.label("The tag is signed; the signature was not verified.");
+                ui.label(tr("The tag is signed; the signature was not verified."));
             }
             Frame::NONE
                 .fill(palette().window_bg)
@@ -514,7 +526,7 @@ fn details(ui: &mut Ui, tag: &TagDetails, enter: bool) -> TagResult {
                 });
         }
     }
-    let close = default_button_response(ui, None, "Close", 75.0, true);
+    let close = default_button_response(ui, None, tr("Close"), 75.0, true);
     dialogs::default_focus(ui, &close, "tag_details_dialog");
     if close.clicked() || enter {
         return TagResult::Close;
@@ -539,10 +551,10 @@ impl TagDialog {
     ) -> TagResult {
         let busy = progress.is_some();
         let (id, title) = match self {
-            Self::Create(_) => ("create_tag_dialog", "Create tag"),
-            Self::Delete(_) => ("delete_tag_dialog", "Delete tag"),
-            Self::Push(_) => ("push_tag_dialog", "Push tag"),
-            Self::Details(_) => ("tag_details_dialog", "Tag details"),
+            Self::Create(_) => ("create_tag_dialog", tr("Create tag")),
+            Self::Delete(_) => ("delete_tag_dialog", tr("Delete tag")),
+            Self::Push(_) => ("push_tag_dialog", tr("Push tag")),
+            Self::Details(_) => ("tag_details_dialog", tr("Tag details")),
         };
         let (result, close) = dialogs::dialog(ctx, id, title, WIDTH, |ui| {
             if busy {

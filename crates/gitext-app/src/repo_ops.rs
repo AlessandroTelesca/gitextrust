@@ -1,6 +1,7 @@
 //! Creating repositories and keeping the lists of them: the favourites by category, the entries
 //! of the lists that are no repository any more, and the questions about all that.
 
+use gitext_i18n::{tr, trf};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -201,13 +202,13 @@ impl GitExtApp {
             },
             Pending::Inside(mut dialog, outer) => {
                 dialog.show(ctx, true);
-                let text = format!(
-                    "The folder lies in the repository\n{}\n\nCreate a new repository inside \
+                let text = trf(
+                    "The folder lies in the repository\n{0}\n\nCreate a new repository inside \
                      it?",
-                    outer.display()
+                    &[&outer.display()],
                 );
-                let title = "Create new repository";
-                let buttons = [("Yes", true), ("No", true)];
+                let title = tr("Create new repository");
+                let buttons = [(tr("Yes"), true), (tr("No"), true)];
                 match dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons, 1) {
                     None => Some(Pending::Inside(dialog, outer)),
                     Some(Some(0)) => {
@@ -234,12 +235,13 @@ impl GitExtApp {
             },
             Pending::Delete(category) => {
                 let count = self.repo_ops.favourites.of(&category).count();
-                let text = format!(
-                    "Do you want to delete category \"{category}\" with {count} \
-                     repositories?\n\n{UNDONE}"
+                let text = trf(
+                    "Do you want to delete category \"{0}\" with {1} \
+                     repositories?\n\n{2}",
+                    &[&category, &count, &UNDONE],
                 );
-                let buttons = [("Yes", true), ("No", true)];
-                let title = "Delete Category";
+                let buttons = [(tr("Yes"), true), (tr("No"), true)];
+                let title = tr("Delete Category");
                 match dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons, 1) {
                     None => Some(Pending::Delete(category)),
                     Some(answer) => {
@@ -251,10 +253,12 @@ impl GitExtApp {
                 }
             }
             Pending::ClearRecent => {
-                let text =
-                    format!("Do you want to clear the list of recent repositories?\n\n{UNDONE}");
-                let buttons = [("Yes", true), ("No", true)];
-                let title = "Clear recent repositories";
+                let text = trf(
+                    "Do you want to clear the list of recent repositories?\n\n{0}",
+                    &[&UNDONE],
+                );
+                let buttons = [(tr("Yes"), true), (tr("No"), true)];
+                let title = tr("Clear recent repositories");
                 match dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons, 1) {
                     None => Some(Pending::ClearRecent),
                     Some(answer) => {
@@ -272,18 +276,26 @@ impl GitExtApp {
     /// GE's `InvalidRepositoryRemover`.
     fn ask_about_missing(&mut self, ctx: &Context, path: PathBuf) -> Option<Pending> {
         let count = self.missing_repositories().len();
-        let text = format!(
-            "The selected item is not a valid git repository.\n\n{}",
-            path.display()
+        let text = trf(
+            "The selected item is not a valid git repository.\n\n{0}",
+            &[&path.display()],
         );
-        let all = format!("Remove all {count} invalid repositories");
-        let mut buttons = vec![("Remove the selected invalid repository", true)];
+        let all = trf("Remove all {0} invalid repositories", &[&count]);
+        let mut buttons = vec![(tr("Remove the selected invalid repository"), true)];
         if count > 1 {
             buttons.push((&all, true));
         }
-        buttons.push(("Cancel", true));
+        buttons.push((tr("Cancel"), true));
         let cancel = buttons.len() - 1;
-        match dialogs::choose(ctx, "Open", &text, Icon::Warning, None, &buttons, cancel) {
+        match dialogs::choose(
+            ctx,
+            tr("Open"),
+            &text,
+            Icon::Warning,
+            None,
+            &buttons,
+            cancel,
+        ) {
             None => Some(Pending::Invalid(path)),
             Some(Some(0)) => {
                 self.recent.retain(|p| p != path);
@@ -310,8 +322,8 @@ impl GitExtApp {
         match inspected {
             Err(error) => dialog.error = Some(error),
             Ok(InitTarget::AlreadyRepository { bare }) => {
-                let kind = if bare { "a bare" } else { "a" };
-                dialog.error = Some(format!("This folder already is {kind} git repository."));
+                let kind = if bare { tr("a bare") } else { "a" };
+                dialog.error = Some(trf("This folder already is {0} git repository.", &[&kind]));
             }
             Ok(InitTarget::Free {
                 inside: Some(outer),
@@ -328,7 +340,7 @@ impl GitExtApp {
 
     /// Create the repository, open it (which makes it a recent one) and say what git said.
     fn create(&mut self, ctx: &Context, dialog: &InitDialog) {
-        let title = "Create new repository";
+        let title = tr("Create new repository");
         let created = dialog
             .directory()
             .map_err(str::to_owned)
@@ -343,7 +355,7 @@ impl GitExtApp {
                 (output, Icon::Information)
             }
             Ok((_, InitResult::AlreadyRepository { .. })) => (
-                "This folder already is a git repository.".to_owned(),
+                tr("This folder already is a git repository.").to_owned(),
                 Icon::Warning,
             ),
             Err(error) => (error, Icon::Warning),

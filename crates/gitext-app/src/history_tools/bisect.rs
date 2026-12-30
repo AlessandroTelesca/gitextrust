@@ -2,6 +2,7 @@
 
 use egui::Context;
 use gitext_git::{BisectMark, ObjectId};
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 use gitext_ui::theme::metrics;
 
@@ -43,7 +44,7 @@ impl BisectDialog {
         let bisecting = repo.bisect().is_some();
         let asking = self.asking;
         let mut work = None;
-        let ((), close) = dialogs::dialog(ctx, "bisect_dialog", "Bisect", WIDTH, |ui| {
+        let ((), close) = dialogs::dialog(ctx, "bisect_dialog", tr("Bisect"), WIDTH, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             let width = ui.available_width();
             let button = |ui: &mut egui::Ui, text: &str, enabled: bool| {
@@ -51,13 +52,13 @@ impl BisectDialog {
                 ui.add_enabled(enabled, egui::Button::new(text).min_size(size))
                     .clicked()
             };
-            if button(ui, "Start bisect", !bisecting) {
+            if button(ui, tr("Start bisect"), !bisecting) {
                 work = Some(None);
             }
             for (text, mark) in [
-                ("Mark current revision bad", BisectMark::Bad),
-                ("Mark current revision good", BisectMark::Good),
-                ("Skip current revision", BisectMark::Skip),
+                (tr("Mark current revision bad"), BisectMark::Bad),
+                (tr("Mark current revision good"), BisectMark::Good),
+                (tr("Skip current revision"), BisectMark::Skip),
             ] {
                 if button(ui, text, bisecting) {
                     work = Some(Some(Work::BisectMark {
@@ -66,7 +67,7 @@ impl BisectDialog {
                     }));
                 }
             }
-            if button(ui, "Stop bisect", bisecting) {
+            if button(ui, tr("Stop bisect"), bisecting) {
                 work = Some(Some(Work::BisectStop));
             }
         });
@@ -85,11 +86,11 @@ impl BisectDialog {
         if asking {
             let answer = dialogs::choose(
                 ctx,
-                "Bisect",
-                "Mark selected revisions as start bisect range?",
+                tr("Bisect"),
+                tr("Mark selected revisions as start bisect range?"),
                 Icon::Information,
                 None,
-                &[("Yes", true), ("No", true)],
+                &[(tr("Yes"), true), (tr("No"), true)],
                 0,
             );
             if let Some(answer) = answer {

@@ -2,6 +2,7 @@
 //! how tokens are dealt with. No token is ever part of them.
 
 use egui::{Ui, vec2};
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
 
@@ -32,12 +33,12 @@ pub(super) fn token_page(host: &str, private: bool) -> String {
 /// How to get a credential helper.
 pub(super) fn helper_help(ui: &mut Ui) {
     ui.add(
-        egui::Label::new(
+        egui::Label::new(tr(
             "To have tokens kept, set up a git credential helper, then press \"Try again\". \
              With the GitHub CLI: gh auth login, then gh auth setup-git. With the desktop's \
              keyring: git config --global credential.helper libsecret (needs \
              git-credential-libsecret).",
-        )
+        ))
         .wrap(),
     );
 }
@@ -85,37 +86,40 @@ impl Prefs for GitHubPrefs {
 pub(crate) fn page(ui: &mut Ui, settings: &mut PluginSettings) -> bool {
     let prefs = &mut settings.github;
     let mut enter = false;
-    group(ui, "GitHub", |ui| {
-        labeled(ui, "GitHub Enterprise hosts", 150.0, |ui, label| {
+    group(ui, tr("GitHub"), |ui| {
+        labeled(ui, tr("GitHub Enterprise hosts"), 150.0, |ui, label| {
             let size = vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT);
             let field = ui
                 .add_sized(size, widgets::text_box(&mut prefs.enterprise))
                 .labelled_by(label);
             enter |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         });
-        ui.label("github.com is always included. Separate several hosts with commas.");
+        ui.label(tr(
+            "github.com is always included. Separate several hosts with commas.",
+        ));
     });
-    group(ui, "Access token", |ui| {
+    group(ui, tr("Access token"), |ui| {
         ui.add(
-            egui::Label::new(
+            egui::Label::new(tr(
                 "This program keeps no token of its own: it asks git's credential helpers for \
                  one (git credential fill), and hands them a token you type in if you say so.",
-            )
+            ))
             .wrap(),
         );
         helper_help(ui);
         ui.add_space(4.0);
-        ui.add(egui::Label::new(SCOPES).wrap());
+        ui.add(egui::Label::new(tr(SCOPES)).wrap());
         let hosts = prefs.hosts();
         ui.horizontal(|ui| {
             for (name, private) in TOKEN_PAGES {
+                let name = tr(name);
                 if ui.button(name).clicked() {
                     open_url(ui.ctx(), &token_page(GITHUB, private));
                 }
             }
         });
         for host in hosts.iter().skip(1) {
-            if ui.button(format!("New token on {host}...")).clicked() {
+            if ui.button(trf("New token on {0}...", &[&host])).clicked() {
                 open_url(ui.ctx(), &token_page(host, true));
             }
         }

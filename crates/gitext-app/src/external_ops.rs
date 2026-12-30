@@ -1,6 +1,7 @@
 //! The file explorer, the terminal, Git GUI, GitK and the Git command log: what the menus and
 //! the toolbar ask for, and which of them there are.
 
+use gitext_i18n::{tr, trf};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -62,20 +63,25 @@ fn look_for(desktop: &Desktop) -> Installed {
         .map(|out| out.stdout_lossy().trim().to_owned())
         .unwrap_or_default();
     let missing =
-        |name: &str, package: &str| format!("{name} is not installed (package {package}).");
-    let needs_tk = |name: &str| format!("{name} needs Tcl/Tk: the program wish was not found.");
+        |name: &str, package: &str| trf("{0} is not installed (package {1}).", &[&name, &package]);
+    let needs_tk = |name: &str| {
+        trf(
+            "{0} needs Tcl/Tk: the program wish was not found.",
+            &[&name],
+        )
+    };
     let git_gui = if desktop.find(&format!("{exec_path}/git-gui")).is_none()
         && desktop.find("git-gui").is_none()
     {
-        Err(missing("Git GUI", "git-gui"))
+        Err(missing(tr("Git GUI"), "git-gui"))
     } else if !wish {
-        Err(needs_tk("Git GUI"))
+        Err(needs_tk(tr("Git GUI")))
     } else {
         Ok(())
     };
     let gitk = match desktop.find("gitk") {
-        None => Err(missing("GitK", "gitk")),
-        Some(_) if !wish => Err(needs_tk("GitK")),
+        None => Err(missing(tr("GitK"), "gitk")),
+        Some(_) if !wish => Err(needs_tk(tr("GitK"))),
         Some(gitk) => Ok(gitk),
     };
     Installed { git_gui, gitk }
@@ -154,7 +160,7 @@ impl External {
         });
         self.desktop
             .start(launch, failed)
-            .map_err(|e| format!("Cannot start {}: {e}", launch.program.display()))
+            .map_err(|e| trf("Cannot start {0}: {1}", &[&launch.program.display(), &e]))
     }
 }
 
@@ -162,7 +168,7 @@ impl GitExtApp {
     pub(crate) fn external_command(&mut self, ctx: &Context, command: ExternalCommand) {
         if let Err(text) = self.run_external(ctx, command) {
             self.dialog = Some(Dialog::Message {
-                title: "Cannot open".to_owned(),
+                title: tr("Cannot open").to_owned(),
                 text,
                 icon: Icon::Warning,
             });
@@ -182,11 +188,11 @@ impl GitExtApp {
                     return Ok(());
                 };
                 if !dir.is_dir() {
-                    return Err(format!("The folder was not found:\n{}", dir.display()));
+                    return Err(trf("The folder was not found:\n{0}", &[&dir.display()]));
                 }
-                let program = self.external.desktop.find("xdg-open").ok_or(
+                let program = self.external.desktop.find("xdg-open").ok_or(tr(
                     "xdg-open was not found (package xdg-utils): it opens the file manager.",
-                )?;
+                ))?;
                 Launch {
                     program,
                     args: vec![dir.clone().into_os_string()],
@@ -200,7 +206,7 @@ impl GitExtApp {
                     Some(program) => terminal::all(desktop, &prefs.terminal)
                         .into_iter()
                         .find(|t| t.program == program)
-                        .ok_or_else(|| format!("{} is gone.", program.display()))?,
+                        .ok_or_else(|| trf("{0} is gone.", &[&program.display()]))?,
                     // Looked up anew: it may have been installed or removed.
                     None => terminal::preferred(desktop, &prefs.terminal)?,
                 };
@@ -233,7 +239,7 @@ impl GitExtApp {
     pub(crate) fn start_program(&mut self, ctx: &Context, launch: &Launch) {
         if let Err(text) = self.external.start(ctx, launch) {
             self.dialog = Some(Dialog::Message {
-                title: "Cannot open".to_owned(),
+                title: tr("Cannot open").to_owned(),
                 text,
                 icon: Icon::Warning,
             });
@@ -247,7 +253,7 @@ impl GitExtApp {
             && let Ok(text) = self.external.failures.1.try_recv()
         {
             self.dialog = Some(Dialog::Message {
-                title: "Cannot open".to_owned(),
+                title: tr("Cannot open").to_owned(),
                 text,
                 icon: Icon::Warning,
             });

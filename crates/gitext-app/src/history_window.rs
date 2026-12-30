@@ -14,6 +14,7 @@
 //! commits changed a line that matches (`git log -G`) in the background, as that reads every
 //! change. The graph joins each row to the next ones shown, through those the filter hides.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -674,7 +675,7 @@ impl HistoryWindow {
 
     /// `File History - <path> (<name at the selected commit>) - <repository>`.
     pub(crate) fn title(&self) -> String {
-        let mut title = format!("File History - {}", display(&self.path));
+        let mut title = trf("File History - {0}", &[&display(&self.path)]);
         if let Some(entry) = self.current()
             && self.path_kind != PathKind::Folder
             && entry.path != self.path
@@ -728,10 +729,10 @@ impl HistoryWindow {
 
     /// The pages that make sense for the selected commit (`UpdateSelectedFileViewers`).
     fn visible_tabs(&self) -> Vec<(HistoryTab, Icon, &'static str)> {
-        let commit = (HistoryTab::Commit, Icon::CommitSummary, "Commit");
-        let diff = (HistoryTab::Diff, Icon::Diff, "Diff");
-        let view = (HistoryTab::View, Icon::ViewFile, "View");
-        let blame = (HistoryTab::Blame, Icon::Blame, "Blame");
+        let commit = (HistoryTab::Commit, Icon::CommitSummary, tr("Commit"));
+        let diff = (HistoryTab::Diff, Icon::Diff, tr("Diff"));
+        let view = (HistoryTab::View, Icon::ViewFile, tr("View"));
+        let blame = (HistoryTab::Blame, Icon::Blame, tr("Blame"));
         let deleted = self
             .current()
             .is_some_and(|e| e.status == ChangeStatus::Deleted);
@@ -750,7 +751,7 @@ impl HistoryWindow {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_space(4.0);
-            let label = ui.label("Filter:").id;
+            let label = ui.label(tr("Filter:")).id;
             let field = ui
                 .add_sized(
                     vec2(FILTER_WIDTH, metrics::TEXT_BOX_HEIGHT),
@@ -758,17 +759,17 @@ impl HistoryWindow {
                 )
                 .labelled_by(label);
             apply |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let types = widgets::toolbar_button(ui, Icon::Filter, "Filter type");
+            let types = widgets::toolbar_button(ui, Icon::Filter, tr("Filter type"));
             Popup::menu(&types)
                 .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                 .style(popup_style)
                 .show(|ui| {
                     let filter = &mut self.filter;
                     for (on, text) in [
-                        (&mut filter.message, "Commit message"),
-                        (&mut filter.committer, "Committer"),
-                        (&mut filter.author, "Author"),
-                        (&mut filter.content, "Diff contains (SLOW)"),
+                        (&mut filter.message, tr("Commit message")),
+                        (&mut filter.committer, tr("Committer")),
+                        (&mut filter.author, tr("Author")),
+                        (&mut filter.content, tr("Diff contains (SLOW)")),
                     ] {
                         apply |= ui.checkbox(on, text).changed();
                     }
@@ -777,7 +778,7 @@ impl HistoryWindow {
             match self.search.as_ref().map(|s| &s.found) {
                 Some(None) => {
                     ui.spinner();
-                    ui.label("Searching the changes...");
+                    ui.label(tr("Searching the changes..."));
                 }
                 Some(Some(Err(e))) => {
                     ui.colored_label(palette().error_fg, e);
@@ -793,15 +794,15 @@ impl HistoryWindow {
 
     /// GE's "Show Full History" drop-down.
     fn full_history_button(&mut self, ui: &mut Ui) {
-        let button = widgets::toolbar_button(ui, Icon::FileHistory, "Show Full History");
+        let button = widgets::toolbar_button(ui, Icon::FileHistory, tr("Show Full History"));
         let mut full = self.settings.full_history;
         let mut simplify = self.settings.simplify_merges;
         Popup::menu(&button)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .style(popup_style)
             .show(|ui| {
-                ui.checkbox(&mut full, "Show full history");
-                let checkbox = egui::Checkbox::new(&mut simplify, "Simplify merges");
+                ui.checkbox(&mut full, tr("Show full history"));
+                let checkbox = egui::Checkbox::new(&mut simplify, tr("Simplify merges"));
                 ui.add_enabled(full, checkbox);
             });
         let was = &self.settings;
@@ -926,8 +927,8 @@ impl HistoryWindow {
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         if self.shown.is_empty() {
             let text = match &self.state {
-                State::Loading => "Loading history…",
-                State::Finished => "No commits",
+                State::Loading => tr("Loading history…"),
+                State::Finished => tr("No commits"),
                 State::Failed(e) => e,
             };
             return note(ui, text);
@@ -1058,9 +1059,9 @@ fn row_menu(
     copy_menu::revision_submenu(ui, rev, &full_message(rev));
     menu_separator(ui);
     for (tab, icon, text) in [
-        (HistoryTab::Diff, Icon::Diff, "Diff"),
-        (HistoryTab::View, Icon::ViewFile, "View"),
-        (HistoryTab::Blame, Icon::Blame, "Blame"),
+        (HistoryTab::Diff, Icon::Diff, tr("Diff")),
+        (HistoryTab::View, Icon::ViewFile, tr("View")),
+        (HistoryTab::Blame, Icon::Blame, tr("Blame")),
     ] {
         let offered = tabs.iter().any(|t| t.0 == tab);
         if menu_item(ui, Some(icon), text, None, offered).clicked() {
@@ -1069,7 +1070,7 @@ fn row_menu(
         }
     }
     menu_separator(ui);
-    menu_item(ui, None, "Open with difftool", Some("F3"), false);
+    menu_item(ui, None, tr("Open with difftool"), Some("F3"), false);
 }
 
 /// How a row is to be drawn.

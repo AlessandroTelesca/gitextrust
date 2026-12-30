@@ -4,6 +4,7 @@
 //!
 //! One action runs at a time. No message repeats a URL: they may hold passwords.
 
+use gitext_i18n::{tr, trf};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -137,7 +138,7 @@ impl Default for RemotesOps {
 
 fn warning(text: &str) -> Option<(&'static str, String, Icon)> {
     let text = dialogs::sentence(&redact_passwords(text));
-    Some((TITLE, text, Icon::Warning))
+    Some((tr(TITLE), text, Icon::Warning))
 }
 
 fn read(runner: &GitRunner) -> Result<RemotesData, GitError> {
@@ -182,10 +183,10 @@ fn save(
     let urls = url != old.url.trim() || push != old.push();
     // Refused before the remote is renamed, not after.
     if urls && url.is_empty() {
-        return Err(invalid("no URL given"));
+        return Err(invalid(tr("no URL given")));
     }
     if urls && (url.starts_with('-') || push.is_some_and(|p| p.starts_with('-'))) {
-        return Err(invalid("a URL cannot start with '-'"));
+        return Err(invalid(tr("a URL cannot start with '-'")));
     }
     if name != old.name {
         let note = rename_remote(runner, &old.name, name)?;
@@ -310,7 +311,7 @@ impl RemotesOps {
             });
         match spawned {
             Ok(_) => session.busy = true,
-            Err(e) => out.message = warning(&format!("Cannot start a thread: {e}")),
+            Err(e) => out.message = warning(&trf("Cannot start a thread: {0}", &[&e])),
         }
     }
 
@@ -320,14 +321,14 @@ impl RemotesOps {
         };
         let (runner, wake) = (session.runner.clone(), Arc::clone(&session.wake));
         let (title, flags) = if prune {
-            ("Fetch and prune", " --prune --force")
+            (tr("Fetch and prune"), " --prune --force")
         } else {
-            ("Fetch", "")
+            (tr("Fetch"), "")
         };
         let window = Window {
             title: format!("{title} '{remote}'"),
             command: format!("git fetch --progress{flags} {remote}"),
-            aborted_text: "Aborted",
+            aborted_text: tr("Aborted"),
         };
         let options = FetchOptions {
             remote: FetchRemote::Named(remote),
@@ -443,7 +444,7 @@ impl RemotesOps {
             out.changed |= applied.changed;
             if let Some(note) = applied.note {
                 let note = redact_passwords(&note).into_owned();
-                out.message = Some((TITLE, note, Icon::Information));
+                out.message = Some((tr(TITLE), note, Icon::Information));
             }
             match reply.data {
                 Some(Ok(data)) => {
@@ -499,11 +500,12 @@ impl RemotesOps {
             session.drawn = true;
         }
         if let Some(remote) = session.confirm_prune.clone() {
-            let text = format!(
-                "Are you sure you want to prune the branches of '{remote}' that are gone there?"
+            let text = trf(
+                "Are you sure you want to prune the branches of '{0}' that are gone there?",
+                &[&remote],
             );
-            let buttons = [("Yes", true), ("Cancel", true)];
-            let title = "Fetch and prune";
+            let buttons = [(tr("Yes"), true), (tr("Cancel"), true)];
+            let title = tr("Fetch and prune");
             if let Some(answer) =
                 dialogs::choose(ctx, title, &text, Icon::Warning, None, &buttons, 1)
             {

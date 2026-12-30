@@ -1,5 +1,6 @@
 //! GitLab: the pipelines of a project.
 
+use gitext_i18n::tr;
 use serde_json::Value;
 
 use super::{Adapter, Emit, Newest, PAGES, Setup, object_id};
@@ -21,7 +22,7 @@ pub(super) struct GitLab {
 fn server(address: &str, login: &Login, cancel: &Cancel) -> Result<Server, Fail> {
     if !address.contains("://") {
         return Err(Fail::Other(
-            "the instance URL is not a whole address, such as https://gitlab.com".to_owned(),
+            tr("the instance URL is not a whole address, such as https://gitlab.com").to_owned(),
         ));
     }
     let mut headers = Vec::new();
@@ -41,7 +42,7 @@ fn server(address: &str, login: &Login, cancel: &Cancel) -> Result<Server, Fail>
 fn hidden_is_unauthorized(fail: Fail) -> Fail {
     match fail {
         Fail::NotFound(_) => Fail::Unauthorized(
-            "the project was not found, or the token may not see it (404)".to_owned(),
+            tr("the project was not found, or the token may not see it (404)").to_owned(),
         ),
         other => other,
     }

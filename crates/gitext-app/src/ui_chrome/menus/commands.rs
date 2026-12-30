@@ -2,6 +2,7 @@
 
 use egui::Ui;
 use gitext_git::ResetScope;
+use gitext_i18n::tr;
 use gitext_ui::Icon;
 
 use crate::artificial::is_artificial;
@@ -26,7 +27,7 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     let commit = bare::menu_item(
         ui,
         Some(Icon::CommitClean),
-        "Commit...",
+        tr("Commit..."),
         Some("Ctrl+Space"),
         has_repo,
         Action::OpenCommit.needs_work_tree(),
@@ -36,7 +37,7 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
         ui.close();
     }
     let undo = OpCommand::Discard(DiscardCommand::UndoLastCommit);
-    let text = "Undo last commit...";
+    let text = tr("Undo last commit...");
     if bare::menu_item(ui, None, text, None, has_repo, undo.needs_work_tree()).clicked() {
         actions.push(Action::Operation(undo));
         ui.close();
@@ -52,7 +53,13 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
         actions.push(Action::Remote(RemoteCommand::PullDialog));
         ui.close();
     }
-    let push = menu_item(ui, Some(Icon::Push), "Push...", Some("Ctrl+Up"), has_repo);
+    let push = menu_item(
+        ui,
+        Some(Icon::Push),
+        tr("Push..."),
+        Some("Ctrl+Up"),
+        has_repo,
+    );
     if push.clicked() {
         // As GE: with Shift, push at once.
         let now = ui.input(|i| i.modifiers.shift);
@@ -62,8 +69,11 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     menu_separator(ui);
     stash_menu::commands_item(ui, has_repo, actions);
     for (text, command) in [
-        ("Reset changes...", DiscardCommand::Reset(ResetScope::All)),
-        ("Clean working directory...", DiscardCommand::Clean),
+        (
+            tr("Reset changes..."),
+            DiscardCommand::Reset(ResetScope::All),
+        ),
+        (tr("Clean working directory..."), DiscardCommand::Clean),
     ] {
         let command = OpCommand::Discard(command);
         if bare::menu_item(ui, None, text, None, has_repo, command.needs_work_tree()).clicked() {
@@ -85,28 +95,28 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     branch(
         ui,
         Some(Icon::BranchCreate),
-        "Create branch...",
+        tr("Create branch..."),
         Some("Ctrl+B"),
         Some(BranchCommand::Create { start: selected }),
     );
     branch(
         ui,
         Some(Icon::BranchDelete),
-        "Delete branch...",
+        tr("Delete branch..."),
         None,
         Some(BranchCommand::Delete { names: Vec::new() }),
     );
     branch(
         ui,
         Some(Icon::Renamed),
-        "Rename branch...",
+        tr("Rename branch..."),
         None,
         current.map(|name| BranchCommand::Rename { name }),
     );
     branch(
         ui,
         Some(Icon::BranchCheckout),
-        "Checkout branch...",
+        tr("Checkout branch..."),
         Some("Ctrl+."),
         Some(BranchCommand::Checkout {
             branch: None,
@@ -119,22 +129,22 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     ops::menu_entry(
         ui,
         Some(Icon::Merge),
-        "Merge branches...",
+        tr("Merge branches..."),
         Some("Ctrl+M"),
         &mut picked,
         merge,
     );
     let rebase = has_repo.then(|| rebase_dialog::dialog_for(selected));
-    let (text, keys) = ("Rebase...", Some("Ctrl+Shift+E"));
+    let (text, keys) = (tr("Rebase..."), Some("Ctrl+Shift+E"));
     ops::menu_entry(ui, Some(Icon::Rebase), text, keys, &mut picked, rebase);
     let resolve = has_repo.then_some(OpCommand::ResolveConflicts);
-    let text = "Solve merge conflicts...";
+    let text = tr("Solve merge conflicts...");
     ops::menu_entry(ui, Some(Icon::SolveMerge), text, None, &mut picked, resolve);
     menu_separator(ui);
     tag_menu::commands_items(ui, has_repo, selected, &mut picked);
     menu_separator(ui);
     let pick = selected.map(|commit| OpCommand::CherryPick { commit });
-    let text = "Cherry pick...";
+    let text = tr("Cherry pick...");
     ops::menu_entry(ui, Some(Icon::CherryPick), text, None, &mut picked, pick);
     // With several revisions picked in the grid; the artificial rows are none.
     let selection = app.repo.as_ref().map_or_else(Vec::new, |r| {
@@ -150,38 +160,38 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
             _ => None,
         },
     });
-    let text = "Archive revision...";
+    let text = tr("Archive revision...");
     let icon = Some(Icon::ArchiveRevision);
     ops::menu_entry(ui, icon, text, None, &mut picked, archive);
     branch(
         ui,
         None,
-        "Checkout revision...",
+        tr("Checkout revision..."),
         None,
         Some(BranchCommand::CheckoutRevision { rev: selected }),
     );
     let bisect = tool(ToolCommand::Bisect {
         selected: selection.clone(),
     });
-    let text = "Bisect...";
+    let text = tr("Bisect...");
     ops::menu_entry(ui, Some(Icon::Bisect), text, None, &mut picked, bisect);
     let reflog = tool(ToolCommand::Reflog);
-    let text = "Show reflog...";
+    let text = tr("Show reflog...");
     ops::menu_entry(ui, Some(Icon::Book), text, None, &mut picked, reflog);
     menu_separator(ui);
     let format = tool(ToolCommand::FormatPatch {
         selected: selection,
     });
     for (icon, text, command) in [
-        (Icon::PatchFormat, "Format patch...", format),
+        (Icon::PatchFormat, tr("Format patch..."), format),
         (
             Icon::PatchApply,
-            "Apply patch...",
+            tr("Apply patch..."),
             tool(ToolCommand::ApplyPatch),
         ),
         (
             Icon::PatchView,
-            "View patch file...",
+            tr("View patch file..."),
             tool(ToolCommand::ViewPatch),
         ),
     ] {

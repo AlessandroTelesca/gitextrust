@@ -6,6 +6,7 @@ use egui::{
     EventFilter, Frame, Key, Margin, Modifiers, Panel, Role, Sense, TextEdit, Ui, UiBuilder, vec2,
 };
 use gitext_git::Stash;
+use gitext_i18n::tr;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
@@ -90,7 +91,7 @@ fn left(ui: &mut Ui, w: &mut StashWindow, idle: bool, keys: bool) {
             let builder = UiBuilder::new()
                 .id_salt("stash_files")
                 .accessibility_role(Role::List)
-                .accessibility_label("Files");
+                .accessibility_label(tr("Files"));
             ui.scope_builder(builder, |ui| files(ui, w, keys));
         });
 }
@@ -98,15 +99,15 @@ fn left(ui: &mut Ui, w: &mut StashWindow, idle: bool, keys: bool) {
 fn show_combo(ui: &mut Ui, w: &mut StashWindow) {
     let mut pick = None;
     ui.horizontal(|ui| {
-        let label = ui.label("Show:");
+        let label = ui.label(tr("Show:"));
         let current = w
             .shown_stash()
-            .map_or_else(|| WORK_TREE_ITEM.to_owned(), stash_label);
+            .map_or_else(|| tr(WORK_TREE_ITEM).to_owned(), stash_label);
         let width = (ui.available_width() - 30.0).max(60.0);
         let ids: Vec<_> = std::iter::once(None)
             .chain(w.stashes().iter().map(|stash| Some(stash.id)))
             .collect();
-        let items: Vec<String> = std::iter::once(WORK_TREE_ITEM.to_owned())
+        let items: Vec<String> = std::iter::once(tr(WORK_TREE_ITEM).to_owned())
             .chain(w.stashes().iter().map(stash_label))
             .collect();
         let (response, picked) = DropDown {
@@ -122,7 +123,7 @@ fn show_combo(ui: &mut Ui, w: &mut StashWindow) {
         if let Some(i) = picked {
             pick = Some(ids[i]);
         }
-        if widgets::toolbar_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
+        if widgets::toolbar_button(ui, Icon::Refresh, tr("Refresh (F5)")).clicked() {
             w.refresh();
         }
     });
@@ -136,10 +137,10 @@ fn show_combo(ui: &mut Ui, w: &mut StashWindow) {
 /// The header above the files of a group.
 fn header(group: Group) -> &'static str {
     match group {
-        Group::Index => "Commit index",
-        Group::WorkTree => "Working directory",
-        Group::Stashed => "Stashed changes",
-        Group::Untracked => "Untracked files",
+        Group::Index => tr("Commit index"),
+        Group::WorkTree => tr("Working directory"),
+        Group::Stashed => tr("Stashed changes"),
+        Group::Untracked => tr("Untracked files"),
     }
 }
 
@@ -158,11 +159,11 @@ fn files(ui: &mut Ui, w: &mut StashWindow, keys: bool) {
     // Taken out while the entries are borrowed.
     let mut scroll = std::mem::take(&mut w.scroll);
     let Some(entries) = w.entries() else {
-        note(ui, "Loading…");
+        note(ui, tr("Loading…"));
         return;
     };
     if entries.is_empty() {
-        note(ui, "No changes");
+        note(ui, tr("No changes"));
         return;
     }
     // A stash of tracked files only needs no header.
@@ -281,11 +282,11 @@ fn files(ui: &mut Ui, w: &mut StashWindow, keys: bool) {
 fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
     let work_tree = w.shown.is_none();
-    let label = ui.label("Message:");
+    let label = ui.label(tr("Message:"));
     let width = ui.available_width();
     if work_tree {
         let hint = if w.stashes().is_empty() {
-            "There are no stashes."
+            tr("There are no stashes.")
         } else {
             ""
         };
@@ -307,11 +308,11 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
     }
     let mut prefs = w.ops.prefs();
     let keep = ui
-        .checkbox(&mut prefs.keep_index, "Keep index")
-        .on_hover_text("All changes already added to the index are left intact");
+        .checkbox(&mut prefs.keep_index, tr("Keep index"))
+        .on_hover_text(tr("All changes already added to the index are left intact"));
     let untracked = ui
-        .checkbox(&mut prefs.include_untracked, "Include untracked files")
-        .on_hover_text("All untracked files are also stashed and then cleaned");
+        .checkbox(&mut prefs.include_untracked, tr("Include untracked files"))
+        .on_hover_text(tr("All untracked files are also stashed and then cleaned"));
     // One at a time: the other box may have been saved by another instance of the program.
     if keep.changed() {
         w.ops.remember(|p| p.keep_index = prefs.keep_index);
@@ -341,43 +342,43 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
     ui.horizontal(|ui| {
         if button(
             ui,
-            "Stash all changes",
+            tr("Stash all changes"),
             idle,
-            "Save local changes to a new stash, then revert local changes",
+            tr("Save local changes to a new stash, then revert local changes"),
         ) {
             w.stash_all();
         }
         if button(
             ui,
-            "Stash selected changes",
+            tr("Stash selected changes"),
             idle && selection,
-            "Stash changes for the selected files, then revert them to the original state",
+            tr("Stash changes for the selected files, then revert them to the original state"),
         ) {
             w.stash_selected();
         }
     });
     if button(
         ui,
-        "Stash staged changes",
+        tr("Stash staged changes"),
         idle && work_tree && staged,
-        "Save only what is in the index to a new stash, then revert it",
+        tr("Save only what is in the index to a new stash, then revert it"),
     ) {
         w.stash_staged();
     }
     ui.horizontal(|ui| {
         if button(
             ui,
-            "Drop Selected Stash",
+            tr("Drop Selected Stash"),
             idle && stash,
-            "Remove the selected stash from the list",
+            tr("Remove the selected stash from the list"),
         ) {
             w.drop_shown();
         }
         if button(
             ui,
-            "Apply Selected Stash",
+            tr("Apply Selected Stash"),
             idle && stash,
-            "Apply the selected stash on top of the current working directory state",
+            tr("Apply the selected stash on top of the current working directory state"),
         ) {
             w.apply_shown();
         }
@@ -405,7 +406,7 @@ fn patch(ui: &mut Ui, w: &mut StashWindow, loader: &mut Loader) {
     let builder = UiBuilder::new()
         .id_salt("stash_diff_area")
         .accessibility_role(Role::Group)
-        .accessibility_label("Selected diff");
+        .accessibility_label(tr("Selected diff"));
     ui.scope_builder(builder, |ui| {
         patch_view(
             ui,

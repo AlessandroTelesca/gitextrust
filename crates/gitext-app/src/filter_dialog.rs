@@ -4,6 +4,7 @@
 //! GE picks the two days in a calendar; here they are written as `YYYY-MM-DD`.
 
 use egui::{Align, Context, Id, Key, Layout, ScrollArea, Ui, vec2};
+use gitext_i18n::tr;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
@@ -80,7 +81,8 @@ impl FilterDialog {
     }
 
     pub(crate) fn show(&mut self, ctx: &Context) -> Outcome {
-        let (accepted, close) = dialogs::dialog(ctx, ID, "Filter", 430.0, |ui| self.contents(ui));
+        let (accepted, close) =
+            dialogs::dialog(ctx, ID, tr("Filter"), 430.0, |ui| self.contents(ui));
         match accepted {
             Some(filters) => Outcome::Accepted(Box::new(filters)),
             None if close => Outcome::Cancelled,
@@ -100,7 +102,7 @@ impl FilterDialog {
 
         let result = self.result();
         if result.is_none() {
-            let text = "A date is written as YYYY-MM-DD, the limit as a number.";
+            let text = tr("A date is written as YYYY-MM-DD, the limit as a number.");
             ui.colored_label(palette().text_muted, text);
         }
         ui.add_space(8.0);
@@ -111,7 +113,7 @@ impl FilterDialog {
                 metrics::DIALOG_BUTTON_MIN_WIDTH,
                 metrics::DIALOG_BUTTON_HEIGHT,
             );
-            let button = egui::Button::new("OK").min_size(size);
+            let button = egui::Button::new(tr("OK")).min_size(size);
             let response = ui.add_enabled(result.is_some(), button);
             dialogs::default_focus(ui, &response, ID);
             response.clicked()
@@ -122,22 +124,22 @@ impl FilterDialog {
     /// `enter`: Enter was pressed in one of the fields.
     fn fields(&mut self, ui: &mut Ui, enter: &mut bool) {
         let f = &mut self.filters;
-        date_row(ui, "Since", &mut f.since, &mut self.since, enter);
-        date_row(ui, "Until", &mut f.until, &mut self.until, enter);
-        text_row(ui, "Author", &mut f.author, true, enter);
-        text_row(ui, "Committer", &mut f.committer, true, enter);
-        text_row(ui, "Message", &mut f.message, true, enter);
-        text_row(ui, "Diff contains", &mut f.diff_content, true, enter).on_hover_text("SLOW");
+        date_row(ui, tr("Since"), &mut f.since, &mut self.since, enter);
+        date_row(ui, tr("Until"), &mut f.until, &mut self.until, enter);
+        text_row(ui, tr("Author"), &mut f.author, true, enter);
+        text_row(ui, tr("Committer"), &mut f.committer, true, enter);
+        text_row(ui, tr("Message"), &mut f.message, true, enter);
+        text_row(ui, tr("Diff contains"), &mut f.diff_content, true, enter).on_hover_text("SLOW");
         let searched = f.author.on || f.committer.on || f.message.on || f.diff_content.on;
         ui.add_enabled(
             searched,
-            egui::Checkbox::new(&mut f.ignore_case, "Ignore case"),
+            egui::Checkbox::new(&mut f.ignore_case, tr("Ignore case")),
         );
         let limited = f.limit_on;
         row(
             ui,
             |ui| {
-                ui.checkbox(&mut f.limit_on, "Limit");
+                ui.checkbox(&mut f.limit_on, tr("Limit"));
                 f.limit_on
             },
             |ui, on, width| {
@@ -145,20 +147,21 @@ impl FilterDialog {
                 if on != limited {
                     self.limit = if on { LIMIT.to_string() } else { String::new() };
                 }
-                field(ui, "Limit", &mut self.limit, on, width, enter)
+                field(ui, tr("Limit"), &mut self.limit, on, width, enter)
             },
         );
-        text_row(ui, "Path filter", &mut f.path, true, enter);
+        text_row(ui, tr("Path filter"), &mut f.path, true, enter);
         let branches = !f.current_branch_only && !f.reflog;
-        text_row(ui, "Branches", &mut f.branches, branches, enter);
-        let current = egui::Checkbox::new(&mut f.current_branch_only, "Show current branch only");
+        text_row(ui, tr("Branches"), &mut f.branches, branches, enter);
+        let current =
+            egui::Checkbox::new(&mut f.current_branch_only, tr("Show current branch only"));
         ui.add_enabled(!f.reflog, current);
-        ui.checkbox(&mut f.reflog, "Show reflog");
-        ui.checkbox(&mut f.first_parent, "Show only first parent");
-        ui.checkbox(&mut f.hide_merge_commits, "Hide merge commits");
-        ui.checkbox(&mut f.simplify_by_decoration, "Simplify by decoration");
-        ui.checkbox(&mut f.full_history, "Full history");
-        let simplify = egui::Checkbox::new(&mut f.simplify_merges, "Simplify merges");
+        ui.checkbox(&mut f.reflog, tr("Show reflog"));
+        ui.checkbox(&mut f.first_parent, tr("Show only first parent"));
+        ui.checkbox(&mut f.hide_merge_commits, tr("Hide merge commits"));
+        ui.checkbox(&mut f.simplify_by_decoration, tr("Simplify by decoration"));
+        ui.checkbox(&mut f.full_history, tr("Full history"));
+        let simplify = egui::Checkbox::new(&mut f.simplify_merges, tr("Simplify merges"));
         ui.add_enabled(f.full_history, simplify);
     }
 }
@@ -225,7 +228,9 @@ fn text_row(
     if enabled {
         response
     } else {
-        response.on_disabled_hover_text("Not with \"Show current branch only\" or \"Show reflog\"")
+        response.on_disabled_hover_text(tr(
+            "Not with \"Show current branch only\" or \"Show reflog\"",
+        ))
     }
 }
 

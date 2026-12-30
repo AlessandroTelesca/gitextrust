@@ -13,6 +13,7 @@ mod session;
 pub(crate) mod settings;
 mod upstream;
 
+use gitext_i18n::tr;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, ScrollArea, Ui};
@@ -208,7 +209,7 @@ impl GitExtApp {
     pub(crate) fn github_unavailable(&mut self, ctx: &Context) -> Option<String> {
         let Some(repo) = &self.repo else {
             self.github.menu = None;
-            return Some(NO_REPOSITORY.to_owned());
+            return Some(tr(NO_REPOSITORY).to_owned());
         };
         let root = repo.root();
         let git = self.github_git(repo.info.runner());
@@ -236,9 +237,9 @@ impl GitExtApp {
             });
         }
         match &menu.hosted {
-            None => Some(READING.to_owned()),
+            None => Some(tr(READING).to_owned()),
             Some(Ok(true)) => None,
-            Some(Ok(false)) => Some(NO_REMOTE.to_owned()),
+            Some(Ok(false)) => Some(tr(NO_REMOTE).to_owned()),
             Some(Err(why)) => Some(why.clone()),
         }
     }

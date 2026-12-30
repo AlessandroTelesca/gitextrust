@@ -7,6 +7,7 @@
 //!
 //! Both rows are built from one [`status`](gitext_git::status()) of the work tree.
 
+use gitext_i18n::{tr, trf};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -61,8 +62,8 @@ impl Artificial {
     /// GE's `TranslatedStrings.Workspace` / `Index`.
     pub fn subject(self) -> &'static str {
         match self {
-            Self::WorkTree => "Working directory",
-            Self::Index => "Commit index",
+            Self::WorkTree => tr("Working directory"),
+            Self::Index => tr("Commit index"),
         }
     }
 
@@ -191,20 +192,30 @@ impl ChangeCounts {
     /// singular of the tooltip.
     fn kinds(&self) -> impl Iterator<Item = (Icon, &'static str, &[PathBuf], &'static str)> {
         [
-            (Icon::Modified, "Changed", &self.changed, "changed file"),
-            (Icon::Added, "New", &self.new, "new file"),
-            (Icon::Removed, "Deleted", &self.deleted, "deleted file"),
+            (
+                Icon::Modified,
+                tr("Changed"),
+                &self.changed,
+                tr("changed file"),
+            ),
+            (Icon::Added, tr("New"), &self.new, tr("new file")),
+            (
+                Icon::Removed,
+                tr("Deleted"),
+                &self.deleted,
+                tr("deleted file"),
+            ),
             (
                 Icon::SubmoduleRevisionDown,
-                "Changed submodules",
+                tr("Changed submodules"),
                 &self.submodules_changed,
-                "changed submodule",
+                tr("changed submodule"),
             ),
             (
                 Icon::SubmoduleDirty,
-                "Dirty submodules",
+                tr("Dirty submodules"),
                 &self.submodules_dirty,
-                "dirty submodule",
+                tr("dirty submodule"),
             ),
         ]
         .into_iter()
@@ -248,7 +259,7 @@ impl ChangeCounts {
 /// that is both staged and changed again twice, as GE does. `None` while the status is unknown.
 pub fn commit_button(status: Option<&WorkTreeStatus>) -> (Icon, String) {
     let Some(status) = status else {
-        return (Icon::CommitUnknown, "Commit".to_owned());
+        return (Icon::CommitUnknown, tr("Commit").to_owned());
     };
     let staged = status.staged_files().count();
     let unstaged = status.unstaged_files().count();
@@ -262,7 +273,7 @@ pub fn commit_button(status: Option<&WorkTreeStatus>) -> (Icon, String) {
         (_, 0) => Icon::CommitStaged,
         _ => Icon::CommitMixed,
     };
-    (icon, format!("Commit ({})", staged + unstaged))
+    (icon, trf("Commit ({0})", &[&(staged + unstaged)]))
 }
 
 /// How the grid draws the text of a row.
@@ -357,7 +368,7 @@ pub(crate) fn menu(ui: &mut Ui, which: Artificial, can_reset: bool, actions: &mu
     let reset = menu_item(
         ui,
         Some(Icon::ResetWorkingDirChanges),
-        "Reset changes...",
+        tr("Reset changes..."),
         None,
         can_reset,
     );
@@ -365,12 +376,12 @@ pub(crate) fn menu(ui: &mut Ui, which: Artificial, can_reset: bool, actions: &mu
         actions.push(Action::ResetChanges(which));
         ui.close();
     }
-    if menu_item(ui, Some(Icon::CommitDirty), "Commit...", None, true).clicked() {
+    if menu_item(ui, Some(Icon::CommitDirty), tr("Commit..."), None, true).clicked() {
         actions.push(Action::OpenCommit);
         ui.close();
     }
     menu_separator(ui);
-    if menu_item(ui, Some(Icon::Stash), "Stash", None, true).clicked() {
+    if menu_item(ui, Some(Icon::Stash), tr("Stash"), None, true).clicked() {
         actions.push(Action::Stash(StashCommand::Stash));
         ui.close();
     }

@@ -7,6 +7,7 @@
 
 use egui::{Context, ScrollArea, Ui, vec2};
 use gitext_git::GitRunner;
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
 
@@ -53,7 +54,10 @@ fn parse(output: &str) -> Vec<LogLine> {
 }
 
 fn header(from: &str, to: &str) -> String {
-    format!("Commit log from '{from}' to '{to}' ({MOST_RECENT}):")
+    trf(
+        "Commit log from '{0}' to '{1}' ({2}):",
+        &[&from, &to, &tr(MOST_RECENT)],
+    )
 }
 
 /// The table as text, without empty lines: `first` between a commit and its first line, `rest`
@@ -104,8 +108,10 @@ fn html(from: &str, to: &str, lines: &[LogLine]) -> String {
     text + "</table>"
 }
 
+/// The header of the HTML, which GE leaves in English.
 fn escaped_header(from: &str, to: &str) -> String {
-    header(&escaped(from), &escaped(to))
+    let (from, to) = (escaped(from), escaped(to));
+    format!("Commit log from '{from}' to '{to}' ({MOST_RECENT}):")
 }
 
 /// The arguments of `git log` for `line` with the revisions in the places of `{0}` and `{1}`.
@@ -181,14 +187,14 @@ impl ReleaseWindow {
         self.generated = None;
         self.error = None;
         let (from, to) = (self.from.trim().to_owned(), self.to.trim().to_owned());
-        for (value, name) in [(&from, "From"), (&to, "To")] {
+        for (value, name) in [(&from, tr("From")), (&to, tr("To"))] {
             if value.is_empty() {
-                self.error = Some(format!("'{name}' commit must be specified"));
+                self.error = Some(trf("'{0}' commit must be specified", &[&name]));
                 return;
             }
             // It would be an option of git log.
             if value.starts_with('-') {
-                self.error = Some(format!("'{name}' is no revision: {value}"));
+                self.error = Some(trf("'{0}' is no revision: {1}", &[&name, &value]));
                 return;
             }
         }
@@ -216,9 +222,9 @@ impl ReleaseWindow {
             |g| super::grouped(g.commits.len() as u64),
         );
         ui.horizontal(|ui| {
-            ui.label(format!("Revisions count = {count}"));
+            ui.label(trf("Revisions count = {0}", &[&count]));
             ui.add_space(6.0);
-            ui.label("Sorting: Most recent revisions are listed on top.");
+            ui.label(tr("Sorting: Most recent revisions are listed on top."));
         });
         widgets::section_frame().show(ui, |ui| {
             let lines = generated.map_or(&[][..], |g| &g.shown);
@@ -236,13 +242,16 @@ impl ReleaseWindow {
             });
         });
         ui.add_space(4.0);
-        ui.label("Copy to clipboard");
+        ui.label(tr("Copy to clipboard"));
         let any = generated.filter(|g| !g.commits.is_empty());
         let buttons = [
-            ("original output", "as is"),
-            ("as text table (tabs)", "separate columns with tabs"),
-            ("as text table (spaces)", "separate columns with spaces"),
-            ("as HTML table", "the HTML code, as plain text"),
+            (tr("original output"), tr("as is")),
+            (tr("as text table (tabs)"), tr("separate columns with tabs")),
+            (
+                tr("as text table (spaces)"),
+                tr("separate columns with spaces"),
+            ),
+            (tr("as HTML table"), tr("the HTML code, as plain text")),
         ];
         for (index, (text, meaning)) in buttons.into_iter().enumerate() {
             ui.horizontal(|ui| {
@@ -306,7 +315,7 @@ impl PluginWindow for ReleaseWindow {
 
     fn show(&mut self, ctx: &Context, _keep_open: bool) -> Outcome {
         let mut outcome = Outcome::default();
-        let title = PluginId::ReleaseNotes.plugin().name;
+        let title = tr(PluginId::ReleaseNotes.plugin().name);
         let width = (ctx.content_rect().width() - 40.0).min(614.0);
         let height = (ctx.content_rect().height() - 395.0).clamp(60.0, 320.0);
         let busy = self.is_busy();
@@ -314,21 +323,23 @@ impl PluginWindow for ReleaseWindow {
         let ((), close) = dialogs::dialog(ctx, "release_notes", title, width, |ui| {
             generate |= field(
                 ui,
-                "Commit expression \"From\" (excluding):",
+                tr("Commit expression \"From\" (excluding):"),
                 &mut self.from,
                 162.0,
             );
             generate |= field(
                 ui,
-                "Commit expression \"To\" (including):",
+                tr("Commit expression \"To\" (including):"),
                 &mut self.to,
                 162.0,
             );
-            ui.label("(Commit expressions can be commit hashes, branch names, tag names)");
+            ui.label(tr(
+                "(Commit expressions can be commit hashes, branch names, tag names)",
+            ));
             generate |= field(ui, "git log arguments:", &mut self.arguments, 320.0);
             ui.horizontal(|ui| {
                 let size = vec2(105.0, metrics::DIALOG_BUTTON_HEIGHT);
-                let button = egui::Button::new("Generate").min_size(size);
+                let button = egui::Button::new(tr("Generate")).min_size(size);
                 generate |= ui.add_enabled(!busy, button).clicked();
                 if busy {
                     ui.spinner();

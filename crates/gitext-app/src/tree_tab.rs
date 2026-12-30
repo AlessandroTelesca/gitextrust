@@ -1,6 +1,7 @@
 //! The "File tree" tab: the tree of the selected commit, read directory by directory as folders
 //! are opened, and the contents of the selected file, like GE's `RevisionFileTreeControl`.
 
+use gitext_i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -189,7 +190,7 @@ pub(crate) fn show(
     work_tree: Option<&Path>,
 ) {
     let Some(commit) = commit else {
-        note(ui, "No revision selected");
+        note(ui, tr("No revision selected"));
         return;
     };
     let tab = &mut browse.tree;
@@ -285,9 +286,9 @@ fn tree(
     work_tree: Option<&Path>,
 ) -> Option<OpenRequest> {
     let problem = match tab.listings.get(&commit).and_then(|m| m.get(Path::new(""))) {
-        None => Some("Loading…".to_owned()),
+        None => Some(tr("Loading…").to_owned()),
         Some(Err(e)) => Some(e.clone()),
-        Some(Ok(entries)) if entries.is_empty() => Some("No files".to_owned()),
+        Some(Ok(entries)) if entries.is_empty() => Some(tr("No files").to_owned()),
         Some(Ok(_)) => None,
     };
     if let Some(problem) = problem {
@@ -351,13 +352,18 @@ fn tree(
                     ui.memory_mut(|m| m.request_focus(tree_id));
                 }
                 context_menu(&response, |ui| {
-                    let history =
-                        menu_item(ui, Some(Icon::FileHistory), "File history", Some("H"), true);
+                    let history = menu_item(
+                        ui,
+                        Some(Icon::FileHistory),
+                        tr("File history"),
+                        Some("H"),
+                        true,
+                    );
                     if history.clicked() {
                         open = open_request(WindowKind::History, commit, row);
                     }
                     let can_blame = matches!(row.kind, EntryKind::Blob | EntryKind::Symlink);
-                    let blame = menu_item(ui, Some(Icon::Blame), "Blame", Some("B"), can_blame);
+                    let blame = menu_item(ui, Some(Icon::Blame), tr("Blame"), Some("B"), can_blame);
                     if blame.clicked() {
                         open = open_request(WindowKind::Blame, commit, row);
                     }
@@ -418,7 +424,11 @@ fn tree_row(
         let chevron = Rect::from_min_size(pos2(x0 - width, rect.top()), vec2(width, ROW_HEIGHT));
         let button = ui.interact(chevron, tree.with(("chevron", &row.path)), Sense::CLICK);
         button.widget_info(|| {
-            let verb = if row.expanded { "Collapse" } else { "Expand" };
+            let verb = if row.expanded {
+                tr("Collapse")
+            } else {
+                tr("Expand")
+            };
             WidgetInfo::labeled(Role::Button, true, format!("{verb} {path}"))
         });
         if button.clicked() {
@@ -510,7 +520,7 @@ pub(crate) fn file_view(
         }
         Some(FileContent::Nothing) => {}
         None => {
-            note(ui, "Loading…");
+            note(ui, tr("Loading…"));
             let force = forced.contains(&key);
             loader.request(Slot::Content, move |runner, cache| {
                 let content = load_content(runner, cache, key.0, &key.1, force);
@@ -548,7 +558,7 @@ fn load_content(
     match entry.kind {
         EntryKind::Tree => return FileContent::Nothing,
         EntryKind::Commit => {
-            let line = format!("Subproject commit {}", entry.id);
+            let line = trf("Subproject commit {0}", &[&entry.id]);
             return FileContent::Text(TextDocument::new(&line));
         }
         EntryKind::Blob | EntryKind::Symlink => {}

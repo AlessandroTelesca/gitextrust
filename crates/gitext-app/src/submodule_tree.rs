@@ -3,6 +3,7 @@
 //!
 //! A repository without a `.gitmodules` here or above it starts no git for this.
 
+use gitext_i18n::{tr, trf};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -88,7 +89,7 @@ impl Submodules {
             });
         match spawned {
             Ok(_) => self.rx = Some(rx),
-            Err(e) => self.loaded = Some(Err(format!("Cannot start a thread: {e}"))),
+            Err(e) => self.loaded = Some(Err(trf("Cannot start a thread: {0}", &[&e]))),
         }
     }
 
@@ -105,7 +106,7 @@ impl Submodules {
         let read = match rx.try_recv() {
             Ok(read) => read,
             Err(TryRecvError::Empty) => return false,
-            Err(TryRecvError::Disconnected) => Err("Reading the submodules failed.".to_owned()),
+            Err(TryRecvError::Disconnected) => Err(tr("Reading the submodules failed.").to_owned()),
         };
         self.rx = None;
         self.loaded = Some(read.map(Arc::new));
@@ -134,7 +135,7 @@ impl Submodules {
 pub(crate) fn label(name: &str, initialised: bool, branch: Option<&str>) -> String {
     match branch {
         Some(branch) => format!("{name} ({branch})"),
-        None if initialised => format!("{name} (no branch)"),
+        None if initialised => trf("{0} (no branch)", &[&name]),
         None => name.to_owned(),
     }
 }

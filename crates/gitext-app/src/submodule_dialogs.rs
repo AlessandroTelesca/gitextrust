@@ -2,6 +2,7 @@
 //! (`FormAddSubmodule`) and "Submodule conflict" (`FormMergeSubmodule`, which the conflicts
 //! dialog opens).
 
+use gitext_i18n::{tr, trf};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -62,9 +63,9 @@ pub(crate) struct ManageWindow {
 /// GE's "Not initialized", "Modified" and "Up-to-date".
 fn status_name(status: SubmoduleStatus) -> &'static str {
     match status {
-        SubmoduleStatus::Conflicted => "Conflicted",
-        SubmoduleStatus::NotInitialised => "Not initialized",
-        SubmoduleStatus::NewCommits | SubmoduleStatus::Modified => "Modified",
+        SubmoduleStatus::Conflicted => tr("Conflicted"),
+        SubmoduleStatus::NotInitialised => tr("Not initialized"),
+        SubmoduleStatus::NewCommits | SubmoduleStatus::Modified => tr("Modified"),
         SubmoduleStatus::UpToDate => "Up-to-date",
     }
 }
@@ -72,13 +73,13 @@ fn status_name(status: SubmoduleStatus) -> &'static str {
 fn status_text(submodule: &Submodule) -> String {
     let mut what = Vec::new();
     if submodule.new_commits {
-        what.push("another commit is checked out");
+        what.push(tr("another commit is checked out"));
     }
     if submodule.modified {
-        what.push("changed files");
+        what.push(tr("changed files"));
     }
     if submodule.untracked {
-        what.push("untracked files");
+        what.push(tr("untracked files"));
     }
     let name = status_name(submodule.status);
     if what.is_empty() {
@@ -144,7 +145,7 @@ impl ManageWindow {
         let list = match rx.try_recv() {
             Ok(list) => list,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("Reading the submodules failed.".to_owned()),
+            Err(TryRecvError::Disconnected) => Err(tr("Reading the submodules failed.").to_owned()),
         };
         self.rx = None;
         let kept = self.selected.take().filter(|path| {
@@ -185,7 +186,7 @@ impl ManageWindow {
         let ((), close) = dialogs::dialog(
             ctx,
             "submodules_dialog",
-            "Submodules",
+            tr("Submodules"),
             WIDTH.min(ctx.content_rect().width() - 30.0),
             |ui| {
                 if under || busy {
@@ -216,18 +217,18 @@ impl ManageWindow {
                 *hold = true;
             }
         } else if let Some(path) = self.remove.clone() {
-            let text = format!(
-                "Are you sure you want to remove the submodule '{}'?\n\nIts directory and its \
+            let text = trf(
+                "Are you sure you want to remove the submodule '{0}'?\n\nIts directory and its \
                  repository stay on the disk. Commit the result.",
-                path.display()
+                &[&path.display()],
             );
             let answer = dialogs::choose(
                 ctx,
-                "Remove",
+                tr("Remove"),
                 &text,
                 Icon::Information,
                 None,
-                &[("Yes", true), ("No", true)],
+                &[(tr("Yes"), true), (tr("No"), true)],
                 1,
             );
             if let Some(answer) = answer {
@@ -250,7 +251,7 @@ impl ManageWindow {
                 ui.add_space(4.0);
                 let size = vec2(LIST_WIDTH, metrics::DIALOG_BUTTON_HEIGHT);
                 add = ui
-                    .add(egui::Button::new("Add submodule").min_size(size))
+                    .add(egui::Button::new(tr("Add submodule")).min_size(size))
                     .clicked();
             });
             ui.add_space(6.0);
@@ -272,21 +273,24 @@ impl ManageWindow {
                 let button = egui::Button::new(text).min_size(size);
                 ui.add_enabled(selected.is_some(), button).clicked()
             };
-            if button(ui, "Synchronize")
+            if button(ui, tr("Synchronize"))
                 && let Some(path) = selected.clone()
             {
                 *request = Some(ManageRequest::Synchronize(path));
             }
-            if button(ui, "Update")
+            if button(ui, tr("Update"))
                 && let Some(path) = selected.clone()
             {
                 *request = Some(ManageRequest::Update(path));
             }
-            if button(ui, "Remove") {
+            if button(ui, tr("Remove")) {
                 self.remove = selected.clone();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new("Close").min_size(size)).clicked() {
+                if ui
+                    .add(egui::Button::new(tr("Close")).min_size(size))
+                    .clicked()
+                {
                     *request = Some(ManageRequest::Close);
                 }
             });
@@ -310,7 +314,7 @@ impl ManageWindow {
                 let width = ui.available_width();
                 let (header, _) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::hover());
                 ui.painter().rect_filled(header, 0.0, p.control_bg);
-                columns(ui, header, "Name", "Status");
+                columns(ui, header, tr("Name"), tr("Status"));
                 let size = vec2(width, LIST_HEIGHT);
                 ui.allocate_ui(size, |ui| {
                     ui.set_min_size(size);
@@ -325,7 +329,7 @@ impl ManageWindow {
     fn rows(&mut self, ui: &mut Ui) {
         let list = match &self.list {
             None => {
-                ui.label("Reading…");
+                ui.label(tr("Reading…"));
                 return;
             }
             Some(Err(e)) => {
@@ -335,7 +339,7 @@ impl ManageWindow {
             Some(Ok(list)) => list,
         };
         if list.is_empty() {
-            ui.label("No submodules");
+            ui.label(tr("No submodules"));
         }
         for submodule in list {
             let selected = self.selected.as_ref() == Some(&submodule.path);
@@ -362,7 +366,7 @@ impl ManageWindow {
             list.iter()
                 .find(|s| Some(&s.path) == self.selected.as_ref())
         });
-        group(ui, "Details", |ui| {
+        group(ui, tr("Details"), |ui| {
             let field = |ui: &mut Ui, caption: &str, value: String| {
                 labeled(ui, caption, CAPTION, |ui, label| {
                     ui.add(egui::Label::new(&value).truncate())
@@ -373,15 +377,15 @@ impl ManageWindow {
             let text = |f: &dyn Fn(&Submodule) -> Option<String>| {
                 submodule.and_then(f).unwrap_or_default()
             };
-            field(ui, "Name", text(&|s| Some(s.name.clone())));
-            field(ui, "Remote path", text(&|s| s.url.clone()));
+            field(ui, tr("Name"), text(&|s| Some(s.name.clone())));
+            field(ui, tr("Remote path"), text(&|s| s.url.clone()));
             field(
                 ui,
-                "Local path",
+                tr("Local path"),
                 text(&|s| Some(s.path.display().to_string())),
             );
-            field(ui, "Commit", text(&|s| s.commit.map(|c| c.to_hex())));
-            labeled(ui, "Branch", CAPTION, |ui, label| {
+            field(ui, tr("Commit"), text(&|s| s.commit.map(|c| c.to_hex())));
+            labeled(ui, tr("Branch"), CAPTION, |ui, label| {
                 let value = text(&|s| s.describe.clone());
                 let width = ui.available_width() - 64.0 - ui.spacing().item_spacing.x;
                 ui.allocate_ui_with_layout(
@@ -395,14 +399,18 @@ impl ManageWindow {
                 );
                 let cloned = submodule.filter(|s| s.head.is_some());
                 let button =
-                    egui::Button::image_and_text(icons::image(ui.ctx(), Icon::Pull), "Pull");
+                    egui::Button::image_and_text(icons::image(ui.ctx(), Icon::Pull), tr("Pull"));
                 if ui.add_enabled(cloned.is_some(), button).clicked()
                     && let Some(submodule) = cloned
                 {
                     *request = Some(ManageRequest::Pull(submodule.path.clone()));
                 }
             });
-            field(ui, "Status", submodule.map(status_text).unwrap_or_default());
+            field(
+                ui,
+                tr("Status"),
+                submodule.map(status_text).unwrap_or_default(),
+            );
         });
     }
 }
@@ -471,7 +479,7 @@ impl AddDialog {
     fn options(&self) -> Result<AddSubmodule, String> {
         let (url, path) = (self.url.trim(), self.path.trim());
         if url.is_empty() || path.is_empty() {
-            return Err("A remote path and local path are required".to_owned());
+            return Err(tr("A remote path and local path are required").to_owned());
         }
         let branch = self.branch.trim();
         Ok(AddSubmodule {
@@ -487,7 +495,7 @@ impl AddDialog {
         let (answer, close) = dialogs::dialog(
             ctx,
             "add_submodule_dialog",
-            "Add submodule",
+            tr("Add submodule"),
             ADD_WIDTH,
             |ui| {
                 if asking || busy {
@@ -499,12 +507,14 @@ impl AddDialog {
         if let Some(options) = &self.confirm {
             let answer = dialogs::choose(
                 ctx,
-                "Add submodule",
-                "The URL contains a password. git writes it into .gitmodules, which gets \
+                tr("Add submodule"),
+                tr(
+                    "The URL contains a password. git writes it into .gitmodules, which gets \
                  committed.\n\nAdd the submodule with it anyway?",
+                ),
                 Icon::Warning,
                 None,
-                &[("Yes", true), ("No", true)],
+                &[(tr("Yes"), true), (tr("No"), true)],
                 1,
             )?;
             ctx.request_repaint();
@@ -520,13 +530,13 @@ impl AddDialog {
 
     fn layout(&mut self, ui: &mut Ui) -> Option<AddAnswer> {
         let mut answer = None;
-        labeled(ui, "Path to submodule", 120.0, |ui, label| {
+        labeled(ui, tr("Path to submodule"), 120.0, |ui, label| {
             let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
             let field = combo_box(
                 ui,
                 &mut self.url,
                 "add_submodule_url",
-                "Sources",
+                tr("Sources"),
                 label,
                 width,
                 &self.sources,
@@ -535,7 +545,10 @@ impl AddDialog {
                 self.url_changed();
             }
             let size = vec2(BROWSE_WIDTH, metrics::TEXT_BOX_HEIGHT);
-            if ui.add(egui::Button::new("Browse").min_size(size)).clicked() {
+            if ui
+                .add(egui::Button::new(tr("Browse")).min_size(size))
+                .clicked()
+            {
                 self.browsing = !self.browsing;
             }
         });
@@ -562,7 +575,7 @@ impl AddDialog {
                 None => {}
             }
         }
-        labeled(ui, "Local path", 120.0, |ui, label| {
+        labeled(ui, tr("Local path"), 120.0, |ui, label| {
             let field = ui
                 .add_sized(
                     vec2(ui.available_width(), metrics::TEXT_BOX_HEIGHT),
@@ -573,13 +586,13 @@ impl AddDialog {
                 self.path_edited = !self.path.is_empty();
             }
         });
-        labeled(ui, "Branch", 120.0, |ui, label| {
+        labeled(ui, tr("Branch"), 120.0, |ui, label| {
             let width = ui.available_width() - 70.0 - ui.spacing().item_spacing.x;
             let (_, arrow) = combo_box_with_arrow(
                 ui,
                 &mut self.branch,
                 "add_submodule_branch",
-                "Branches",
+                tr("Branches"),
                 label,
                 width,
                 &self.branches,
@@ -596,7 +609,7 @@ impl AddDialog {
                 ui.spinner();
             }
         });
-        ui.checkbox(&mut self.force, "Force");
+        ui.checkbox(&mut self.force, tr("Force"));
         error_slot(ui, self.error.as_deref());
         let row = vec2(ui.available_width(), metrics::DIALOG_BUTTON_HEIGHT);
         ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
@@ -604,10 +617,16 @@ impl AddDialog {
                 metrics::DIALOG_BUTTON_MIN_WIDTH,
                 metrics::DIALOG_BUTTON_HEIGHT,
             );
-            if ui.add(egui::Button::new("Cancel").min_size(size)).clicked() {
+            if ui
+                .add(egui::Button::new(tr("Cancel")).min_size(size))
+                .clicked()
+            {
                 answer = Some(AddAnswer::Close);
             }
-            if ui.add(egui::Button::new("Add").min_size(size)).clicked() {
+            if ui
+                .add(egui::Button::new(tr("Add")).min_size(size))
+                .clicked()
+            {
                 match self.options() {
                     Ok(options) => {
                         self.error = None;
@@ -711,7 +730,7 @@ impl MergeSubmodule {
         });
         match spawned {
             Ok(()) => self.staging = true,
-            Err(e) => out.message = Some(("Submodule conflict", e, Icon::Warning)),
+            Err(e) => out.message = Some((tr("Submodule conflict"), e, Icon::Warning)),
         }
     }
 
@@ -729,7 +748,7 @@ impl MergeSubmodule {
                     match result {
                         Ok(()) => out.close = true,
                         Err(e) => {
-                            let title = "Submodule conflict";
+                            let title = tr("Submodule conflict");
                             out.message = Some((title, e, Icon::Warning));
                         }
                     }
@@ -761,15 +780,15 @@ impl MergeSubmodule {
         let ((), close) = dialogs::dialog(
             ctx,
             "merge_submodule_dialog",
-            "Submodule conflict",
+            tr("Submodule conflict"),
             MERGE_WIDTH,
             |ui| {
                 if under || busy {
                     ui.disable();
                 }
-                ui.label(format!(
-                    "There is a conflict on the submodule: {}",
-                    self.path.display()
+                ui.label(trf(
+                    "There is a conflict on the submodule: {0}",
+                    &[&self.path.display()],
                 ));
                 ui.add_space(6.0);
                 for (caption, id) in &self.sides {
@@ -780,33 +799,36 @@ impl MergeSubmodule {
                     let read = self.read.as_ref();
                     let current = read.and_then(|r| r.current);
                     let value = current.map_or_else(String::new, |id| id.to_hex());
-                    commit_row(ui, "Current", &value);
-                    refresh = widgets::toolbar_button(ui, Icon::Refresh, "Refresh").clicked();
+                    commit_row(ui, tr("Current"), &value);
+                    refresh = widgets::toolbar_button(ui, Icon::Refresh, tr("Refresh")).clicked();
                 });
                 if let Some(read) = &self.read
                     && !read.branches.is_empty()
                 {
-                    let text = format!("Branches with both commits: {}", read.branches.join(", "));
+                    let text = trf(
+                        "Branches with both commits: {0}",
+                        &[&read.branches.join(", ")],
+                    );
                     ui.add(egui::Label::new(text).wrap());
                 }
                 ui.add_space(8.0);
                 ui.spacing_mut().interact_size.y = metrics::DIALOG_BUTTON_HEIGHT;
                 ui.horizontal(|ui| {
-                    let button = ui.add_enabled(cloned, egui::Button::new("Open submodule"));
+                    let button = ui.add_enabled(cloned, egui::Button::new(tr("Open submodule")));
                     dialogs::default_focus(ui, &button, "merge_submodule_dialog");
                     open = button.clicked();
                     let both = cloned && self.sides[1..].iter().all(|s| s.1.is_some());
                     checkout = ui
-                        .add_enabled(both, egui::Button::new("Checkout Branch"))
+                        .add_enabled(both, egui::Button::new(tr("Checkout Branch")))
                         .clicked();
                     stage = ui
-                        .add_enabled(cloned, egui::Button::new("Stage Current"))
+                        .add_enabled(cloned, egui::Button::new(tr("Stage Current")))
                         .clicked();
                 });
             },
         );
         if open && let Err(e) = launch(ctx, &work_tree) {
-            out.message = Some(("Submodule conflict", e, Icon::Warning));
+            out.message = Some((tr("Submodule conflict"), e, Icon::Warning));
         }
         if checkout {
             let runner = self.target.runner.in_dir(&work_tree);

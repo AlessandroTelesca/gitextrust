@@ -4,6 +4,7 @@
 //! "Conflicts resolved", "Skip patch" and "Abort patch" are the operation bar's commands, with
 //! their questions; "Solve conflicts" is the conflicts dialog. The dialog stays open beneath them.
 
+use gitext_i18n::{tr, trf};
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -113,7 +114,7 @@ impl ApplyDialog {
         let (tx, rx) = mpsc::channel();
         match self.target.spawn(tx, State::read) {
             Ok(()) => self.reading = Some(rx),
-            Err(e) => self.message = Some(("Apply patch", e, Icon::Warning)),
+            Err(e) => self.message = Some((tr("Apply patch"), e, Icon::Warning)),
         }
     }
 
@@ -131,7 +132,7 @@ impl ApplyDialog {
                 self.scroll.reveal = current;
                 self.state = Some(state);
             }
-            Err(e) => self.message = Some(("Apply patch", e, Icon::Warning)),
+            Err(e) => self.message = Some((tr("Apply patch"), e, Icon::Warning)),
         }
     }
 
@@ -143,7 +144,7 @@ impl ApplyDialog {
 
     /// What "Apply patch" asks git to do, or why it cannot.
     fn work(&self) -> Result<Work, String> {
-        let none = || "Please select a patch to apply".to_owned();
+        let none = || tr("Please select a patch to apply").to_owned();
         let base = &self.target.work_tree;
         let ignore_whitespace = self.prefs.ignore_whitespace;
         let options = AmOptions {
@@ -154,7 +155,7 @@ impl ApplyDialog {
             Source::File => {
                 let file = self.file.path(base).ok_or_else(none)?;
                 if !file.is_file() {
-                    return Err(format!("{} is not a file.", file.display()));
+                    return Err(trf("{0} is not a file.", &[&file.display()]));
                 }
                 if is_diff_file(&file).map_err(|e| error_text(&e))? {
                     Ok(Work::ApplyDiff {
@@ -172,7 +173,7 @@ impl ApplyDialog {
                 let folder = self.folder.path(base).ok_or_else(none)?;
                 let files: Vec<PathBuf> = patch_files_in(&folder).map_err(|e| error_text(&e))?;
                 if files.is_empty() {
-                    return Err(format!("There is no file in {}.", folder.display()));
+                    return Err(trf("There is no file in {0}.", &[&folder.display()]));
                 }
                 Ok(Work::Mail { files, options })
             }
@@ -196,14 +197,14 @@ impl ApplyDialog {
             return;
         }
         let busy = self.reading.is_some() || state.is_none();
-        let title = format!("Apply patch ({})", self.target.work_tree.display());
+        let title = trf("Apply patch ({0})", &[&self.target.work_tree.display()]);
         let mut apply = false;
         let ((), close) = dialogs::dialog(ctx, "apply_patch_dialog", &title, WIDTH, |ui| {
             ui.add_enabled_ui(!in_patch, |ui| {
                 self.sources(ui);
                 ui.horizontal(|ui| {
                     let mut ignore = self.prefs.ignore_whitespace;
-                    if ui.checkbox(&mut ignore, "Ignore Wh.spc.").changed() {
+                    if ui.checkbox(&mut ignore, tr("Ignore Wh.spc.")).changed() {
                         remember(&mut self.prefs, self.config_dir.as_ref(), |p| {
                             p.ignore_whitespace = ignore;
                         });
@@ -215,7 +216,7 @@ impl ApplyDialog {
                         });
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        apply = action(ui, "Apply patch", !busy, !in_patch);
+                        apply = action(ui, tr("Apply patch"), !busy, !in_patch);
                     });
                 });
             });
@@ -225,37 +226,37 @@ impl ApplyDialog {
                 ui.allocate_ui(vec2(width, LIST_HEIGHT), |ui| self.patches(ui, asked));
                 ui.vertical(|ui| {
                     ui.set_width(BUTTONS);
-                    if action(ui, "Add files", true, false) {
+                    if action(ui, tr("Add files"), true, false) {
                         self.add = Some(AddFiles {
                             filter: ".".to_owned(),
                             force: false,
                         });
                     }
-                    if action(ui, "Solve conflicts", conflicts, conflicts) {
+                    if action(ui, tr("Solve conflicts"), conflicts, conflicts) {
                         asked.out.then = Some(OpCommand::ResolveConflicts);
                     }
                     let resolved = in_patch && !conflicts && !staged_before && !busy;
-                    if action(ui, "Conflicts resolved", resolved, resolved) {
+                    if action(ui, tr("Conflicts resolved"), resolved, resolved) {
                         asked.out.then = Some(OpCommand::Continue(Operation::Am));
                     }
-                    if action(ui, "Skip patch", in_patch && !busy, false) {
+                    if action(ui, tr("Skip patch"), in_patch && !busy, false) {
                         asked.out.then = Some(OpCommand::Skip(Operation::Am));
                     }
-                    if action(ui, "Abort patch", in_patch && !busy, false) {
+                    if action(ui, tr("Abort patch"), in_patch && !busy, false) {
                         asked.out.then = Some(OpCommand::Abort(Operation::Am));
                     }
                 });
             });
             if conflicts {
-                error_line(ui, "There are unresolved merge conflicts");
+                error_line(ui, tr("There are unresolved merge conflicts"));
             } else if staged_before {
                 error_line(
                     ui,
-                    "No patch was applied, because changes were staged. Abort keeps them.",
+                    tr("No patch was applied, because changes were staged. Abort keeps them."),
                 );
             }
             button_row(ui, |ui| {
-                if button(ui, "Close", true).clicked() {
+                if button(ui, tr("Close"), true).clicked() {
                     asked.close = true;
                 }
                 if busy {
@@ -266,7 +267,7 @@ impl ApplyDialog {
         if apply {
             match self.work() {
                 Ok(work) => asked.work = Some(work),
-                Err(e) => self.message = Some(("Apply patch", e, Icon::Warning)),
+                Err(e) => self.message = Some((tr("Apply patch"), e, Icon::Warning)),
             }
             ctx.request_repaint();
         }
@@ -280,8 +281,8 @@ impl ApplyDialog {
     fn sources(&mut self, ui: &mut Ui) {
         let base = self.target.work_tree.clone();
         for (source, text) in [
-            (Source::File, "Patch file"),
-            (Source::Folder, "Patch directory"),
+            (Source::File, tr("Patch file")),
+            (Source::Folder, tr("Patch directory")),
         ] {
             ui.horizontal_top(|ui| {
                 ui.allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
@@ -292,17 +293,17 @@ impl ApplyDialog {
                     let (field, label, kind, id, browse) = match source {
                         Source::File => (
                             &mut self.file,
-                            "File:",
+                            tr("File:"),
                             Kind::File,
                             "apply_files",
-                            "Browse for a patch file",
+                            tr("Browse for a patch file"),
                         ),
                         Source::Folder => (
                             &mut self.folder,
-                            "Folder:",
+                            tr("Folder:"),
                             Kind::Folder,
                             "apply_folders",
-                            "Browse for a patch directory",
+                            tr("Browse for a patch directory"),
                         ),
                     };
                     let changed = field.show(ui, label, 48.0, kind, id, &base, browse);
@@ -318,17 +319,17 @@ impl ApplyDialog {
     fn patches(&mut self, ui: &mut Ui, asked: &mut Asked) {
         let patches: &[AmPatch] = self.state.as_ref().map_or(&[], |s| &s.patches);
         let columns = [
-            column("Status", 70.0),
-            column("Name", 60.0),
-            column("Subject", 0.0),
-            column("Author", 120.0),
-            column("Date", 150.0),
+            column(tr("Status"), 70.0),
+            column(tr("Name"), 60.0),
+            column(tr("Subject"), 0.0),
+            column(tr("Author"), 120.0),
+            column(tr("Date"), 150.0),
         ];
         let selected = self.selected;
         let status = |state: AmPatchState| match state {
-            AmPatchState::Applied => "Applied",
-            AmPatchState::Current => "Next",
-            AmPatchState::Skipped => "Skipped",
+            AmPatchState::Applied => tr("Applied"),
+            AmPatchState::Current => tr("Next"),
+            AmPatchState::Skipped => tr("Skipped"),
             AmPatchState::Pending => "",
         };
         let response = table::show(
@@ -381,19 +382,19 @@ impl ApplyDialog {
         };
         let mut run = None;
         let mut done = false;
-        let ((), close) = dialogs::dialog(ctx, "add_files_dialog", "Add files", 420.0, |ui| {
+        let ((), close) = dialogs::dialog(ctx, "add_files_dialog", tr("Add files"), 420.0, |ui| {
             ui.horizontal(|ui| {
-                let label = ui.label("Filter").id;
+                let label = ui.label(tr("Filter")).id;
                 ui.add(widgets::text_box(&mut add.filter).desired_width(f32::INFINITY))
                     .labelled_by(label);
             });
-            ui.checkbox(&mut add.force, "Force");
+            ui.checkbox(&mut add.force, tr("Force"));
             button_row(ui, |ui| {
-                done = button(ui, "Close", true).clicked();
-                if button(ui, "Add files", !add.filter.trim().is_empty()).clicked() {
+                done = button(ui, tr("Close"), true).clicked();
+                if button(ui, tr("Add files"), !add.filter.trim().is_empty()).clicked() {
                     run = Some(false);
                 }
-                if button(ui, "Show files", !add.filter.trim().is_empty()).clicked() {
+                if button(ui, tr("Show files"), !add.filter.trim().is_empty()).clicked() {
                     run = Some(true);
                 }
             });
