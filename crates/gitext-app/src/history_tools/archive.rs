@@ -334,7 +334,10 @@ fn base_box(ui: &mut Ui, commit: &Revision) {
             ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
             ui.label(commit.id.short(10));
             ui.add(egui::Label::new(commit.subject.as_str()).truncate());
-            ui.label(trf("Author:  {0}", &[&commit.author]));
+            ui.label(crate::branch_dialogs::captioned(
+                tr("Author:"),
+                &commit.author,
+            ));
             let date = crate::fmt::relative_date(crate::fmt::now_unix(), commit.commit_time);
             let caption = trf("{0:Commit date|Commit dates}", &[&1]);
             ui.label(format!("{caption}:  {date}"));

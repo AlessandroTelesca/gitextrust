@@ -7,6 +7,7 @@
 use gitext_i18n::{tr, tr_in, trf};
 use std::collections::BTreeMap;
 
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Align, Context, EventFilter, FontId, Key, Layout, Response, Role, ScrollArea, Sense, Stroke,
     StrokeKind, Ui, WidgetInfo, pos2, vec2,
@@ -99,7 +100,14 @@ impl Page {
     /// What the caption of the dialog says.
     fn title(self) -> String {
         match self {
-            Page::Plugin(id) => trf("Settings - Plugin: {0}", &[&tr(id.plugin().name)]),
+            Page::Plugin(id) => {
+                // GE has no whole title: its words for the two parts, and the plugin's name.
+                let plugin = match tr("Plugins") {
+                    "Plugins" => "Plugin",
+                    translated => translated,
+                };
+                format!("{} - {plugin}: {}", tr("Settings"), tr(id.plugin().name))
+            }
             _ => format!("{} - {}", tr("Settings"), tr(Self::all()[self.at()].2)),
         }
     }
@@ -170,7 +178,7 @@ impl SettingsDialog {
             }
             let mut submit = false;
             ui.horizontal_top(|ui| {
-                submit |= self.tree(ui, height);
+                submit |= self.tree(ui, height, width);
                 let size = vec2(ui.available_width(), height);
                 let layout = Layout::top_down(Align::Min);
                 ui.allocate_ui_with_layout(size, layout, |ui| {
@@ -217,10 +225,11 @@ impl SettingsDialog {
     }
 
     /// The tree of the pages. Returns whether Enter was pressed on it.
-    fn tree(&mut self, ui: &mut Ui, height: f32) -> bool {
+    fn tree(&mut self, ui: &mut Ui, height: f32, dialog: f32) -> bool {
         let mut enter = false;
         let border = Stroke::new(1.0, palette().control_border);
-        let (rect, _) = ui.allocate_exact_size(vec2(TREE_WIDTH, height), Sense::hover());
+        let width = tree_width(ui, dialog);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, palette().window_bg);
         ui.painter()
             .rect_stroke(rect, 0.0, border, StrokeKind::Inside);
@@ -232,50 +241,58 @@ impl SettingsDialog {
         let mut group = "";
         let mut chosen = None;
         let pages = Page::all();
-        for &(page, under, name) in &pages {
-            if group != under {
-                group = under;
-                let font = FontId::new(metrics::UI_FONT_SIZE, gitext_ui::fonts::bold_family());
-                ui.add_sized(
-                    vec2(ui.available_width(), TREE_ROW),
-                    egui::Label::new(egui::RichText::new(tr(under)).font(font))
-                        .halign(egui::Align::LEFT),
-                );
-            }
-            let selected = page == self.page;
-            let response = tree_row(&mut ui, tr(name), selected);
-            if selected && self.focus && !ui.is_sizing_pass() {
-                response.request_focus();
-                self.focus = false;
-            }
-            if response.clicked() {
-                response.request_focus();
-                chosen = Some(page);
-            }
-            if response.has_focus() {
-                let filter = EventFilter {
-                    vertical_arrows: true,
-                    ..Default::default()
-                };
-                ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
-                let (up, down) = ui.input_mut(|i| {
-                    let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
-                    (up, i.consume_key(egui::Modifiers::NONE, Key::ArrowDown))
-                });
-                let at = page.at();
-                let next = match (up, down) {
-                    (true, _) => at.saturating_sub(1),
-                    (_, true) => (at + 1).min(pages.len() - 1),
-                    _ => at,
-                };
-                if next != at {
-                    chosen = Some(pages[next].0);
-                    // It takes the keyboard when it is drawn.
-                    self.focus = true;
+        // More pages than a small window shows: the tree scrolls.
+        let area = ScrollArea::vertical()
+            .id_salt("settings_tree")
+            .auto_shrink([false, false]);
+        widgets::scroll_area(&mut ui, area, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for &(page, under, name) in &pages {
+                if group != under {
+                    group = under;
+                    let font = FontId::new(metrics::UI_FONT_SIZE, gitext_ui::fonts::bold_family());
+                    ui.add_sized(
+                        vec2(ui.available_width(), TREE_ROW),
+                        egui::Label::new(egui::RichText::new(tr(under)).font(font))
+                            .halign(egui::Align::LEFT),
+                    );
                 }
-                enter |= ui.input(|i| i.key_pressed(Key::Enter));
+                let selected = page == self.page;
+                let response = tree_row(ui, tr(name), selected);
+                if selected && self.focus && !ui.is_sizing_pass() {
+                    response.request_focus();
+                    response.scroll_to_me(None);
+                    self.focus = false;
+                }
+                if response.clicked() {
+                    response.request_focus();
+                    chosen = Some(page);
+                }
+                if response.has_focus() {
+                    let filter = EventFilter {
+                        vertical_arrows: true,
+                        ..Default::default()
+                    };
+                    ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
+                    let (up, down) = ui.input_mut(|i| {
+                        let up = i.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
+                        (up, i.consume_key(egui::Modifiers::NONE, Key::ArrowDown))
+                    });
+                    let at = page.at();
+                    let next = match (up, down) {
+                        (true, _) => at.saturating_sub(1),
+                        (_, true) => (at + 1).min(pages.len() - 1),
+                        _ => at,
+                    };
+                    if next != at {
+                        chosen = Some(pages[next].0);
+                        // It takes the keyboard when it is drawn.
+                        self.focus = true;
+                    }
+                    enter |= ui.input(|i| i.key_pressed(Key::Enter));
+                }
             }
-        }
+        });
         if let Some(page) = chosen
             && page != self.page
         {
@@ -650,7 +667,13 @@ fn choice<T: Copy + PartialEq>(ui: &mut Ui, caption: &str, items: &[(T, &str)], 
 
 /// A page's row in the tree.
 fn tree_row(ui: &mut Ui, name: &str, selected: bool) -> Response {
-    let size = vec2(ui.available_width(), TREE_ROW);
+    // A name longer than the tree is wide takes a second line.
+    let font = FontId::proportional(metrics::UI_FONT_SIZE);
+    let width = ui.available_width();
+    let mut job = LayoutJob::simple_singleline(name.to_owned(), font, palette().text);
+    job.wrap = TextWrapping::wrap_at_width((width - 16.0).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    let size = vec2(width, TREE_ROW.max(galley.size().y + 4.0));
     // One stop for Tab: the page shown. The arrow keys move on from it.
     let sense = if selected {
         Sense::click()
@@ -676,14 +699,27 @@ fn tree_row(ui: &mut Ui, name: &str, selected: bool) -> Response {
         ui.painter()
             .rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
     }
-    ui.painter().text(
-        pos2(rect.left() + 14.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        name,
-        FontId::proportional(metrics::UI_FONT_SIZE),
-        p.text,
-    );
+    let at = pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, p.text);
     response
+}
+
+/// How wide the tree of a dialog `dialog` wide is: room for its longest name, up to a share of
+/// the dialog.
+fn tree_width(ui: &Ui, dialog: f32) -> f32 {
+    let font = FontId::proportional(metrics::UI_FONT_SIZE);
+    let around = 14.0 + 4.0 + ui.spacing().scroll.allocated_width();
+    Page::all()
+        .iter()
+        .map(|&(_, _, name)| {
+            let text = tr(name).to_owned();
+            let galley = ui
+                .painter()
+                .layout_no_wrap(text, font.clone(), palette().text);
+            galley.size().x + around
+        })
+        .fold(TREE_WIDTH, f32::max)
+        .min((dialog.min(ui.ctx().content_rect().width()) * 0.4).max(TREE_WIDTH))
 }
 
 /// Which configuration the git page shows.

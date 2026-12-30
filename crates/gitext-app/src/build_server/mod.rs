@@ -180,18 +180,9 @@ pub(crate) fn notice(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<crate::Acti
                 .stroke(egui::Stroke::new(1.0, palette().control_border))
                 .inner_margin(egui::Margin::symmetric(6, 2))
                 .show(ui, |ui| {
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(icons::image(ui.ctx(), Icon::Warning));
-                        let text = RichText::new(&message).color(palette().tooltip_text);
-                        let width = (rect.width() - 230.0).max(60.0);
-                        ui.scope(|ui| {
-                            ui.set_max_width(width);
-                            ui.add(egui::Label::new(text).truncate())
-                                .on_hover_text(&message);
-                        });
-                        if repo.refused && ui.button(tr("Credentials...")).clicked() {
-                            actions.push(crate::Action::Build(BuildCommand::Credentials));
-                        }
+                    // One line, from its right end: the frame hugs what is in it, in the corner.
+                    let line = vec2(ui.available_width(), ui.spacing().interact_size.y);
+                    ui.allocate_ui_with_layout(line, Layout::right_to_left(Align::Center), |ui| {
                         let close = ui.button("✖").on_hover_text(tr("Hide this message"));
                         close.widget_info(|| {
                             egui::WidgetInfo::labeled(
@@ -203,6 +194,18 @@ pub(crate) fn notice(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<crate::Acti
                         if close.clicked() {
                             actions.push(crate::Action::Build(BuildCommand::Dismiss));
                         }
+                        if repo.refused && ui.button(tr("Credentials...")).clicked() {
+                            actions.push(crate::Action::Build(BuildCommand::Credentials));
+                        }
+                        let text = RichText::new(&message).color(palette().tooltip_text);
+                        // What is left beside the icon.
+                        let width = (ui.available_width() - 24.0).max(60.0);
+                        ui.scope(|ui| {
+                            ui.set_max_width(width);
+                            ui.add(egui::Label::new(text).truncate())
+                                .on_hover_text(&message);
+                        });
+                        ui.add(icons::image(ui.ctx(), Icon::Warning));
                     });
                 });
         },

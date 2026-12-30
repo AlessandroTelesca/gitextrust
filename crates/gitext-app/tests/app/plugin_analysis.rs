@@ -376,9 +376,19 @@ fn statistics_count_the_committed_files_and_the_commits_of_all_branches() {
         })
         .sum();
     shows(&mut h, &format!("{total} Commits"));
+    let mut rows = Vec::new();
     for line in shortlog.lines() {
         let (count, author) = line.trim().split_once('\t').unwrap();
-        shows(&mut h, &format!("{count} {author}"));
+        let text = format!("{count} {author}");
+        shows(&mut h, &text);
+        rows.push(h.get_by_role_and_label(Role::Label, &text).rect());
+    }
+    // The legend lists them below one another.
+    assert!(rows.len() > 1, "one author only: {shortlog}");
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    for pair in rows.windows(2) {
+        assert!(pair[1].top() >= pair[0].bottom() - 0.5, "{rows:?}");
+        assert_eq!(pair[1].left(), pair[0].left(), "{rows:?}");
     }
 
     let cs = ["src/app.cs", "tests/a_test.cs", "src/Form.Designer.cs"];

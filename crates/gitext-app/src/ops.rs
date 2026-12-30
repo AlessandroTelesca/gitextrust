@@ -81,12 +81,17 @@ pub(crate) enum OpCommand {
 
 /// GE's name of an operation, as a title.
 pub(crate) fn operation_title(operation: Operation) -> &'static str {
+    tr(operation_name(operation))
+}
+
+/// [`operation_title`] in English.
+pub(crate) fn operation_name(operation: Operation) -> &'static str {
     match operation {
-        Operation::Merge => tr("Merge"),
-        Operation::Rebase => tr("Rebase"),
-        Operation::CherryPick => tr("Cherry pick"),
-        Operation::Revert => tr("Revert"),
-        Operation::Am => tr("Patch"),
+        Operation::Merge => "Merge",
+        Operation::Rebase => "Rebase",
+        Operation::CherryPick => "Cherry pick",
+        Operation::Revert => "Revert",
+        Operation::Am => "Patch",
     }
 }
 

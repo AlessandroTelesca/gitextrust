@@ -1269,6 +1269,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "egui_system_font_provider",
+ "fontique",
  "gitext-i18n",
  "png",
 ]

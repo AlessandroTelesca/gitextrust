@@ -459,3 +459,307 @@ fn walk(conf: &Path, repo: &Path, size: Vec2) -> Misfits {
     }
     places
 }
+
+/// The texts painted, as [`misfits`] takes them.
+fn texts(h: &Harness<'_, GitExtApp>) -> Vec<Painted> {
+    let mut texts = Vec::new();
+    for clipped in &h.output().shapes {
+        painted(&clipped.shape, clipped.clip_rect, &mut texts);
+    }
+    texts
+}
+
+/// Where `text` is painted, the last time: a dialog lies over what painted it first.
+fn place_of(h: &Harness<'_, GitExtApp>, text: &str) -> Rect {
+    let texts = texts(h);
+    let found = texts.iter().rev().find(|t| t.text == text);
+    found.unwrap_or_else(|| panic!("no {text:?}")).rect
+}
+
+/// The app on `dir` in German.
+fn in_german(dir: &Path, size: Vec2) -> Harness<'static, GitExtApp> {
+    let conf = dir.join(".git/test-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(conf.join("language.txt"), "language=de\n").unwrap();
+    let mut h = open_configured(&conf, dir);
+    h.set_size(size);
+    wait_until(&mut h, "the history", loaded);
+    settle(&mut h);
+    h
+}
+
+fn menu(h: &mut Harness<'_, GitExtApp>, menu: &str, entry: &str) {
+    click(h, Role::Button, tr_in("FormBrowse", menu));
+    click(h, Role::MenuItem, tr(entry));
+    settle(h);
+}
+
+fn settings_page(h: &mut Harness<'_, GitExtApp>, name: &str) {
+    press(h, Modifiers::COMMAND, Key::Comma);
+    settle(h);
+    let node = h.get_by_role_and_label(Role::Button, tr(name));
+    node.click_accesskit();
+    settle(h);
+    settle(h);
+}
+
+#[test]
+fn german_names_of_the_settings_tree_stay_inside_it() {
+    let _turn = turn();
+    let dir = make_commit_repo("lang-tree");
+    let mut h = in_german(&dir, WINDOW);
+    press(&mut h, Modifiers::COMMAND, Key::Comma);
+    settle(&mut h);
+    for name in [
+        "Create local tracking branches",
+        "Periodic background fetch",
+        "Impact Graph",
+    ] {
+        let row = h.get_by_role_and_label(Role::Button, tr(name)).rect();
+        let text = place_of(&h, tr(name));
+        assert!(
+            text.right() <= row.right() + 0.5,
+            "{name}: {text:?} {row:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_german_page_of_obsolete_branches_is_no_wider_than_the_window() {
+    let _turn = turn();
+    let dir = make_commit_repo("lang-obsolete");
+    let mut h = in_german(&dir, Vec2::new(860.0, 640.0));
+    let cut = |h: &Harness<'_, GitExtApp>| -> Vec<String> {
+        let found = misfits(h).found;
+        found.into_iter().filter(|f| f.starts_with("cut")).collect()
+    };
+    let before = cut(&h);
+    settings_page(&mut h, "Delete obsolete branches");
+    let new: Vec<String> = cut(&h)
+        .into_iter()
+        .filter(|f| !before.contains(f))
+        .collect();
+    assert!(new.is_empty(), "{new:?}");
+    // The caption of the dialog names the plugin in German.
+    let title = format!(
+        "{} - Plugin: {}",
+        tr("Settings"),
+        tr("Delete obsolete branches")
+    );
+    place_of(&h, &title);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_caption_and_the_groups_of_the_german_pull_dialog_are_as_wide_as_it() {
+    let _turn = turn();
+    let dir = make_commit_repo("lang-pull");
+    let mut h = in_german(&dir, Vec2::new(1000.0, 720.0));
+    click(&mut h, Role::Button, tr("Pull options"));
+    click(&mut h, Role::MenuItem, tr("Open pull dialog..."));
+    settle(&mut h);
+    settle(&mut h);
+    let p = gitext_ui::theme::palette();
+    let shapes = support::painted(&h);
+    let caption = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            Shape::Rect(r) if r.fill == p.dialog_caption_bg => Some(r.rect),
+            _ => None,
+        })
+        .expect("the caption");
+    let widest = texts(&h)
+        .iter()
+        .filter(|t| caption.left() <= t.rect.left() && t.rect.top() > caption.bottom())
+        .filter(|t| t.rect.left() < caption.right() && t.rect.top() < caption.top() + 450.0)
+        .fold(0.0, |right: f32, t| right.max(t.rect.right()));
+    assert!(caption.right() >= widest, "{caption:?} {widest}");
+    let groups: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r)
+                if r.stroke.color == p.control_border
+                    && r.rect.width() > 400.0
+                    && caption.x_range().contains(r.rect.left())
+                    && r.rect.top() > caption.bottom() =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(groups.len() >= 4, "{groups:?}");
+    for group in &groups {
+        assert!(
+            (group.right() - groups[0].right()).abs() < 1.0,
+            "{groups:?}"
+        );
+        assert!(group.right() <= caption.right(), "{group:?} {caption:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_german_merge_in_progress_is_said_in_one_sentence() {
+    let _turn = turn();
+    let dir = make_conflict_repo("lang-merge");
+    let h = in_german(&dir, WINDOW);
+    let sentence = tr("{0} is currently in progress with merge conflicts.");
+    assert!(sentence.contains("Merge-Konflikten"), "{sentence}");
+    let whole = sentence.replace("{0}", tr("Merge"));
+    place_of(&h, &whole);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn german_captions_questions_and_tabs_are_translated() {
+    let _turn = turn();
+    let dir = make_commit_repo("lang-captions");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    let mut h = in_german(&dir, WINDOW);
+    // GE's FormBrowse has its own word for the tab.
+    let painted: Vec<String> = texts(&h).into_iter().map(|t| t.text).collect();
+    assert!(painted.iter().any(|t| t == "Diff"), "{painted:?}");
+
+    menu(&mut h, "Commands", "Reset changes...");
+    let question = "Sind Sie sicher, dass Sie Ihre Änderungen zurücksetzen möchten?";
+    wait_for(&mut h, "the question", |h| {
+        h.query_all_by_label_contains(question).next().is_some()
+    });
+    press(&mut h, Modifiers::NONE, Key::Escape);
+
+    menu(&mut h, "Commands", "Archive revision...");
+    wait_for(&mut h, "the commit", |h| {
+        texts(h).iter().any(|t| t.text.starts_with("Autor:"))
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_german_headers_of_the_push_page_stay_in_their_columns() {
+    let _turn = turn();
+    let (h, dir) = open_remote_fixture("lang-push", "");
+    drop(h);
+    let mut h = in_german(&dir, WINDOW);
+    press(&mut h, Modifiers::COMMAND, Key::ArrowUp);
+    click(&mut h, Role::Button, tr("Push multiple branches"));
+    let force = tr("Force");
+    wait_for(&mut h, "the grid", |h| {
+        texts(h).iter().any(|t| t.text == force)
+    });
+    settle(&mut h);
+    let force = place_of(&h, force);
+    let next = texts(&h)
+        .into_iter()
+        .filter(|t| (t.rect.center().y - force.center().y).abs() < 12.0)
+        .filter(|t| t.rect.left() > force.left())
+        .map(|t| t.rect.left())
+        .fold(f32::INFINITY, f32::min);
+    assert!(force.right() + 2.0 <= next, "{force:?} {next}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_browse_button_of_the_german_patch_window_keeps_its_margin() {
+    let _turn = turn();
+    let dir = make_commit_repo("lang-view-patch");
+    let mut h = in_german(&dir, WINDOW);
+    menu(&mut h, "Commands", "View patch file...");
+    wait_for(&mut h, "the window", |h| {
+        !h.state().window_titles().is_empty()
+    });
+    settle(&mut h);
+    // The label is the noun, not GE's verb.
+    let label = place_of(&h, "Patch");
+    let button = place_of(&h, tr("Browse"));
+    let frame = h
+        .query_all_by_role(Role::Window)
+        .map(|node| node.rect())
+        .find(|rect| rect.contains(button.center()))
+        .expect("the window");
+    // As far from the right edge as the label is from the left one.
+    let (left, right) = (label.left() - frame.left(), frame.right() - button.right());
+    assert!(right >= left, "{left} {right}: {button:?} {frame:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_german_stash_buttons_stand_in_rows_with_centred_words() {
+    let _turn = turn();
+    let dir = make_commit_repo("lang-stash");
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    let mut h = in_german(&dir, WINDOW);
+    click(&mut h, Role::Button, tr("Manage stashes"));
+    wait_for_label(&mut h, Role::Button, tr("Stash all changes"));
+    settle(&mut h);
+    let button = |h: &Harness<'_, GitExtApp>, name: &str| {
+        h.get_by_role_and_label(Role::Button, tr(name)).rect()
+    };
+    for (left, right) in [
+        ("Stash all changes", "Stash selected changes"),
+        ("Drop Selected Stash", "Apply Selected Stash"),
+    ] {
+        let (a, b) = (button(&h, left), button(&h, right));
+        assert_eq!((a.top(), a.height()), (b.top(), b.height()), "{left}");
+    }
+    for name in ["Drop Selected Stash", "Stash selected changes"] {
+        let middle = button(&h, name).center().x;
+        let lines: Vec<f32> = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(t) if t.galley.job.text == tr(name) => Some(t),
+                _ => None,
+            })
+            .flat_map(|t| {
+                t.galley
+                    .rows
+                    .iter()
+                    .map(|row| t.pos.x + row.pos.x + row.size.x / 2.0)
+            })
+            .collect();
+        assert!(!lines.is_empty(), "{name}");
+        for line in lines {
+            assert!((line - middle).abs() < 3.0, "{name}: {line} {middle}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_fields_of_the_german_clone_dialog_line_up() {
+    let _turn = turn();
+    let dir = make_commit_repo("lang-clone");
+    let mut h = in_german(&dir, WINDOW);
+    menu(&mut h, "Start", "Clone repository...");
+    wait_for(&mut h, "the dialog", |h| {
+        h.query_all_by_label(tr("Subdirectory to create:"))
+            .next()
+            .is_some()
+    });
+    settle(&mut h);
+    let lefts: Vec<f32> = [
+        "Repository to clone:",
+        "Destination:",
+        "Subdirectory to create:",
+        "Branch:",
+    ]
+    .iter()
+    .map(|&caption| {
+        h.query_all_by_label(tr(caption))
+            .filter(|node| {
+                let role = node.accesskit_node().role();
+                matches!(role, Role::TextInput | Role::ComboBox)
+            })
+            .map(|node| node.rect().left())
+            .next()
+            .unwrap_or_else(|| panic!("no field {caption}"))
+    })
+    .collect();
+    for left in &lefts {
+        assert!((left - lefts[0]).abs() < 1.5, "{lefts:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

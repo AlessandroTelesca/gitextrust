@@ -211,3 +211,55 @@ fn a_combo_box_without_a_text_field_is_used_with_the_keys() {
     assert!(!has(&h, Role::ListBoxOption, "Annotated tag"));
     assert_eq!(shown_in(&h, "Type of tag"), "Annotated tag");
 }
+
+#[test]
+fn a_tooltip_does_not_stay_over_a_dialog_that_opens() {
+    let dir = make_commit_repo("dlg-tooltip");
+    let mut h = open_ops(&dir);
+    h.get_by_role_and_label(Role::Button, "Pull options")
+        .hover();
+    h.run();
+    // Its own name, and the tooltip.
+    let shown = |h: &Harness<'_, GitExtApp>| {
+        painted(h)
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.job.text == "Pull options"))
+    };
+    wait_for(&mut h, "the tooltip", shown);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    h.run();
+    assert!(!shown(&h));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_tree_of_the_settings_scrolls_in_a_small_window() {
+    let dir = make_commit_repo("dlg-tree");
+    let mut h = open_ops(&dir);
+    h.set_size(egui::vec2(640.0, 340.0));
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    h.run();
+    h.run();
+    let last =
+        |h: &Harness<'_, GitExtApp>| h.get_by_role_and_label(Role::Button, "Statistics").rect();
+    let first = h.get_by_role_and_label(Role::Button, "General").rect();
+    assert!(last(&h).bottom() > 340.0, "{:?}", last(&h));
+    h.event(egui::Event::PointerMoved(first.center()));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    for _ in 0..60 {
+        h.step();
+    }
+    assert!(last(&h).bottom() <= 340.0, "{:?}", last(&h));
+    // And it can be picked there.
+    click(&mut h, Role::Button, "Statistics");
+    wait_for_label(&mut h, Role::Label, "Settings - Plugin: Statistics");
+    let _ = std::fs::remove_dir_all(dir);
+}

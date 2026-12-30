@@ -81,11 +81,26 @@ pub(crate) fn show<'a>(
     let mut out = Response::default();
     let p = palette();
     let width = ui.available_width();
-    let fixed: f32 = columns.iter().map(|c| c.width).sum();
-    let fill = (width - fixed - 2.0).max(60.0);
-    let widths: Vec<f32> = columns
+    let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
+    // A column of fixed width has room for its title, however long the translation of it is.
+    let fixed_widths: Vec<f32> = columns
         .iter()
-        .map(|c| if c.width > 0.0 { c.width } else { fill })
+        .map(|c| {
+            if c.width <= 0.0 {
+                return 0.0;
+            }
+            let title = c.title.to_owned();
+            let title = ui.painter().layout_no_wrap(title, font.clone(), p.text);
+            c.width.max(title.size().x + 2.0 * CELL_MARGIN)
+        })
+        .collect();
+    // The scroll bar lies beside the columns, not over the last one.
+    let bar = ui.spacing().scroll.allocated_width();
+    let fixed: f32 = fixed_widths.iter().sum();
+    let fill = (width - fixed - bar - 2.0).max(60.0);
+    let widths: Vec<f32> = fixed_widths
+        .iter()
+        .map(|&w| if w > 0.0 { w } else { fill })
         .collect();
     let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     ui.painter().rect_filled(area, 0.0, p.panel_bg);
@@ -96,7 +111,6 @@ pub(crate) fn show<'a>(
         egui::StrokeKind::Inside,
     );
     let inner = area.shrink(1.0);
-    let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
     let mono_font = FontId::new(metrics::MONO_FONT_SIZE, FontFamily::Monospace);
 
     let header = Rect::from_min_size(inner.min, vec2(inner.width(), HEADER_HEIGHT));
@@ -238,4 +252,61 @@ pub(crate) fn show<'a>(
         }
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Pos2, RawInput, Shape};
+
+    use super::*;
+
+    #[test]
+    fn columns_have_room_for_their_titles_and_stay_clear_of_the_scroll_bar() {
+        const LONG: &str = "Will be fetched to this branch of yours";
+        let columns = [
+            column("Name", 0.0),
+            column(LONG, 60.0),
+            mono("Commit", 74.0),
+        ];
+        let ctx = egui::Context::default();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 200.0))),
+            ..Default::default()
+        };
+        let mut bar_at = 0.0;
+        let mut out = None;
+        for _ in 0..3 {
+            let mut scroll = ListScroll::default();
+            out = Some(ctx.run_ui(input.clone(), |ui| {
+                bar_at = ui.max_rect().right() - ui.spacing().scroll.allocated_width();
+                let row = |_| Row {
+                    cells: vec!["name".into(), "branch".into(), "0123abc4".into()],
+                    label: "row".to_owned(),
+                    selected: false,
+                    icon: None,
+                };
+                show(ui, "t", &columns, 40, 180.0, None, &mut scroll, row, None);
+            }));
+            if let Some(out) = &mut out {
+                out.textures_delta.clear();
+            }
+        }
+        let mut seen = 0;
+        for clipped in out.unwrap().shapes {
+            let Shape::Text(text) = &clipped.shape else {
+                continue;
+            };
+            let rect = text.galley.rect.translate(text.pos.to_vec2());
+            let what = text.galley.job.text.as_str();
+            if what == LONG || what == "0123abc4" {
+                seen += 1;
+                assert!(
+                    rect.right() <= clipped.clip_rect.right(),
+                    "{what}: {rect:?}"
+                );
+                assert!(rect.right() <= bar_at, "{what}: {rect:?} {bar_at}");
+            }
+        }
+        assert!(seen > 2, "{seen}");
+    }
 }

@@ -15,7 +15,7 @@ use gitext_i18n::{tr, tr_in, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
-use crate::branch_dialogs::{combo_box, error_line, focus_selected, group, labeled};
+use crate::branch_dialogs::{captioned, combo_box, error_line, focus_selected, group, labeled};
 use crate::dialogs;
 use crate::fmt;
 use crate::op_prefs::OperationPrefs;
@@ -376,11 +376,12 @@ pub(crate) fn summary(ui: &mut Ui, commit: &Revision) {
         .inner_margin(Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(trf("Author:  {0}", &[&commit.author]));
+            ui.label(captioned(tr("Author:"), &commit.author));
             let date = fmt::relative_date(fmt::now_unix(), commit.author_time);
-            ui.label(trf("Date:  {0}", &[&date]));
+            ui.label(captioned(tr("Date:"), &date));
             ui.label(crate::commit_info::labelled_hash(commit.id));
-            ui.add(egui::Label::new(trf("Message:  {0}", &[&commit.subject])).truncate());
+            let message = captioned(tr("Message:"), &commit.subject);
+            ui.add(egui::Label::new(message).truncate());
         });
 }
 

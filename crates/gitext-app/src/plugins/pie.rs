@@ -75,10 +75,12 @@ pub(super) fn pie(ui: &mut Ui, values: &[u64], text: impl Fn(usize) -> String) {
             mesh.add_triangle(0, step + 1, step + 2);
         }
         ui.painter().add(mesh);
-        if to - from > OUTLINED {
-            let mut line = arc;
-            line.insert(0, centre);
-            outlines.push(Shape::closed_line(line, outline));
+        // The two radii, each a line of its own: a path through the centre gets a spike there
+        // as long as its corner is sharp. A whole circle has none.
+        if to - from > OUTLINED && to - from < 359.99 {
+            for end in [from, to] {
+                outlines.push(Shape::line_segment([centre, on_arc(end)], outline));
+            }
         }
     }
     ui.painter().extend(outlines);
@@ -112,5 +114,36 @@ mod tests {
         // Twelve o'clock lies before the start of the first one.
         assert_eq!(at(10.0, 6.0), Some(2));
         assert_eq!(at(20.0, 10.0), None);
+    }
+
+    #[test]
+    fn nothing_is_drawn_outside_the_pie() {
+        // A whole circle, a sharp slice, one next to all of it, and one too thin to outline.
+        for values in [&[5][..], &[1000, 6], &[6, 1000], &[1000, 1], &[1, 1]] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| pie(ui, values, |_| String::new()));
+            out.textures_delta.clear();
+            let (centre, radius) = out
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Circle(circle) => Some((circle.center, circle.radius)),
+                    _ => None,
+                })
+                .expect("the circle");
+            for primitive in ctx.tessellate(out.shapes, out.pixels_per_point) {
+                let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
+                    continue;
+                };
+                for vertex in mesh.vertices {
+                    let away = (vertex.pos - centre).length();
+                    assert!(away <= radius + 3.0, "{values:?}: {away} of {radius}");
+                }
+            }
+        }
     }
 }

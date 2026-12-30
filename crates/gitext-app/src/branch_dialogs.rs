@@ -527,8 +527,10 @@ pub(crate) fn labeled<R>(
                 vec2(width, metrics::TEXT_BOX_HEIGHT),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    // The fields stay in line: a longer caption takes a second line.
                     ui.set_min_width(width);
-                    ui.label(caption)
+                    ui.set_max_width(width);
+                    ui.add(egui::Label::new(caption).wrap())
                 },
             )
             .inner;
@@ -562,6 +564,11 @@ pub(crate) fn error_slot(ui: &mut Ui, error: Option<&str>) {
             .on_hover_text(&text);
         }
     });
+}
+
+/// A line of a commit summary: a caption with its colon, and what it names.
+pub(crate) fn captioned(caption: &str, value: &str) -> String {
+    format!("{caption}  {value}")
 }
 
 /// A GE group box: a header over a bordered area.
@@ -900,16 +907,15 @@ pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<Ob
                     };
                     return;
                 };
-                ui.label(trf("Author:  {0}", &[&revision.author]));
-                ui.label(trf(
-                    "Date:  {0}",
-                    &[&fmt::relative_date(fmt::now_unix(), revision.author_time)],
-                ));
-                ui.label(trf("Commit hash:  {0}", &[&revision.id.to_hex()]));
+                ui.label(captioned(tr("Author:"), &revision.author));
+                let date = fmt::relative_date(fmt::now_unix(), revision.author_time);
+                ui.label(captioned(tr("Date:"), &date));
+                ui.label(captioned(tr("Commit hash:"), &revision.id.to_hex()));
                 if !names.is_empty() {
-                    ui.label(trf("Branches and tags:  {0}", &[&names]));
+                    ui.label(captioned(tr("Branches and tags:"), &names));
                 }
-                ui.add(egui::Label::new(trf("Message:  {0}", &[&revision.subject])).truncate());
+                let message = captioned(tr("Message:"), &revision.subject);
+                ui.add(egui::Label::new(message).truncate());
             });
         });
 }

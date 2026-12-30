@@ -524,4 +524,14 @@ mod tests {
         assert_eq!(german.trf("{0} {1:day|days} ago", &[&3, &3]), "vor 3 Tagen");
         assert_eq!(german.trf("No {0} here", &[&1]), "No 1 here");
     }
+
+    #[test]
+    fn wrong_translations_of_git_extensions_are_left_out() {
+        let german = Language::from_code("de").unwrap();
+        assert_eq!(german.tr("Autosquash"), "Autosquash");
+        assert_eq!(german.tr_in("FormViewPatch", "Patch"), "Patch");
+        let chinese = Language::from_code("zh-Hans").unwrap();
+        let row = chinese.tr_in("TranslatedStrings", "Working directory");
+        assert!(!row.contains("<-->"), "{row}");
+    }
 }

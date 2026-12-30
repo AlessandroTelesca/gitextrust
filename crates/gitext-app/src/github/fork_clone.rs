@@ -453,23 +453,20 @@ impl ForkClone {
         let place = self
             .target()
             .map_or_else(|_| "...".to_owned(), |p| p.display().to_string());
-        let access = match self.tab {
-            Tab::Mine => tr("You will have push access."),
-            Tab::Search => tr("You can not push unless you are a collaborator."),
+        // GE's two sentences, each whole: a translation has them or it does not.
+        let sentence = match self.tab {
+            Tab::Mine => "Will clone {0} into {1}.\nYou will have push access. {2}",
+            Tab::Search => {
+                "Will clone {0} into {1}.\nYou can not push unless you are a collaborator. {2}"
+            }
         };
         let upstream = self.upstream.trim();
         let added = if self.parent().is_some() && !upstream.is_empty() {
-            format!(
-                " {}",
-                trf("\"{0}\" will be added as a remote.", &[&upstream])
-            )
+            trf("\"{0}\" will be added as a remote.", &[&upstream])
         } else {
             String::new()
         };
-        trf(
-            "Will clone {0} into {1}.\n{2}{3}",
-            &[&url, &place, &access, &added],
-        )
+        trf(sentence, &[&url, &place, &added]).trim_end().to_owned()
     }
 
     fn start_clone(&mut self, ctx: &Context) {

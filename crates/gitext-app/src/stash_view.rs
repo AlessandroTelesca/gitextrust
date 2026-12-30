@@ -2,8 +2,12 @@
 //! buttons on the left, the patch of the focused file on the right. [`crate::stash_window`] has the
 //! state.
 
+use std::sync::Arc;
+
+use egui::text::LayoutJob;
 use egui::{
-    EventFilter, Frame, Key, Margin, Modifiers, Panel, Role, Sense, TextEdit, Ui, UiBuilder, vec2,
+    Align, EventFilter, Frame, Galley, Key, Margin, Modifiers, Panel, Response, Role, Sense,
+    TextEdit, Ui, UiBuilder, Vec2, vec2,
 };
 use gitext_git::Stash;
 use gitext_i18n::tr;
@@ -246,7 +250,7 @@ fn files(ui: &mut Ui, w: &mut StashWindow, keys: bool) {
                     let size = vec2(ui.available_width(), ROW_HEIGHT);
                     ui.allocate_ui_with_layout(
                         size,
-                        egui::Layout::left_to_right(egui::Align::Center),
+                        egui::Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.set_min_size(size);
                             ui.add_space(3.0);
@@ -288,6 +292,39 @@ fn files(ui: &mut Ui, w: &mut StashWindow, keys: bool) {
         w.select_all();
         ui.ctx().request_repaint();
     }
+}
+
+/// The words of a button `width` wide: two lines rather than be cut off, each line centred.
+fn button_words(ui: &Ui, width: f32, text: &str) -> Arc<Galley> {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = LayoutJob::simple(
+        text.to_owned(),
+        font,
+        egui::Color32::PLACEHOLDER,
+        width - 2.0 * ui.spacing().button_padding.x,
+    );
+    job.halign = Align::Center;
+    ui.painter().layout_job(job)
+}
+
+/// The height of a row of those buttons: that of the one with the most lines.
+fn row_height(ui: &Ui, width: f32, texts: &[&str]) -> f32 {
+    texts
+        .iter()
+        .map(|text| button_words(ui, width, text).size().y + 6.0)
+        .fold(metrics::DIALOG_BUTTON_HEIGHT, f32::max)
+}
+
+fn two_line_button(ui: &mut Ui, size: Vec2, text: &str) -> Response {
+    let galley = button_words(ui, size.x, text);
+    let response = ui.add_sized(size, egui::Button::new(""));
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    let color = ui.style().interact(&response).text_color();
+    let top = response.rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(egui::pos2(response.rect.center().x, top), galley, color);
+    response
 }
 
 fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
@@ -334,15 +371,11 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
     }
 
     let half = (ui.available_width() - 4.0) / 2.0;
-    let button = |ui: &mut Ui, text: &str, enabled: bool, tooltip: &str| {
-        let size = vec2(half, metrics::DIALOG_BUTTON_HEIGHT);
-        ui.add_enabled_ui(enabled, |ui| {
-            // Two lines rather than a cut off translation.
-            ui.add_sized(size, egui::Button::new(text).wrap())
-        })
-        .inner
-        .on_hover_text(tooltip)
-        .clicked()
+    let button = |ui: &mut Ui, height: f32, text: &str, enabled: bool, tooltip: &str| {
+        ui.add_enabled_ui(enabled, |ui| two_line_button(ui, vec2(half, height), text))
+            .inner
+            .on_hover_text(tooltip)
+            .clicked()
     };
     let staged = w
         .entries()
@@ -351,9 +384,13 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
         .any(|e| e.group == Group::Index);
     let selection = work_tree && !w.selected.is_empty() && w.entries().is_some();
     let stash = w.shown_stash().is_some();
-    ui.horizontal(|ui| {
+    // The two of a row are as high as each other, whether their words take one line or two.
+    let texts = [tr("Stash all changes"), tr("Stash selected changes")];
+    let height = row_height(ui, half, &texts);
+    ui.horizontal_top(|ui| {
         if button(
             ui,
+            height,
             tr("Stash all changes"),
             idle,
             tr("Save local changes to a new stash, then revert local changes"),
@@ -362,6 +399,7 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
         }
         if button(
             ui,
+            height,
             tr("Stash selected changes"),
             idle && selection,
             tr("Stash changes for the selected files, then revert them to the original state"),
@@ -369,17 +407,22 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
             w.stash_selected();
         }
     });
+    let height = row_height(ui, half, &[tr("Stash staged changes")]);
     if button(
         ui,
+        height,
         tr("Stash staged changes"),
         idle && work_tree && staged,
         tr("Save only what is in the index to a new stash, then revert it"),
     ) {
         w.stash_staged();
     }
-    ui.horizontal(|ui| {
+    let texts = [tr("Drop Selected Stash"), tr("Apply Selected Stash")];
+    let height = row_height(ui, half, &texts);
+    ui.horizontal_top(|ui| {
         if button(
             ui,
+            height,
             tr("Drop Selected Stash"),
             idle && stash,
             tr("Remove the selected stash from the list"),
@@ -388,6 +431,7 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
         }
         if button(
             ui,
+            height,
             tr("Apply Selected Stash"),
             idle && stash,
             tr("Apply the selected stash on top of the current working directory state"),

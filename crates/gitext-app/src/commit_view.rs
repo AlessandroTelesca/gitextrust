@@ -20,7 +20,7 @@ use crate::commit_menus;
 use crate::commit_window::{Busy, CommitWindow, Content, Focus, Prompt, Side};
 use crate::dialogs;
 use crate::diff_tab::{FileRow, IGNORE_ENTRIES, ROW_HEIGHT, file_row};
-use crate::discard_ops::DiscardCommand;
+use crate::discard_ops::{DiscardCommand, reset_question};
 use crate::submodule_ops::SubmoduleCommand;
 use crate::ui_chrome::{context_menu, menu_item, menu_separator};
 
@@ -1010,11 +1010,7 @@ fn prompts(ctx: &Context, w: &mut CommitWindow) {
             entries,
             delete_new,
         } => {
-            let mut text = tr(
-                "Are you sure you want to reset your changes?\n\nThis will delete any \
-                            uncommitted work.",
-            )
-            .to_owned();
+            let mut text = reset_question();
             // From the staged list this also throws away the merge of a conflicted file.
             let conflicted: Vec<String> = entries
                 .iter()

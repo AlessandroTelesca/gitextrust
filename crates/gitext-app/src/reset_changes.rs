@@ -16,6 +16,7 @@ use gitext_ui::Icon;
 use crate::artificial::Artificial;
 use crate::commit_window::{CommitWindow, Side, Written, reset_files};
 use crate::dialogs;
+use crate::discard_ops::reset_question;
 use crate::repo::RepoView;
 
 enum State {
@@ -109,10 +110,7 @@ impl ResetChanges {
                 has_new,
                 delete_new,
             } => {
-                let text = tr(
-                    "Are you sure you want to reset your changes?\n\nThis will delete any \
-                            uncommitted work.",
-                );
+                let text = reset_question();
                 let check = has_new.then_some((
                     tr("Also delete new files and/or directories"),
                     &mut *delete_new,
@@ -122,7 +120,7 @@ impl ResetChanges {
                 let answer = dialogs::choose(
                     ctx,
                     tr("Reset changes"),
-                    text,
+                    &text,
                     Icon::Warning,
                     check,
                     &buttons,

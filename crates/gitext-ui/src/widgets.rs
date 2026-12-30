@@ -379,7 +379,9 @@ fn paint_scroll_corner<R>(ui: &Ui, style: &Style, out: &ScrollAreaOutput<R>) {
     }
 }
 
-/// [`scroll_area`] for [`ScrollArea::show_rows`] (virtualised lists of fixed-height rows).
+/// [`scroll_area`] for [`ScrollArea::show_rows`] (virtualised lists of fixed-height rows). The
+/// rows lie below one another, also where the list itself stands beside something: a scroll area
+/// takes the layout of its parent, which would put them side by side there.
 pub fn scroll_area_rows<R>(
     ui: &mut Ui,
     area: ScrollArea,
@@ -390,10 +392,14 @@ pub fn scroll_area_rows<R>(
     let saved = ui.style().clone();
     scroll_area_style(ui.style_mut());
     let inner = saved.clone();
-    let out = area.show_rows(ui, row_height, total_rows, move |ui, range| {
-        ui.set_style(inner);
-        add_rows(ui, range)
+    let below = egui::Layout::top_down(egui::Align::Min);
+    let out = ui.with_layout(below, |ui| {
+        area.show_rows(ui, row_height, total_rows, move |ui, range| {
+            ui.set_style(inner);
+            add_rows(ui, range)
+        })
     });
+    let out = out.inner;
     paint_scroll_corner(ui, &saved, &out);
     ui.set_style(saved);
     out

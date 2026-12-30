@@ -902,3 +902,58 @@ fn the_windows_fit_the_narrowest_window() {
     );
     world.assert_token_stayed(h);
 }
+
+#[test]
+fn a_long_list_of_pull_requests_shows_them_below_one_another_and_scrolls() {
+    let world = World::new("pr-long", true);
+    let server = Server::new(|request: &Request| match request.line.as_str() {
+        "GET /user" => ok(r#"{"login":"octo"}"#),
+        "GET /repos/octo/tool/pulls?state=open&per_page=100" => ok("[]"),
+        "GET /repos/up/tool/pulls?state=open&per_page=100" => {
+            let all: Vec<String> = (1..=24)
+                .map(|n| {
+                    let one = pull_request(1, &format!("Change {n}"), "feature", "");
+                    one.replacen("\"number\":1", &format!("\"number\":{n}"), 1)
+                })
+                .collect();
+            ok(format!("[{}]", all.join(",")))
+        }
+        _ => refuse(404, "", r#"{"message":"Not Found"}"#),
+    });
+    let fake = Fake::default();
+    let mut h = world.app(&server.url, &fake);
+    pick(&mut h, VIEW);
+    wait_for_label(&mut h, Role::ListItem, "#1 Change 1");
+    h.run();
+    let row = |h: &App, n: u32| {
+        let label = format!("#{n} Change {n}");
+        h.query_by_role_and_label(Role::ListItem, &label)
+            .map(|node| node.rect())
+    };
+    let first = row(&h, 1).expect("the first row");
+    let mut above = first;
+    for n in 2..=4 {
+        let rect = row(&h, n).unwrap_or_else(|| panic!("no row {n}"));
+        assert!(rect.top() >= above.bottom() - 0.5, "row {n}: {rect:?}");
+        assert_eq!(rect.left(), first.left(), "row {n}");
+        above = rect;
+    }
+    // The wheel moves the list.
+    h.event(egui::Event::PointerMoved(first.center()));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    for _ in 0..60 {
+        h.step();
+    }
+    let last = row(&h, 24).expect("the last row after scrolling");
+    assert!(
+        last.top() < first.top() + 2000.0 && row(&h, 1).is_none(),
+        "{last:?}"
+    );
+    world.assert_token_stayed(h);
+}

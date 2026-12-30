@@ -3,7 +3,7 @@
 //! `InteractiveGitActionControl`), however it was started. Its buttons follow the table of
 //! `OperationState`; [`crate::sequencer_ops`] carries them out.
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{Language, language, tr, trf};
 use std::borrow::Cow;
 
 use egui::{Align, Frame, Layout, Margin, Ui, vec2};
@@ -13,7 +13,7 @@ use gitext_ui::{Icon, icons};
 
 use crate::Action;
 use crate::history_tools::ToolCommand;
-use crate::ops::{OpCommand, operation_title};
+use crate::ops::{OpCommand, operation_name};
 use crate::rebase_dialog;
 use crate::repo::RepoView;
 
@@ -22,19 +22,46 @@ fn headline(state: Option<&OperationState>, conflicts: bool) -> String {
     let Some(state) = state else {
         return tr("There are unresolved merge conflicts.").to_owned();
     };
-    // GE's sentence, whose full stop comes after what is appended here.
-    let title = operation_title(state.operation);
-    let sentence = trf("{0} is currently in progress.", &[&title]);
+    // GE's whole sentence, whose full stop comes after what is appended here. Where it has no
+    // translation, the name in it stays English too.
+    let english = if conflicts {
+        "{0} is currently in progress with merge conflicts."
+    } else {
+        "{0} is currently in progress."
+    };
+    let language = one_language(&[english]);
+    let title = language.tr(operation_name(state.operation));
+    let sentence = language.trf(english, &[&title]);
     let mut text = sentence.trim_end_matches(['.', '。']).to_owned();
-    if conflicts {
-        text += tr(" with merge conflicts");
-    }
+    // Only numbers where the words around them have no translation.
+    let worded = |english: &str| language == Language::ENGLISH || language.tr(english) != english;
     if let Some(progress) = &state.rebase {
-        text += &trf(" (step {0} of {1})", &[&progress.done, &progress.total]);
+        let step = " (step {0} of {1})";
+        let args: [&dyn std::fmt::Display; 2] = [&progress.done, &progress.total];
+        text += &if worded(step) {
+            language.trf(step, &args)
+        } else {
+            format!(" ({}/{})", progress.done, progress.total)
+        };
     } else if state.remaining > 0 {
-        text += &trf(" ({0} more to come)", &[&state.remaining]);
+        let more = " ({0} more to come)";
+        text += &if worded(more) {
+            language.trf(more, &[&state.remaining])
+        } else {
+            format!(" (+{})", state.remaining)
+        };
     }
     text + "."
+}
+
+/// The chosen language if it has all of these texts, which make one sentence, else English.
+fn one_language(texts: &[&str]) -> Language {
+    let chosen = language();
+    if texts.iter().all(|&english| chosen.tr(english) != english) {
+        chosen
+    } else {
+        Language::ENGLISH
+    }
 }
 
 /// What the state needs said besides.
@@ -212,17 +239,34 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
 
 /// What a bisect says: how far it is, or the commit it found.
 fn bisect_text(bisect: &BisectState) -> String {
-    let mut text = tr("Bisect is currently in progress").to_owned();
     if let Some(first) = bisect.first_bad {
-        text = trf(
+        return trf(
             "Bisect found the first bad commit: {0}",
             &[&first.short(10)],
         );
-    } else if let (Some(revisions), Some(steps)) = (bisect.revisions_left, bisect.steps_left) {
-        text += &trf(
-            " ({0} {0:revision|revisions} left to test, roughly {1} {1:step|steps})",
-            &[&revisions, &steps],
-        );
+    }
+    const RUNNING: &str = "Bisect is currently in progress";
+    const LEFT: &str = " ({0} {0:revision|revisions} left to test, roughly {1} {1:step|steps})";
+    const SKIPPED: &str = ". Only skipped commits are left: the first bad one is one of {0}";
+    const MARK: &str = ". Mark a bad and a good revision to begin";
+    let counts = bisect.revisions_left.zip(bisect.steps_left);
+    let more = if counts.is_some() {
+        Some(LEFT)
+    } else if !bisect.candidates.is_empty() {
+        Some(SKIPPED)
+    } else if bisect.bad.is_none() || bisect.good.is_empty() {
+        Some(MARK)
+    } else {
+        None
+    };
+    // One language for the whole sentence.
+    let language = match more {
+        Some(more) => one_language(&[RUNNING, more]),
+        None => one_language(&[RUNNING]),
+    };
+    let mut text = language.tr(RUNNING).to_owned();
+    if let Some((revisions, steps)) = counts {
+        text += &language.trf(LEFT, &[&revisions, &steps]);
     } else if !bisect.candidates.is_empty() {
         let candidates = bisect
             .candidates
@@ -230,12 +274,9 @@ fn bisect_text(bisect: &BisectState) -> String {
             .map(|id| id.short(10))
             .collect::<Vec<_>>()
             .join(", ");
-        text += &trf(
-            ". Only skipped commits are left: the first bad one is one of {0}",
-            &[&candidates],
-        );
-    } else if bisect.bad.is_none() || bisect.good.is_empty() {
-        text += tr(". Mark a bad and a good revision to begin");
+        text += &language.trf(SKIPPED, &[&candidates]);
+    } else if more == Some(MARK) {
+        text += language.tr(MARK);
     }
     text + "."
 }

@@ -504,6 +504,18 @@ fn a_server_that_fails_is_said_once_and_quietly() {
         wait_for(&mut h, part, |h| said(h, part));
         // No box, no dialog.
         assert!(!has(&h, Role::Button, "OK"), "{status}");
+        // One compact line in the corner: the commits stay readable.
+        h.step();
+        let p = gitext_ui::theme::palette();
+        let boxes: Vec<egui::Rect> = painted(&h)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.fill == p.tooltip_bg => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        assert!(!boxes.is_empty(), "{status}: no line");
+        assert!(boxes.iter().all(|r| r.height() <= 30.0), "{boxes:?}");
         assert_eq!(h.state().commits_with_builds(), 0);
     }
     // Asked again after longer and longer pauses, and closed it stays closed.

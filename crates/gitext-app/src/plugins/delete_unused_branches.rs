@@ -105,6 +105,12 @@ impl Prefs for DeletePrefs {
 const CAPTION: f32 = 260.0;
 const FIELD: f32 = 220.0;
 
+/// The width of the captions: less than [`CAPTION`] where a narrow settings page leaves no
+/// room for a field beside it. A longer caption takes a second line.
+fn caption_width(ui: &Ui) -> f32 {
+    CAPTION.min(ui.available_width() * 0.62).max(120.0)
+}
+
 /// The width of the fields: less than [`FIELD`] where a narrow settings page asks for it.
 fn field_width(ui: &Ui) -> f32 {
     let room = ui.available_width() - ui.spacing().item_spacing.x;
@@ -119,12 +125,15 @@ fn ticked_field(
     value: &mut String,
     name: &'static str,
 ) -> egui::Response {
+    let width = caption_width(ui);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
-            vec2(CAPTION, metrics::TEXT_BOX_HEIGHT),
+            vec2(width, metrics::TEXT_BOX_HEIGHT),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.set_min_width(CAPTION);
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 ui.checkbox(tick, caption);
             },
         );
@@ -144,12 +153,13 @@ fn form(ui: &mut Ui, prefs: &mut DeletePrefs, remotes: &[String]) -> bool {
         field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
     };
     let mut enter = false;
+    let width = caption_width(ui);
     let caption = tr("Delete branches older than x days");
-    labeled(ui, caption, CAPTION, |ui, label| {
+    labeled(ui, caption, width, |ui, label| {
         enter |= super::number(ui, &mut prefs.days, label);
     });
     let caption = tr("Delete branches fully merged into branch");
-    labeled(ui, caption, CAPTION, |ui, label| {
+    labeled(ui, caption, width, |ui, label| {
         let size = vec2(field_width(ui), metrics::TEXT_BOX_HEIGHT);
         let field = ui
             .add_sized(size, widgets::text_box(&mut prefs.merged_into))
@@ -176,9 +186,9 @@ fn form(ui: &mut Ui, prefs: &mut DeletePrefs, remotes: &[String]) -> bool {
     );
     enter |= entered(ui, &field);
     let under_the_fields = ui.available_width() >= CAPTION + FIELD;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if under_the_fields {
-            ui.add_space(CAPTION);
+            ui.add_space(width);
         }
         ui.checkbox(&mut prefs.ignore_case, tr("Case insensitive"));
         ui.checkbox(&mut prefs.does_not_match, tr("Does not match"));
@@ -467,6 +477,7 @@ impl DeleteWindow {
                 |ui| {
                     ui.set_min_width(width);
                     ui.set_max_width(width);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     add(ui);
                 },
             );
@@ -502,8 +513,22 @@ impl DeleteWindow {
             for row in &mut self.rows {
                 ui.horizontal(|ui| {
                     cell(ui, WIDTHS[0], |ui| {
-                        ui.checkbox(&mut row.ticked, &row.branch.name);
-                        if !row.branch.merged {
+                        // The mark after the name keeps its room.
+                        let mark = (!row.branch.merged).then(|| {
+                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            let color = palette().ref_remote_branch;
+                            let text = tr("(unmerged)").to_owned();
+                            ui.painter().layout_no_wrap(text, font, color)
+                        });
+                        let taken = mark
+                            .as_ref()
+                            .map_or(0.0, |m| m.size().x + ui.spacing().item_spacing.x);
+                        ui.scope(|ui| {
+                            ui.set_max_width(ui.available_width() - taken);
+                            ui.checkbox(&mut row.ticked, &row.branch.name)
+                                .on_hover_text(&row.branch.name);
+                        });
+                        if mark.is_some() {
                             ui.colored_label(palette().ref_remote_branch, tr("(unmerged)"));
                         }
                     });

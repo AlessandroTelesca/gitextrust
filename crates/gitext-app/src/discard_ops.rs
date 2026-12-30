@@ -222,6 +222,13 @@ fn refusal(why: UndoRefusal) -> String {
     }
 }
 
+/// GE's `FormResetChanges` asks in two sentences, translated each on its own.
+pub(crate) fn reset_question() -> String {
+    let question = tr("Are you sure you want to reset your changes?");
+    let hint = tr("This will delete any uncommitted work.");
+    format!("{question}\n\n{hint}")
+}
+
 /// A warning icon beside a text.
 fn warning_text(ui: &mut Ui, text: &str) {
     ui.horizontal_top(|ui| {
@@ -640,13 +647,7 @@ fn show_reset(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
         return true;
     };
     let (answer, close) = dialogs::dialog(ctx, RESET_ID, tr("Reset changes"), ASK_WIDTH, |ui| {
-        warning_text(
-            ui,
-            tr(
-                "Are you sure you want to reset your changes?\n\nThis will delete any uncommitted \
-             work.",
-            ),
-        );
+        warning_text(ui, &reset_question());
         if *outdated {
             ui.add_space(6.0);
             warning_text(

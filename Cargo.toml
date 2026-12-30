@@ -36,6 +36,8 @@ serde_json = "1"
 # Finds system fonts for the scripts the bundled fonts lack. libfontconfig is loaded at run time
 # (fontique's `fontconfig-dlopen`), so the build needs no system headers.
 egui_system_font_provider = "0.38"
+# What that crate is built on: fonts chosen by name and weight.
+fontique = { version = "0.13", default-features = false, features = ["system", "fontconfig-dlopen"] }
 # Headless UI tests via AccessKit. No wgpu / snapshot features: there is no GPU here.
 egui_kittest = { version = "0.38", default-features = false }
 

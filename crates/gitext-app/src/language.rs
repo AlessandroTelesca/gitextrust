@@ -62,7 +62,9 @@ pub(crate) fn sample(language: Language) -> String {
 /// font for its script the texts stay English, and the settings say why.
 pub(crate) fn apply(ctx: &Context, chosen: Language) {
     let needed = needs_system_fonts(chosen);
-    let system = fonts::set_locale(ctx, needed.then(|| chosen.code()));
+    // A language the bundled fonts have, but not in bold, is told as well.
+    let told = needed || fonts::needs_bold(chosen.code());
+    let system = fonts::set_locale(ctx, told.then(|| chosen.code()));
     let readable = !needed || system.covers(&sample(chosen));
     set_language(if readable { chosen } else { Language::ENGLISH });
     // Open windows are only drawn again when asked.

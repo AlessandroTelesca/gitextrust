@@ -323,12 +323,24 @@ impl MultiPush {
     }
 }
 
+/// The widths of "Push" and "Force": a longer word of a translation widens its column.
+fn box_columns(ui: &Ui) -> (f32, f32) {
+    let fitting = |title: &str, least: f32| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(title.to_owned(), font, palette().text);
+        (galley.size().x + 10.0).max(least)
+    };
+    (fitting(tr("Push"), PUSH), fitting(tr("Force"), FORCE))
+}
+
 /// The cells of a row from the left, in `row`: two names that share what the others leave.
-fn cells(row: Rect) -> [Rect; 6] {
-    let fixed = AHEAD + PUSH + FORCE + DELETE + 5.0 * GAP;
+fn cells(row: Rect, (push, force): (f32, f32)) -> [Rect; 6] {
+    let fixed = AHEAD + push + force + DELETE + 5.0 * GAP;
     let name = ((row.width() - fixed) / 2.0).max(40.0);
     let mut x = row.left();
-    [name, name, AHEAD, PUSH, FORCE, DELETE].map(|width| {
+    [name, name, AHEAD, push, force, DELETE].map(|width| {
         let cell = Rect::from_min_size(pos2(x, row.top()), vec2(width, row.height()));
         x += width + GAP;
         cell
@@ -347,7 +359,7 @@ fn child(ui: &mut Ui, rect: Rect, id: impl egui::AsIdSalt) -> Ui {
 fn header(ui: &mut Ui, width: f32) -> Option<Selection> {
     let (rect, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
     let stroke = Stroke::new(1.0, palette().control_border);
-    let cells = cells(rect);
+    let cells = cells(rect, box_columns(ui));
     let titles = [
         tr("Local Branch"),
         tr("Remote Branch"),
@@ -372,7 +384,7 @@ fn header(ui: &mut Ui, width: f32) -> Option<Selection> {
     let mut picked = None;
     let mut cell = child(ui, cells[3], "push_header_menu");
     let text = egui::Button::new(tr("Push")).wrap_mode(egui::TextWrapMode::Extend);
-    let button = cell.add_sized(vec2(PUSH, ROW), text);
+    let button = cell.add_sized(vec2(cells[3].width(), ROW), text);
     // Not "Push", which the dialog's button is.
     let enabled = cell.is_enabled();
     button
@@ -451,7 +463,7 @@ fn show_rows(ui: &mut Ui, listing: &mut Listing, height: f32) {
             let line = Stroke::new(1.0, palette().control_border);
             ui.painter()
                 .hline(rect.x_range(), rect.bottom() + 0.5, line);
-            let cells = cells(rect);
+            let cells = cells(rect, box_columns(ui));
             let mut ids: Focusable = [None; 4];
             let name = row.name().to_owned();
 

@@ -157,6 +157,21 @@ pub(crate) fn steady_dialog<T>(
     (inner, close)
 }
 
+/// What is remembered of an open dialog's width.
+#[derive(Clone, Copy)]
+struct Opened {
+    /// How wide the content made it when it opened.
+    width: f32,
+    /// How wide the content was in the last pass.
+    content: f32,
+    /// How many passes the width was measured in.
+    passes: u8,
+    seen: u64,
+}
+
+/// The first pass of a new area only measures; the width is that of the second.
+const MEASURED_PASSES: u8 = 2;
+
 /// The dialog in `modal`; also how high it was.
 fn show_dialog<T>(
     ctx: &Context,
@@ -176,33 +191,76 @@ fn show_dialog<T>(
             color: palette().dialog_shadow,
         });
     let mut close_button = false;
-    // A window too small for GE's dialog: it keeps its layout and scrolls.
     let screen = ctx.content_rect().size();
-    let scrolls = screen.x < width + 2.0 || screen.y < SMALL_HEIGHT;
+    // How wide the content made the dialog when it opened: a longer text of a translation does
+    // that. Measured while the dialog is as wide as planned only, so that content which follows
+    // the width cannot make it grow on and on.
+    let key = Id::unique((id, "width_as_opened", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    // Not used in the last passes: from an earlier opening.
+    let opened = ctx
+        .data(|d| d.get_temp::<Opened>(key))
+        .filter(|opened| pass.saturating_sub(opened.seen) <= 2);
+    // A tooltip stays open while the pointer rests where its widget is, also with a dialog that
+    // a key opened over that widget: forget where the pointer is until it moves. A click has
+    // closed the tooltip already.
+    if opened.is_none() && ctx.input(|i| i.pointer.time_since_last_click() > 1.0) {
+        ctx.input_mut(|i| i.pointer = egui::PointerState::default());
+    }
+    let measuring = opened.is_none_or(|opened| opened.passes < MEASURED_PASSES);
+    let natural = opened.map_or(width, |opened| opened.width).max(width);
+    // A window too small for the dialog: it keeps the planned layout and scrolls.
+    let narrow = screen.x < natural + 2.0;
+    let wide = if measuring || narrow { width } else { natural };
+    let scrolls = narrow || screen.y < SMALL_HEIGHT;
+    // The caption follows what the content took in the last pass.
+    let across = opened.map_or(wide, |opened| opened.content.max(wide));
+    let mut used = wide;
     let modal = modal
         .frame(frame)
         .backdrop_color(Color32::TRANSPARENT)
         .show(ctx, |ui| {
-            ui.set_width(width.min(screen.x - 2.0));
-            close_button = caption(ui, title, Id::unique((id, "close")));
+            ui.set_width(wide.min(screen.x - 2.0));
+            let size = vec2(across.min(screen.x - 2.0), CAPTION_HEIGHT);
+            let (top, _) = ui.allocate_exact_size(size, Sense::hover());
+            close_button = caption(ui, top, title, Id::unique((id, "close")));
             let content = |ui: &mut Ui| {
-                Frame::NONE
+                let shown = Frame::NONE
                     .inner_margin(Margin::same(DIALOG_PADDING))
                     .show(ui, |ui| {
-                        ui.set_width(width - 2.0 * f32::from(DIALOG_PADDING));
+                        ui.set_width(wide - 2.0 * f32::from(DIALOG_PADDING));
                         add_contents(ui)
-                    })
-                    .inner
+                    });
+                (shown.inner, shown.response.rect.width())
             };
-            if scrolls {
+            let (inner, content_width) = if scrolls {
                 let area = ScrollArea::both()
                     .id_salt((id, "small_window"))
                     .max_height(screen.y - CAPTION_HEIGHT - 2.0);
                 widgets::scroll_area(ui, area, content).inner
             } else {
                 content(ui)
-            }
+            };
+            used = content_width.max(width).round();
+            inner
         });
+    if (used.max(wide) - across).abs() > 0.5 {
+        ctx.request_repaint();
+    }
+    let opened = match opened {
+        Some(opened) if !measuring => Opened {
+            seen: pass,
+            content: used,
+            ..opened
+        },
+        _ => Opened {
+            width: used,
+            content: used,
+            passes: opened.map_or(0, |opened| opened.passes) + 1,
+            seen: pass,
+        },
+    };
+    ctx.data_mut(|d| d.insert_temp(key, opened));
     // Not `modal.should_close()`: a click beside the dialog would throw away what was typed.
     // Escape closes the top one only, and an open drop-down before it.
     let mut escape = modal.is_top_modal
@@ -323,9 +381,7 @@ pub(crate) fn tab_bar<T: Copy + PartialEq>(
 }
 
 /// The caption strip. Returns `true` when the close button was clicked.
-fn caption(ui: &mut Ui, title: &str, close_id: Id) -> bool {
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), CAPTION_HEIGHT), Sense::hover());
+fn caption(ui: &mut Ui, rect: Rect, title: &str, close_id: Id) -> bool {
     let p = palette();
     ui.painter().rect_filled(rect, 0.0, p.dialog_caption_bg);
     ui.painter().hline(

@@ -30,6 +30,34 @@ fn main() -> ExitCode {
     }
 }
 
+/// Units of Git Extensions whose translation is wrong, as (language, English, translation): they
+/// are left out, so that the text stays English. A unit that GE corrects no longer matches and
+/// is taken again.
+const WRONG: [(&str, &str, &str); 3] = [
+    // "Automatic stash" for autosquash.
+    ("de", "Autos&quash", "Automatischer &Stash"),
+    // The verb, for the label of a patch file and the name of the operation.
+    ("de", "Patch", "Patchen"),
+    // The working directory row of the history shows a "B <-->" that belongs to the diff.
+    (
+        "zh-Hans",
+        "Working directory",
+        "B <--> \u{5de5}\u{4f5c}\u{76ee}\u{5f55}",
+    ),
+];
+
+/// `units` without those of [`WRONG`].
+fn without_wrong(code: &str, mut units: Vec<Unit>) -> Vec<Unit> {
+    units.retain(|unit| {
+        !WRONG.iter().any(|&(language, english, translation)| {
+            language == code
+                && unit.source == english
+                && unit.target.as_deref() == Some(translation)
+        })
+    });
+    units
+}
+
 /// The units of `<name>.xlf` and `<name>.Plugins.xlf`.
 fn read(folder: &Path, name: &str) -> Result<Vec<Unit>, String> {
     let mut units = Vec::new();
@@ -65,9 +93,10 @@ fn run(folder: &Path, out: &Path) -> Result<(), String> {
     let languages = known
         .iter()
         .map(|language| {
+            let units = read(folder, language.xlf_name())?;
             Ok((
                 language.code().to_owned(),
-                read(folder, language.xlf_name())?,
+                without_wrong(language.code(), units),
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;

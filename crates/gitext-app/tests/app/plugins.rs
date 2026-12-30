@@ -531,3 +531,30 @@ fn entries_are_greyed_without_a_repository_and_work_in_a_bare_one() {
     let _ = std::fs::remove_dir_all(bare);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_long_branch_name_does_not_shift_the_columns() {
+    let name = "plugin-delete-long";
+    let (mut h, dir) = delete_fixture(name, "");
+    let long = "old-and-merged/with-a-name-that-is-much-wider-than-the-column-of-names";
+    run(&dir, &["branch", long, "refs/heads/old1"]);
+    open_delete(&mut h, "old1");
+    wait_for_label(&mut h, Role::CheckBox, long);
+    h.run();
+    // The dates, authors and messages start under their headers.
+    let header = h
+        .get_all_by_role_and_label(Role::Label, "Last activity")
+        .map(|node| node.rect().left())
+        .next()
+        .unwrap();
+    let row = h.get_by_role_and_label(Role::CheckBox, long).rect();
+    let date = h
+        .get_all_by_role(Role::Label)
+        .map(|node| node.rect())
+        .filter(|rect| (rect.center().y - row.center().y).abs() < 4.0)
+        .map(|rect| rect.left())
+        .fold(f32::INFINITY, f32::min);
+    assert!((date - header).abs() < 1.0, "{date} {header} {row:?}");
+    assert!(row.right() <= header, "{row:?} {header}");
+    delete_clean_up(name, dir);
+}

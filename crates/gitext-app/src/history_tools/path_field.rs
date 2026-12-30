@@ -87,8 +87,16 @@ impl PathField {
                     },
                 )
                 .inner;
-            let width =
-                (ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x).max(120.0);
+            // A longer word for "Browse" takes its room from the box, not from the margin.
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let color = ui.visuals().text_color();
+            let word = ui
+                .painter()
+                .layout_no_wrap(tr("Browse").to_owned(), font, color);
+            let spacing = ui.spacing();
+            let around = 16.0 + spacing.icon_spacing + 2.0 * spacing.button_padding.x;
+            let browse_width = BROWSE_WIDTH.max(word.size().x + around + 2.0);
+            let width = (ui.available_width() - browse_width - spacing.item_spacing.x).max(120.0);
             let field = ui
                 .add_sized(
                     vec2(width, metrics::TEXT_BOX_HEIGHT),
@@ -101,7 +109,7 @@ impl PathField {
                 icons::image(ui.ctx(), Icon::FileExplorer),
                 tr("Browse"),
             );
-            let button = ui.add_sized(vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT), button);
+            let button = ui.add_sized(vec2(browse_width, metrics::DIALOG_BUTTON_HEIGHT), button);
             button.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), browse_name)
             });
