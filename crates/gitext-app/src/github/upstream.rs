@@ -141,7 +141,7 @@ impl Upstream {
             .jobs
             .start(ctx, tr(TITLE), &command, move |context, emit| {
                 if let Err(e) = add_remote(&git, UPSTREAM, &url, None) {
-                    return Done::failed(trf("Could not add remote: {0}", &[&e]));
+                    return Done::failed(format!("{}: {}", tr("Could not add remote"), e));
                 }
                 let options = FetchOptions {
                     remote: FetchRemote::Named(UPSTREAM.to_owned()),

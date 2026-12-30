@@ -281,7 +281,11 @@ fn named(files: &Result<Vec<StatusEntry>, String>) -> String {
             }
             if entries.len() > NAMED_FILES {
                 let more = entries.len() - NAMED_FILES;
-                text += &trf("\n    and {0} more", &[&more]);
+                text += &format!(
+                    "
+    {}",
+                    trf("and {0} more", &[&more])
+                );
             }
             text
         }

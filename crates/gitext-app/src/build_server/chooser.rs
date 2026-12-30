@@ -16,7 +16,7 @@ use crate::branch_dialogs::error_line;
 use crate::dialogs;
 use crate::http::Cancel;
 
-const FAILED: &str = "Failed to load the projects and build list. Please verify the server url.";
+const FAILED: &str = "Failed to load the projects and build list.\nPlease verify the server url.";
 
 pub(super) enum Answer {
     Open,

@@ -648,7 +648,7 @@ fn delete(lock: &IndexLock, out: &mut Outcome) {
         Err(e) => {
             out.message = Some((
                 tr("Delete index.lock"),
-                trf("Failed to delete index.lock.\n\n{0}", &[&e]),
+                format!("{}.\n\n{e}", tr("Failed to delete index.lock")),
                 Icon::Warning,
             ));
         }

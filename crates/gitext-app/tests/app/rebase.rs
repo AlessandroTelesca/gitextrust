@@ -224,7 +224,7 @@ fn commits_are_reordered_reworded_and_dropped_in_the_todo_list() {
     click(&mut h, Role::ListItem, "pick Three");
     press(&mut h, Modifiers::ALT, Key::ArrowUp);
     h.run();
-    click(&mut h, Role::Button, "Move up");
+    click(&mut h, Role::Button, "Move Up");
     h.run();
     click(&mut h, Role::ListItem, "pick One");
     h.run();
@@ -371,7 +371,7 @@ fn lists_git_cannot_run_are_refused_before_anything_starts() {
     click(&mut h, Role::Button, "Cancel");
     click(&mut h, Role::Button, "Discard");
     h.run();
-    assert!(!has(&h, Role::Button, "Move up"), "closed");
+    assert!(!has(&h, Role::Button, "Move Up"), "closed");
     assert_eq!(commit_of(&dir, "HEAD"), old);
     assert_no_rebase_state(&dir);
     let _ = std::fs::remove_dir_all(dir);
@@ -387,7 +387,7 @@ fn a_dirty_tree_is_refused_without_autostash_and_kept_with_it() {
     rebase_on_row(&mut h, "Main moves", "Selected commit interactively...");
     click(&mut h, Role::Button, "Yes");
     label_with(&mut h, "you have uncommitted changes");
-    assert!(!has(&h, Role::Button, "Move up"));
+    assert!(!has(&h, Role::Button, "Move Up"));
     assert_eq!(commit_of(&dir, "HEAD"), old);
     assert_no_rebase_state(&dir);
     click(&mut h, Role::CheckBox, "Auto stash");

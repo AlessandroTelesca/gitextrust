@@ -135,7 +135,7 @@ impl Submodules {
 pub(crate) fn label(name: &str, initialised: bool, branch: Option<&str>) -> String {
     match branch {
         Some(branch) => format!("{name} ({branch})"),
-        None if initialised => trf("{0} (no branch)", &[&name]),
+        None if initialised => format!("{name} ({})", tr("no branch")),
         None => name.to_owned(),
     }
 }

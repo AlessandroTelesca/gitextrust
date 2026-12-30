@@ -278,7 +278,7 @@ pub fn commit_button(status: Option<&WorkTreeStatus>) -> (Icon, String) {
         (_, 0) => Icon::CommitStaged,
         _ => Icon::CommitMixed,
     };
-    (icon, trf("Commit ({0})", &[&(staged + unstaged)]))
+    (icon, format!("{} ({})", tr("Commit"), staged + unstaged))
 }
 
 /// How the grid draws the text of a row.

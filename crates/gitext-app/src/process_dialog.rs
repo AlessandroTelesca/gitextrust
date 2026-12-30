@@ -176,7 +176,7 @@ impl Process {
             free = dialogs::nothing_focused(ui);
             let arrow = if self.show_log { "⏷" } else { "⏵" };
             if ui
-                .add(egui::Button::new(trf("{0} Output", &[&arrow])).frame(false))
+                .add(egui::Button::new(format!("{arrow} {}", tr("Output"))).frame(false))
                 .clicked()
             {
                 self.show_log = !self.show_log;

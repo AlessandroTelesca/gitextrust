@@ -215,7 +215,7 @@ impl RemoteDialog {
             ),
             Self::Push(d) => (
                 "push_dialog",
-                trf("Push ({0})", &[&d.data.work_tree.display()]),
+                format!("{} ({})", tr("Push"), d.data.work_tree.display()),
                 PUSH_WIDTH,
             ),
             Self::Delete(_) => (
@@ -1139,7 +1139,11 @@ impl DeleteRemoteDialog {
                 text += &format!("\n - {name}");
             }
             if tracking.len() > MAX_SHOWN {
-                text += &trf("\nand {0} more...", &[&(tracking.len() - MAX_SHOWN)]);
+                text += &format!(
+                    "
+{}...",
+                    trf("and {0} more", &[&(tracking.len() - MAX_SHOWN)])
+                );
             }
             ui.label(text);
         }

@@ -160,7 +160,7 @@ fn the_grid_menu_marks_the_clicked_revision() {
 
 #[test]
 fn the_reflog_resets_the_branch_and_goes_to_commits() {
-    const HARD: &str = "Hard: reset working directory and index (discard ALL local changes, even \
+    const HARD: &str = "Hard: reset working directory and index\n(discard ALL local changes, even \
                         uncommitted changes)";
     const DIRTY: &str = "Warning: you've got changes in your working directory";
     let dir = make_commit_repo("tool-reflog");

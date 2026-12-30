@@ -22,10 +22,10 @@ fn headline(state: Option<&OperationState>, conflicts: bool) -> String {
     let Some(state) = state else {
         return tr("There are unresolved merge conflicts.").to_owned();
     };
-    let mut text = trf(
-        "{0} is currently in progress",
-        &[&operation_title(state.operation)],
-    );
+    // GE's sentence, whose full stop comes after what is appended here.
+    let title = operation_title(state.operation);
+    let sentence = trf("{0} is currently in progress.", &[&title]);
+    let mut text = sentence.trim_end_matches(['.', '。']).to_owned();
     if conflicts {
         text += tr(" with merge conflicts");
     }

@@ -559,15 +559,15 @@ fn perform(runner: &GitRunner, write: Write) -> Written {
             }
         }
         Write::StageLines(diff, lines) => {
-            let title = tr("Stage selected lines");
+            let title = tr("Stage selected line(s)");
             return perform_on_lines(runner, title, Side::Unstaged, stage_lines, &diff, &lines);
         }
         Write::UnstageLines(diff, lines) => {
-            let title = tr("Unstage selected lines");
+            let title = tr("Unstage selected line(s)");
             return perform_on_lines(runner, title, Side::Staged, unstage_lines, &diff, &lines);
         }
         Write::ResetLines(diff, lines) => {
-            let title = tr("Reset selected lines");
+            let title = tr("Reset selected line(s)");
             let command = reset_lines_worktree;
             return perform_on_lines(runner, title, Side::Unstaged, command, &diff, &lines);
         }
@@ -1467,10 +1467,14 @@ impl CommitWindow {
         let branch = self.snapshot.as_ref().and_then(|s| s.status.as_ref().ok());
         match branch {
             Some(status) => {
-                let branch = status.branch.head.as_deref().unwrap_or(tr("(no branch)"));
+                let branch = status
+                    .branch
+                    .head
+                    .as_deref()
+                    .map_or_else(|| format!("({})", tr("no branch")), str::to_owned);
                 trf("Commit to {0} ({1})", &[&branch, &path])
             }
-            None => trf("Commit ({0})", &[&path]),
+            None => format!("{} ({path})", tr("Commit")),
         }
     }
 

@@ -74,7 +74,7 @@ pub(super) struct Sessions {
     discard: DiscardOps,
     templates: Option<Box<TemplateDialog>>,
     submodules: SubmoduleOps,
-    /// The "Stage in superproject" checkbox.
+    /// The "Stage in Superproject" checkbox.
     stage_in_superproject: bool,
     /// For what goes on after the window is closed; set once it was drawn.
     ctx: Option<Context>,
@@ -361,7 +361,7 @@ impl CommitWindow {
     // Submodules
     // -----------------------------------------------------------------------------------------
 
-    /// Whether "Stage in superproject" shows (in a submodule), and is checked.
+    /// Whether "Stage in Superproject" shows (in a submodule), and is checked.
     pub(crate) fn stage_in_superproject(&self) -> Option<bool> {
         self.snapshot.as_ref()?.superproject.as_ref()?;
         Some(self.sessions.stage_in_superproject)
@@ -396,7 +396,7 @@ impl CommitWindow {
             });
         if let Err(e) = spawned {
             let text = trf("Cannot start a thread: {0}", &[&e]);
-            self.say(tr("Stage in superproject"), text, Icon::Warning);
+            self.say(tr("Stage in Superproject"), text, Icon::Warning);
         }
     }
 

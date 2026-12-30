@@ -276,9 +276,12 @@ impl GitExtApp {
     /// GE's `InvalidRepositoryRemover`.
     fn ask_about_missing(&mut self, ctx: &Context, path: PathBuf) -> Option<Pending> {
         let count = self.missing_repositories().len();
-        let text = trf(
-            "The selected item is not a valid git repository.\n\n{0}",
-            &[&path.display()],
+        let text = format!(
+            "{}
+
+{}",
+            tr("The selected item is not a valid git repository."),
+            path.display()
         );
         let all = trf("Remove all {0} invalid repositories", &[&count]);
         let mut buttons = vec![(tr("Remove the selected invalid repository"), true)];

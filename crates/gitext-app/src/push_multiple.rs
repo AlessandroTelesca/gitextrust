@@ -351,10 +351,10 @@ fn header(ui: &mut Ui, width: f32) -> Option<Selection> {
     let titles = [
         tr("Local Branch"),
         tr("Remote Branch"),
-        tr("Ahead/\nBehind"),
+        &tr("Ahead/Behind").replacen('/', "/\n", 1),
         "",
         tr("Force"),
-        tr("Delete Remote\nBranch"),
+        &two_lines(tr("Delete Remote Branch")),
     ];
     for (column, (cell, title)) in cells.into_iter().zip(titles).enumerate() {
         ui.painter().rect_stroke(
@@ -561,5 +561,13 @@ fn move_focus(ui: &mut Ui, rows: &[Focusable]) {
         ctx.memory_mut(|m| m.request_focus(next));
         ui.scroll_to_rect(rect, None);
         ctx.request_repaint();
+    }
+}
+
+/// `text` with its last space made a line break, for a narrow column.
+fn two_lines(text: &str) -> String {
+    match text.rsplit_once(' ') {
+        Some((head, tail)) => format!("{head}\n{tail}"),
+        None => text.to_owned(),
     }
 }

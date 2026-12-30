@@ -370,7 +370,7 @@ pub(crate) fn summary(ui: &mut Ui, commit: &Revision) {
             ui.label(trf("Author:  {0}", &[&commit.author]));
             let date = fmt::relative_date(fmt::now_unix(), commit.author_time);
             ui.label(trf("Date:  {0}", &[&date]));
-            ui.label(trf("Commit hash:  {0}", &[&commit.id.to_hex()]));
+            ui.label(crate::commit_info::labelled_hash(commit.id));
             ui.add(egui::Label::new(trf("Message:  {0}", &[&commit.subject])).truncate());
         });
 }

@@ -158,7 +158,7 @@ impl FormatDialog {
             Ok(made) if made.taken().is_empty() => self.write(&made),
             Ok(made) => self.confirm = Some(made),
             Err(e) => {
-                let text = trf("Unable to create patch file(s)\n\n{0}", &[&e]);
+                let text = format!("{}\n\n{e}", tr("Unable to create patch file(s)"));
                 self.message = Some((tr("Patch error"), text, Icon::Warning));
             }
         }
@@ -173,7 +173,7 @@ impl FormatDialog {
                 self.done = true;
             }
             Err(e) => {
-                let text = trf("Unable to create patch file(s)\n\n{0}", &[&e]);
+                let text = format!("{}\n\n{e}", tr("Unable to create patch file(s)"));
                 self.message = Some((tr("Patch error"), text, Icon::Warning));
             }
         }
@@ -232,8 +232,8 @@ impl FormatDialog {
                     .refs
                     .as_ref()
                     .and_then(|r| r.head.branch_short_name())
-                    .unwrap_or(tr("(no branch)"));
-                ui.label(trf("Current branch: {0}", &[&branch]));
+                    .map_or_else(|| format!("({})", tr("no branch")), str::to_owned);
+                ui.label(format!("{}: {branch}", tr("Current branch")));
                 let count = self.commits.selected.len();
                 ui.label(match count {
                     2 => tr(

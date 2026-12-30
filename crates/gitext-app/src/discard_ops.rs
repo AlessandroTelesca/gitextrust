@@ -254,7 +254,10 @@ fn path_list(ui: &mut Ui, caption: &str, paths: &[String]) {
                     ui.add(egui::Label::new(RichText::new(path).monospace()).truncate());
                 }
                 if paths.len() > LISTED {
-                    ui.label(trf("… and {0} more", &[&(paths.len() - LISTED)]));
+                    ui.label(format!(
+                        "… {}",
+                        trf("and {0} more", &[&(paths.len() - LISTED)])
+                    ));
                 }
             });
         });
@@ -468,7 +471,7 @@ impl DiscardOps {
                         for (path, why) in &report.failed {
                             form.say(trf("Failed to remove {0}: {1}", &[&display(path), &why]));
                         }
-                        form.say(tr("Done."));
+                        form.say(format!("{}.", tr("Done")));
                     }
                 }
             }

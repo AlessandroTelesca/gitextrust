@@ -4,7 +4,7 @@
 //! "Reset current branch" is the reset dialog, with its confirmations; GE's own extra question
 //! about uncommitted changes would only repeat what that dialog says is lost.
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::tr;
 use std::borrow::Cow;
 use std::sync::mpsc::{self, Receiver};
 
@@ -197,7 +197,10 @@ impl ReflogDialog {
             });
             labeled(ui, tr("Display reflog for:"), LABEL, |ui, _| {
                 if let Some(branch) = &self.branch {
-                    if ui.link(trf("current branch ({0})", &[&branch])).clicked() {
+                    if ui
+                        .link(format!("{} ({branch})", tr("Current branch")))
+                        .clicked()
+                    {
                         pick = Some(branch.clone());
                     }
                     ui.add_space(8.0);

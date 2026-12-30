@@ -357,7 +357,7 @@ impl StatisticsWindow {
                     })
                     .collect();
                 let title = match self.commits {
-                    Some(_) => trf("{0} Commits", &[&grouped(total)]),
+                    Some(_) => format!("{} {}", grouped(total), tr("Commits")),
                     None => tr("Total commits").to_owned(),
                 };
                 (title, slices)
@@ -403,7 +403,10 @@ impl StatisticsWindow {
                     line(value, format!("{} {what} ({share})", grouped(value)))
                 })
                 .collect();
-                (trf("{0} Lines of test code", &[&grouped(c.test)]), slices)
+                (
+                    format!("{} {}", grouped(c.test), tr("Lines of test code")),
+                    slices,
+                )
             }
         }
     }

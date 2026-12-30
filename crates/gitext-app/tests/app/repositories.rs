@@ -141,7 +141,7 @@ fn what_is_there_already_is_said_before_anything_happens() {
         ("relative/path", "Choose a directory by its full path."),
         (
             repo.join("file1.txt").to_str().unwrap(),
-            "Cannot initialize a new repository on a file. Please choose a directory.",
+            "Cannot initialize a new repository on a file.\nPlease choose a directory.",
         ),
         (
             repo.to_str().unwrap(),

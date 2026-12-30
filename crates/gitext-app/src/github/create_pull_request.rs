@@ -113,8 +113,13 @@ pub(super) struct CreatePullRequest {
 /// `.github/PULL_REQUEST_TEMPLATE.md` of the working directory. Its text is sent to GitHub, so
 /// a link must not lead out of the repository.
 fn read_template(root: &Path) -> Result<Option<String>, Failure> {
-    let failed =
-        |why: String| Failure::other(trf("Failed to load PR template from file.\n{0}", &[&why]));
+    let failed = |why: String| {
+        Failure::other(format!(
+            "{}\n{}",
+            tr("Failed to load PR template from file."),
+            why
+        ))
+    };
     let path = root.join(".github").join("PULL_REQUEST_TEMPLATE.md");
     if !path.is_file() {
         return Ok(None);
@@ -285,7 +290,11 @@ impl CreatePullRequest {
                 if failure.kind == Kind::Unauthorized {
                     refused = Some(failure.text);
                 } else {
-                    side.error = Some(trf("Fail to load target branches\n{0}", &[&failure.text]));
+                    side.error = Some(format!(
+                        "{}\n{}",
+                        tr("Fail to load target branches"),
+                        failure.text
+                    ));
                 }
             }
         }
@@ -299,7 +308,11 @@ impl CreatePullRequest {
                 refused = Some(failure.text);
             }
             Some(Err(failure)) => {
-                self.error = Some(trf("Failed to create pull request.\n{0}", &[&failure.text]));
+                self.error = Some(format!(
+                    "{}\n{}",
+                    tr("Failed to create pull request."),
+                    failure.text
+                ));
             }
         }
         if let Some(why) = refused

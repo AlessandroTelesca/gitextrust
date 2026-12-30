@@ -79,7 +79,7 @@ impl ArchiveDialog {
                 Some(commit) => summary(ui, commit),
                 None => {
                     ui.label(match self.revision {
-                        Some(id) => trf("Commit hash:  {0}", &[&id.to_hex()]),
+                        Some(id) => crate::commit_info::labelled_hash(id),
                         None => tr("No revision").to_owned(),
                     });
                 }
@@ -336,6 +336,7 @@ fn base_box(ui: &mut Ui, commit: &Revision) {
             ui.add(egui::Label::new(commit.subject.as_str()).truncate());
             ui.label(trf("Author:  {0}", &[&commit.author]));
             let date = crate::fmt::relative_date(crate::fmt::now_unix(), commit.commit_time);
-            ui.label(trf("Commit date:  {0}", &[&date]));
+            let caption = trf("{0:Commit date|Commit dates}", &[&1]);
+            ui.label(format!("{caption}:  {date}"));
         });
 }

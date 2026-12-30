@@ -11,7 +11,7 @@ use crate::support::*;
 
 #[test]
 fn a_hard_reset_says_what_is_lost_and_cancel_is_the_safe_choice() {
-    const HARD: &str = "Hard: reset working directory and index (discard ALL local changes, even \
+    const HARD: &str = "Hard: reset working directory and index\n(discard ALL local changes, even \
                         uncommitted changes)";
     let dir = make_topic_repo("op-reset");
     run(&dir, &["rm", "-q", "gone.txt"]);
@@ -126,10 +126,10 @@ const SOFT: &str = "Soft: leave working directory and index untouched";
 
 const MIXED: &str = "Mixed: leave working directory untouched, reset index";
 
-const KEEP: &str = "Keep: update working directory to the commit (abort if there are local \
+const KEEP: &str = "Keep: update working directory to the commit \n(abort if there are local \
                     changes), reset index";
 
-const MERGE_MODE: &str = "Merge: update working directory to the commit and keep local changes \
+const MERGE_MODE: &str = "Merge: update working directory to the commit and keep local changes \n\
                           (abort if there are conflicts), reset index";
 
 /// "Reset current branch to here..." on the row `subject`, with `mode`, and OK.

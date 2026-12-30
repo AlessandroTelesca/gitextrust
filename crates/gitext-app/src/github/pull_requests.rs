@@ -155,9 +155,13 @@ fn add_and_fetch(
             ));
         }
     } else if let Err(e) = add_remote(git, name, &from.url, None) {
-        return Done::failed(trf(
-            "Could not add remote with name {0} and URL {1}\n{2}",
-            &[&name, &from.url, &e],
+        return Done::failed(format!(
+            "{}\n{}",
+            trf(
+                "Could not add remote with name {0} and URL {1}",
+                &[&name, &from.url]
+            ),
+            e
         ));
     }
     let local = format!("{name}/{}", from.branch);
@@ -306,7 +310,8 @@ impl PullRequests {
             }
             Some(Err(failure)) => {
                 if let Some(why) = self.failed(ctx, env, failure) {
-                    self.list_error = Some(trf("Failed to fetch pull data!\n{0}", &[&why]));
+                    self.list_error =
+                        Some(format!("{}\n{}", tr("Failed to fetch pull data!"), why));
                 }
             }
         }
@@ -318,7 +323,8 @@ impl PullRequests {
             }
             Some(Err(failure)) => {
                 if let Some(why) = self.failed(ctx, env, failure) {
-                    self.discussion_error = Some(trf("Could not load discussion!\n{0}", &[&why]));
+                    self.discussion_error =
+                        Some(format!("{}\n{}", tr("Could not load discussion!"), why));
                 }
             }
         }
@@ -327,7 +333,7 @@ impl PullRequests {
             Some(Ok(files)) => self.files = Some(files),
             Some(Err(failure)) => {
                 if let Some(why) = self.failed(ctx, env, failure) {
-                    self.diff_error = Some(trf("Failed to load diff data!\n{0}", &[&why]));
+                    self.diff_error = Some(format!("{}\n{}", tr("Failed to load diff data!"), why));
                 }
             }
         }

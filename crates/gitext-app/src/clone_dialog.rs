@@ -198,16 +198,17 @@ impl CloneDialog {
             (location, true)
         } else if !Path::new(&self.destination).is_absolute() {
             (
-                trf(
-                    "{0}\nDestination folder must be an absolute path.",
-                    &[&location],
+                format!(
+                    "{location}
+{}",
+                    tr("Destination folder must be an absolute path.")
                 ),
                 true,
             )
         } else {
             match taken(&self.target()) {
                 Some(why) => (format!("{location} {why}"), true),
-                None => (trf("{0} (New directory)", &[&location]), false),
+                None => (format!("{location} {}", tr("(New directory)")), false),
             }
         }
     }

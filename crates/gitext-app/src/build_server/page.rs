@@ -714,7 +714,7 @@ impl BuildPage {
         let mut enter = false;
         group(ui, tr("AppVeyor"), |ui| {
             enter |= self.field(ui, tr("Account name"), settings::APPVEYOR_ACCOUNT, "");
-            enter |= self.token_field(ui, tr("Api token"));
+            enter |= self.token_field(ui, tr("API Token"));
             ui.label(tr(
                 "Token used to be able to query AppVeyor rest Api. You will find out in the \
                  user account menu.",
@@ -823,11 +823,14 @@ impl BuildPage {
             adapters::definition_of_build(&project, login, cancel, build)
                 .map(Found::Definition)
                 .map_err(|fail| {
-                    trf(
-                        "Error while trying to retrieve build definition information from url. \
-                         Please ensure that the url is valid and that the API token has access \
-                         to build and project information. ({0})",
-                        &[&fail.text()],
+                    format!(
+                        "{} ({})",
+                        tr(
+                            "Error while trying to retrieve build definition information from \
+                            url.\n\nPlease ensure that the url is valid and that the API token has \
+                            access to build and project information."
+                        ),
+                        fail.text()
                     )
                 })
         });

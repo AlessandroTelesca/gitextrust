@@ -71,7 +71,7 @@ fn commit_lines(out: &mut Vec<String>, commit: Option<&SubmoduleCommit>, now: i6
 fn lines(details: &SubmoduleDetails, now: i64) -> Vec<String> {
     let change = &details.change;
     let dirty = if change.dirty { tr(" (dirty)") } else { "" };
-    let mut out = vec![trf("Submodule {0}", &[&change.path.display()])];
+    let mut out = vec![format!("{} {}", tr("Submodule"), change.path.display())];
     if let Some(old) = change.old
         && change.old != change.new
     {

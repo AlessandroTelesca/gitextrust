@@ -1219,7 +1219,11 @@ fn file_list(files: &[String]) -> String {
         .map(|f| format!("\n  {f}"))
         .collect();
     if files.len() > SHOWN {
-        text += &trf("\n  … and {0} more", &[&(files.len() - SHOWN)]);
+        text += &format!(
+            "
+  … {}",
+            trf("and {0} more", &[&(files.len() - SHOWN)])
+        );
     }
     text
 }
@@ -1293,10 +1297,9 @@ fn ask(ctx: &Context, question: &mut Question) -> Option<Option<usize>> {
             } else {
                 tr("Rebase branch.")
             };
-            let text = trf(
-                "{0}\n\nAre you sure you want to rebase? This action will rewrite commit \
-                 history.",
-                &[&heading],
+            let text = format!(
+                "{heading}\n\n{}",
+                tr("Are you sure you want to rebase? This action will rewrite commit history.")
             );
             let buttons = [(tr("Yes"), true), (tr("No"), true)];
             let check = Some((tr("Don't ask again"), dont_ask));

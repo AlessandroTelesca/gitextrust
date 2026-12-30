@@ -252,7 +252,7 @@ impl GitExtApp {
                     self.windows.reload();
                     if let Some(error) = error {
                         let text = trf("The submodule was not staged: {0}", &[&error]);
-                        self.show_message(ctx, (tr("Stage in superproject"), text, Icon::Warning));
+                        self.show_message(ctx, (tr("Stage in Superproject"), text, Icon::Warning));
                     }
                 }
             }

@@ -85,7 +85,7 @@ impl InitDialog {
             Err(tr("Choose a directory by its full path."))
         } else if path.exists() && !path.is_dir() {
             Err(tr(
-                "Cannot initialize a new repository on a file. Please choose a directory.",
+                "Cannot initialize a new repository on a file.\nPlease choose a directory.",
             ))
         } else {
             // Without a trailing slash.

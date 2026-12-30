@@ -443,9 +443,13 @@ impl StashOps {
             return Outcome::default();
         };
         if let Some((stash, dont_ask)) = &mut session.confirm {
-            let text = trf(
-                "Are you sure you want to drop the stash? This action cannot be undone.\n\n{0}: {1}",
-                &[&stash.selector, &stash.subject],
+            let text = format!(
+                "{}
+
+{}: {}",
+                tr("Are you sure you want to drop the stash? This action cannot be undone."),
+                stash.selector,
+                stash.subject
             );
             let answer = dialogs::choose(
                 ctx,

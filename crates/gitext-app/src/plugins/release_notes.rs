@@ -222,7 +222,7 @@ impl ReleaseWindow {
             |g| super::grouped(g.commits.len() as u64),
         );
         ui.horizontal(|ui| {
-            ui.label(trf("Revisions count = {0}", &[&count]));
+            ui.label(format!("{}{count}", tr("Revisions count = ")));
             ui.add_space(6.0);
             ui.label(tr("Sorting: Most recent revisions are listed on top."));
         });
@@ -334,7 +334,7 @@ impl PluginWindow for ReleaseWindow {
                 162.0,
             );
             ui.label(tr(
-                "(Commit expressions can be commit hashes, branch names, tag names)",
+                "(Commit expressions can be commit hashes,\nbranch names, tag names)",
             ));
             generate |= field(ui, tr("git log arguments:"), &mut self.arguments, 320.0);
             ui.horizontal(|ui| {

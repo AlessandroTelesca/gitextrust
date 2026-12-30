@@ -197,7 +197,8 @@ impl ApplyDialog {
             return;
         }
         let busy = self.reading.is_some() || state.is_none();
-        let title = trf("Apply patch ({0})", &[&self.target.work_tree.display()]);
+        let tree = self.target.work_tree.display();
+        let title = format!("{} ({tree})", tr("Apply patch"));
         let mut apply = false;
         let ((), close) = dialogs::dialog(ctx, "apply_patch_dialog", &title, WIDTH, |ui| {
             ui.add_enabled_ui(!in_patch, |ui| {
@@ -248,7 +249,7 @@ impl ApplyDialog {
                 });
             });
             if conflicts {
-                error_line(ui, tr("There are unresolved merge conflicts"));
+                error_line(ui, tr("There are unresolved merge conflicts\n").trim_end());
             } else if staged_before {
                 error_line(
                     ui,

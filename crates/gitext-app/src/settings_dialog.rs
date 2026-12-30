@@ -100,7 +100,7 @@ impl Page {
     fn title(self) -> String {
         match self {
             Page::Plugin(id) => trf("Settings - Plugin: {0}", &[&tr(id.plugin().name)]),
-            _ => trf("Settings - {0}", &[&tr(Self::all()[self.at()].2)]),
+            _ => format!("{} - {}", tr("Settings"), tr(Self::all()[self.at()].2)),
         }
     }
 }
@@ -707,15 +707,15 @@ const AUTOCRLF: &str = "core.autocrlf";
 const LINE_ENDINGS: [(&str, &str); 4] = [
     (
         "true",
-        "Checkout Windows-style, commit Unix-style line endings (\"core.autocrlf\" is set to \"true\")",
+        "Checkout Windows-style, commit Unix-style line endings (\"core.autocrlf\"  is set to \"true\")",
     ),
     (
         "input",
-        "Checkout as-is, commit Unix-style line endings (\"core.autocrlf\" is set to \"input\")",
+        "Checkout as-is, commit Unix-style line endings (\"core.autocrlf\"  is set to \"input\")",
     ),
     (
         "false",
-        "Checkout as-is, commit as-is (\"core.autocrlf\" is set to \"false\")",
+        "Checkout as-is, commit as-is (\"core.autocrlf\"  is set to \"false\")",
     ),
     ("", "Not set"),
 ];
@@ -888,8 +888,13 @@ impl GitPage {
             let mut picked = None;
             ui.add_enabled_ui(open, |ui| {
                 for (name, text) in LINE_ENDINGS {
-                    if widgets::radio(ui, self.config.is_some() && value == name, tr(text))
-                        .clicked()
+                    if widgets::radio(
+                        ui,
+                        self.config.is_some() && value == name,
+                        // GE's text has two spaces in a row.
+                        tr(text).replace("  ", " "),
+                    )
+                    .clicked()
                     {
                         picked = Some(name);
                     }

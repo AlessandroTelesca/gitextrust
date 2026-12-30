@@ -43,7 +43,7 @@ pub(crate) fn toolbar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action
     let branch = app.repo.as_ref().and_then(|r| r.branch_name());
     // git's word for a detached head.
     let branch = branch.map(|b| match b.as_str() {
-        "(no branch)" => tr("(no branch)").to_owned(),
+        "(no branch)" => format!("({})", tr("no branch")),
         _ => b,
     });
     widgets::toolbar(ui, |ui| {

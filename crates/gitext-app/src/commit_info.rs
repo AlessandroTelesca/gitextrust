@@ -48,6 +48,15 @@ fn counted(template: &str, count: usize) -> String {
     format!("{}:", trf(template, &[&count]))
 }
 
+/// "Commit hash:  <id>", as several dialogs name a commit.
+pub(crate) fn labelled_hash(id: ObjectId) -> String {
+    format!(
+        "{}  {}",
+        counted("{0:Commit hash|Commit hashes}", 1),
+        id.to_hex()
+    )
+}
+
 /// Every caption the header can have, in the chosen language.
 fn captions() -> [String; 10] {
     [

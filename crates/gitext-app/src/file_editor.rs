@@ -72,7 +72,7 @@ const ATTRIBUTES_HELP: &str = "Edit the git attributes\nDefine attributes per pa
                                Mark all jpg files as binary:\n*.jpg binary\n\nMark sln files as \
                                binary:\n*.sln binary\n\nMark single file as text:\nweirdchars.txt \
                                text\n\nFor more information run\ncommand \"git help \
-                               gitattributes\"";
+                               gitattributes\"\n";
 
 const MAILMAP_HELP: &str = "Edit the mailmap.\nThis file is meant to correct usernames.\n\n\
                             Example:\nHenk Westhuis <Henk@.(none)>\nHenk Westhuis \

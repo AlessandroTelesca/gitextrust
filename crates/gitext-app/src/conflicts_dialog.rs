@@ -397,7 +397,7 @@ impl ConflictsDialog {
         let result = match result {
             Ok(result) => result,
             Err(e) => {
-                self.prompt = Some(Prompt::Info(tr("Merge tool"), e, Icon::Warning));
+                self.prompt = Some(Prompt::Info(tr("Mergetool"), e, Icon::Warning));
                 return;
             }
         };
@@ -509,7 +509,7 @@ impl ConflictsDialog {
         });
         match spawned {
             Ok(()) => self.tool = Some(cancel),
-            Err(e) => self.prompt = Some(Prompt::Info(tr("Merge tool"), e, Icon::Warning)),
+            Err(e) => self.prompt = Some(Prompt::Info(tr("Mergetool"), e, Icon::Warning)),
         }
     }
 
@@ -644,7 +644,7 @@ impl ConflictsDialog {
             }
             Some(kind) if two_sided(kind) => {
                 let name = tool.as_deref().unwrap_or("mergetool");
-                merge |= ui.button(trf("Open in {0}", &[&name])).clicked();
+                merge |= ui.button(format!("{} {name}", tr("Open in"))).clicked();
                 for side in [Side::Ours, Side::Theirs] {
                     if ui.button(trf("Choose {0}", &[&label(side)])).clicked() {
                         deed = Some(Deed::Take(side));
@@ -659,7 +659,7 @@ impl ConflictsDialog {
                     deed = Some(Deed::Delete);
                 }
                 for side in [Side::Ours, Side::Theirs] {
-                    let text = trf("Keep modified, {0}", &[&label(side)]);
+                    let text = format!("{}, {}", tr("Keep modified"), label(side));
                     if has(side) && ui.button(text).clicked() {
                         deed = Some(Deed::Take(side));
                     }

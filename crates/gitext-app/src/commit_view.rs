@@ -127,13 +127,13 @@ fn status_bar(ui: &mut Ui, w: &CommitWindow) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let (line, column) = w.cursor;
-            ui.label(trf("Col {0}", &[&column]));
+            ui.label(format!("{} {column}", tr("Col")));
             ui.add_space(16.0);
-            ui.label(trf("Ln {0}", &[&line]));
+            ui.label(format!("{} {line}", tr("Ln")));
             ui.add_space(16.0);
             let staged = w.entries(Side::Staged).len();
             let total = staged + w.entries(Side::Unstaged).len();
-            ui.label(trf("Staged {0}/{1}", &[&staged, &total]));
+            ui.label(format!("{} {staged}/{total}", tr("Staged")));
             ui.add_space(20.0);
             if let Some((branch, upstream)) = w.push_target() {
                 // Right to left. The UI font has no arrow.
@@ -141,7 +141,7 @@ fn status_bar(ui: &mut Ui, w: &CommitWindow) {
                 ui.label(RichText::new("→").monospace());
                 ui.label(branch);
             } else if w.snapshot.is_some() {
-                ui.label(tr("(no branch)"));
+                ui.label(format!("({})", tr("no branch")));
             }
             if w.busy == Some(Busy::Committing) {
                 ui.add_space(20.0);
@@ -553,7 +553,7 @@ fn diff_area(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
 fn conflicts_banner(ui: &mut Ui, w: &mut CommitWindow, area: Rect) {
     let p = palette();
     let rect = Rect::from_min_size(area.min + BANNER_OFFSET, BANNER_SIZE);
-    let text = RichText::new(tr("There are unresolved merge conflicts"))
+    let text = RichText::new(tr("There are unresolved merge conflicts\n").trim_end())
         .family(fonts::bold_family())
         .color(p.merge_conflicts_fg);
     let image = icons::image(ui.ctx(), Icon::SolveMerge);
@@ -710,7 +710,7 @@ fn commit_buttons(ui: &mut Ui, w: &mut CommitWindow) {
         }
     }
     if let Some(mut stage) = w.stage_in_superproject() {
-        let checkbox = egui::Checkbox::new(&mut stage, tr("Stage in superproject"));
+        let checkbox = egui::Checkbox::new(&mut stage, tr("Stage in Superproject"));
         let tooltip = tr("Stage current submodule in superproject after commit");
         if ui.add(checkbox).on_hover_text(tooltip).changed() {
             w.set_stage_in_superproject(stage);

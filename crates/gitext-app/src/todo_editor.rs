@@ -619,7 +619,7 @@ impl TodoEditor {
 
     pub(crate) fn show(&mut self, ctx: &Context, covered: bool) -> DialogResult {
         let title = match self.purpose {
-            Purpose::Start { .. } => tr("Interactive rebase"),
+            Purpose::Start { .. } => tr("Interactive Rebase"),
             Purpose::Remaining => tr("Rebase"),
         };
         let width = WIDTH.min(ctx.content_rect().width() - 30.0);
@@ -651,11 +651,11 @@ impl TodoEditor {
             ));
         }
         ui.horizontal(|ui| {
-            if ui.button(tr("Move up")).clicked() {
+            if ui.button(tr("Move Up")).clicked() {
                 self.shift(false);
                 self.focus = true;
             }
-            if ui.button(tr("Move down")).clicked() {
+            if ui.button(tr("Move Down")).clicked() {
                 self.shift(true);
                 self.focus = true;
             }

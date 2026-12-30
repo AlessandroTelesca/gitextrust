@@ -187,7 +187,7 @@ impl ForkClone {
                 );
             }
             Some(Err(mut failure)) => {
-                failure.text = trf("Failed to fork: {0}", &[&failure.text]);
+                failure.text = format!("{}: {}", tr("Failed to fork"), failure.text);
                 failed = Some(failure);
             }
         }
@@ -402,7 +402,7 @@ impl ForkClone {
                 });
             });
             labeled(ui, tr("Protocol:"), LABEL, |ui, label| {
-                let name = |ssh: bool| if ssh { tr("Ssh") } else { tr("Https") };
+                let name = |ssh: bool| if ssh { tr("SSH") } else { tr("HTTPS") };
                 egui::ComboBox::from_id_salt("github_protocol")
                     .selected_text(name(self.ssh))
                     .show_ui(ui, |ui| {
@@ -459,7 +459,10 @@ impl ForkClone {
         };
         let upstream = self.upstream.trim();
         let added = if self.parent().is_some() && !upstream.is_empty() {
-            trf(" \"{0}\" will be added as a remote.", &[&upstream])
+            format!(
+                " {}",
+                trf("\"{0}\" will be added as a remote.", &[&upstream])
+            )
         } else {
             String::new()
         };
@@ -517,7 +520,7 @@ impl ForkClone {
                     && let Some((name, url)) = upstream
                     && let Err(e) = add_remote(&runner.in_dir(&dir), &name, &url, None)
                 {
-                    done.error = Some(trf("Could not add remote: {0}", &[&e]));
+                    done.error = Some(format!("{}: {}", tr("Could not add remote"), e));
                 }
                 done
             });

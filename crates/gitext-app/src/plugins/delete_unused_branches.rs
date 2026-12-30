@@ -434,7 +434,7 @@ impl DeleteWindow {
         let wake = self.target.wake.clone();
         // A push has a window, for its output and Abort.
         let window = query.remote.as_ref().map(|remote| Window {
-            title: tr("Delete branches").to_owned(),
+            title: tr("Delete Branches").to_owned(),
             command: format!("git push --force-with-lease {remote} --delete"),
             aborted_text: tr("Aborted. Branches that are already deleted stay deleted."),
         });
@@ -535,9 +535,14 @@ impl DeleteWindow {
                 let of = branches.filter(|b| !unmerged || !b.merged);
                 of.map(|b| format!("\n{}", b.name)).collect()
             };
-            let mut text = trf(
-                "Are you sure to delete {0} selected branches?\n{1}",
-                &[&confirm.branches.len(), &names(false)],
+            let mut text = format!(
+                "{}
+{}",
+                trf(
+                    "Are you sure to delete {0} selected branches?",
+                    &[&confirm.branches.len()]
+                ),
+                names(false)
             );
             let unmerged = names(true);
             if !unmerged.is_empty() {
@@ -635,10 +640,13 @@ impl PluginWindow for DeleteWindow {
             } else {
                 ""
             };
-            ui.label(trf(
-                "Choose branches to delete. Only branches that are fully merged in '{0}' will be \
-                 deleted{1}.",
-                &[&self.form.merged_into, &unmerged],
+            ui.label(format!(
+                "{}{unmerged}",
+                trf(
+                    "Choose branches to delete. Only branches that are fully merged in '{0}' will \
+                     be deleted.",
+                    &[&self.form.merged_into]
+                )
             ));
             let busy = self.job.is_running();
             ui.add_enabled_ui(!busy, |ui| {

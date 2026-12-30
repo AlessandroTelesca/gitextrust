@@ -221,7 +221,7 @@ impl LostWindow {
             LostKind::Blob => "blob",
         };
         match self.types.get(&object.id) {
-            Some(extension) => trf("{0} {1} (seemingly: {2})", &[&state, &kind, &extension]),
+            Some(extension) => format!("{state} {kind} ({}: {extension})", tr("seemingly")),
             None => format!("{state} {kind}"),
         }
     }
@@ -410,8 +410,7 @@ impl LostWindow {
                 });
                 ui.checkbox(
                     &mut options.no_reflogs,
-                    tr("Do not consider commits that are referenced only by an entry in a reflog to \
-                     be reachable."),
+                    tr("Do not consider commits that are referenced only by an entry in a reflog to be reachable."),
                 );
                 ui.checkbox(
                     &mut options.unreachable,

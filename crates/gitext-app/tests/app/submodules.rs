@@ -619,7 +619,7 @@ fn the_commit_window_acts_on_a_submodule_entry() {
     open_commit_dialog(&mut h);
     wait_files(&mut h, &["lib"], &[]);
     // Not in a submodule.
-    assert!(!has(&h, Role::CheckBox, "Stage in superproject"));
+    assert!(!has(&h, Role::CheckBox, "Stage in Superproject"));
     wait_for_label(&mut h, Role::ListItem, "Type: Same commit Dirty");
     assert!(has(&h, Role::ListItem, &format!("Commit: {want} (dirty)")));
 
@@ -674,7 +674,7 @@ fn a_commit_in_a_submodule_is_staged_in_the_superproject() {
     write(&fx.lib(), "library.txt", "first\n");
     let mut h = fx.open(&fx.lib());
     open_commit_dialog(&mut h);
-    wait_for_label(&mut h, Role::CheckBox, "Stage in superproject");
+    wait_for_label(&mut h, Role::CheckBox, "Stage in Superproject");
     let commit = |h: &mut Harness<'_, GitExtApp>, subject: &str| {
         wait_files(h, &["library.txt"], &[]);
         double_click_file(h, UNSTAGED, "library.txt");
@@ -695,7 +695,7 @@ fn a_commit_in_a_submodule_is_staged_in_the_superproject() {
     press(&mut h, Modifiers::NONE, Key::F5);
     wait_until(&mut h, "the refresh", loaded);
     open_commit_dialog(&mut h);
-    click(&mut h, Role::CheckBox, "Stage in superproject");
+    click(&mut h, Role::CheckBox, "Stage in Superproject");
     h.run();
     assert!(
         fx.setting("submodules.txt")

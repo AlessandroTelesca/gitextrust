@@ -790,9 +790,10 @@ impl MergeSubmodule {
                 if under || busy {
                     ui.disable();
                 }
-                ui.label(trf(
-                    "There is a conflict on the submodule: {0}",
-                    &[&self.path.display()],
+                ui.label(format!(
+                    "{}: {}",
+                    tr("There is a conflict on the submodule"),
+                    self.path.display()
                 ));
                 ui.add_space(6.0);
                 for (caption, id) in &self.sides {

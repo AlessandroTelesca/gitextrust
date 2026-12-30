@@ -14,7 +14,7 @@
 //! commits changed a line that matches (`git log -G`) in the background, as that reads every
 //! change. The graph joins each row to the next ones shown, through those the filter hides.
 
-use gitext_i18n::{tr, tr_in, trf};
+use gitext_i18n::{tr, tr_in};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -675,7 +675,7 @@ impl HistoryWindow {
 
     /// `File History - <path> (<name at the selected commit>) - <repository>`.
     pub(crate) fn title(&self) -> String {
-        let mut title = trf("File History - {0}", &[&display(&self.path)]);
+        let mut title = format!("{} - {}", tr("File History"), display(&self.path));
         if let Some(entry) = self.current()
             && self.path_kind != PathKind::Folder
             && entry.path != self.path

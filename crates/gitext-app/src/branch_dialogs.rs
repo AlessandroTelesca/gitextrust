@@ -889,7 +889,7 @@ pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<Ob
                 let Some((revision, names)) = found else {
                     // A commit that is not in the list, or no list: the commit window.
                     match id {
-                        Some(id) => ui.label(trf("Commit hash:  {0}", &[&id.to_hex()])),
+                        Some(id) => ui.label(crate::commit_info::labelled_hash(id)),
                         None => ui.label(
                             egui::RichText::new(tr("No revision")).color(palette().text_muted),
                         ),
