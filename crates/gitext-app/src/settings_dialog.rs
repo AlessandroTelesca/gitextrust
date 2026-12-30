@@ -346,7 +346,8 @@ impl SettingsDialog {
             let mut folder = edit.clone.destination.clone().unwrap_or_default();
             labeled(ui, tr("Default clone destination"), CAPTION, |ui, label| {
                 // Not less than a few letters, in the narrowest window.
-                let width = (ui.available_width() - 80.0 - ui.spacing().item_spacing.x).max(40.0);
+                let button = dialogs::button_width(ui, tr("Browse..."), false, 80.0);
+                let width = (ui.available_width() - button - ui.spacing().item_spacing.x).max(40.0);
                 let field = ui
                     .add_sized(
                         vec2(width, metrics::TEXT_BOX_HEIGHT),
@@ -355,7 +356,7 @@ impl SettingsDialog {
                     .labelled_by(label)
                     .on_hover_text(tr("Each successful clone puts its folder here"));
                 enter |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let size = vec2(80.0, metrics::TEXT_BOX_HEIGHT);
+                let size = vec2(button, metrics::TEXT_BOX_HEIGHT);
                 if ui
                     .add(egui::Button::new(tr("Browse...")).min_size(size))
                     .clicked()

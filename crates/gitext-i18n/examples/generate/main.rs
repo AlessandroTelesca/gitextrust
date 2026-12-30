@@ -33,7 +33,7 @@ fn main() -> ExitCode {
 /// Units of Git Extensions whose translation is wrong, as (language, English, translation): they
 /// are left out, so that the text stays English. A unit that GE corrects no longer matches and
 /// is taken again.
-const WRONG: [(&str, &str, &str); 3] = [
+const WRONG: [(&str, &str, &str); 4] = [
     // "Automatic stash" for autosquash.
     ("de", "Autos&quash", "Automatischer &Stash"),
     // The verb, for the label of a patch file and the name of the operation.
@@ -43,6 +43,11 @@ const WRONG: [(&str, &str, &str); 3] = [
         "zh-Hans",
         "Working directory",
         "B <--> \u{5de5}\u{4f5c}\u{76ee}\u{5f55}",
+    ),
+    (
+        "zh-Hant",
+        "Working directory",
+        "B <--> \u{5de5}\u{4f5c}\u{76ee}\u{9304}",
     ),
 ];
 

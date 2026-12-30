@@ -530,8 +530,10 @@ mod tests {
         let german = Language::from_code("de").unwrap();
         assert_eq!(german.tr("Autosquash"), "Autosquash");
         assert_eq!(german.tr_in("FormViewPatch", "Patch"), "Patch");
-        let chinese = Language::from_code("zh-Hans").unwrap();
-        let row = chinese.tr_in("TranslatedStrings", "Working directory");
-        assert!(!row.contains("<-->"), "{row}");
+        for code in ["zh-Hans", "zh-Hant"] {
+            let chinese = Language::from_code(code).unwrap();
+            let row = chinese.tr_in("TranslatedStrings", "Working directory");
+            assert!(!row.contains("<-->"), "{code}: {row}");
+        }
     }
 }

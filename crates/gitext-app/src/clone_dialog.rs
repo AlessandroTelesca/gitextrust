@@ -440,14 +440,20 @@ fn taken(path: &Path) -> Option<&'static str> {
 
 /// The width of a field beside which a "Browse" button (or its column) stands.
 fn field_width(ui: &Ui) -> f32 {
-    (ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x).max(0.0)
+    (ui.available_width() - browse_width(ui) - ui.spacing().item_spacing.x).max(0.0)
+}
+
+/// [`BROWSE_WIDTH`], or what a longer word for "Browse" takes: a button wider than the room left
+/// for it would push every row below further out.
+fn browse_width(ui: &Ui) -> f32 {
+    dialogs::button_width(ui, tr("Browse"), true, BROWSE_WIDTH)
 }
 
 fn browse_button(ui: &mut Ui) -> bool {
     let button =
         egui::Button::image_and_text(icons::image(ui.ctx(), Icon::FileExplorer), tr("Browse"));
-    ui.add_sized(vec2(BROWSE_WIDTH, metrics::DIALOG_BUTTON_HEIGHT), button)
-        .clicked()
+    let size = vec2(browse_width(ui), metrics::DIALOG_BUTTON_HEIGHT);
+    ui.add_sized(size, button).clicked()
 }
 
 #[cfg(test)]

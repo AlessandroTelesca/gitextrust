@@ -88,14 +88,8 @@ impl PathField {
                 )
                 .inner;
             // A longer word for "Browse" takes its room from the box, not from the margin.
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let color = ui.visuals().text_color();
-            let word = ui
-                .painter()
-                .layout_no_wrap(tr("Browse").to_owned(), font, color);
+            let browse_width = dialogs::button_width(ui, tr("Browse"), true, BROWSE_WIDTH);
             let spacing = ui.spacing();
-            let around = 16.0 + spacing.icon_spacing + 2.0 * spacing.button_padding.x;
-            let browse_width = BROWSE_WIDTH.max(word.size().x + around + 2.0);
             let width = (ui.available_width() - browse_width - spacing.item_spacing.x).max(120.0);
             let field = ui
                 .add_sized(

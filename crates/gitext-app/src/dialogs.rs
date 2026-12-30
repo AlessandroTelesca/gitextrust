@@ -281,6 +281,22 @@ fn show_dialog<T>(
     (modal.inner, close, height)
 }
 
+/// The width of a button of one line, with a 16 px icon or without, that is `least` wide: more
+/// where a translation's word needs it. A row that gives the button less room than it takes pushes
+/// every row below it further out.
+pub(crate) fn button_width(ui: &Ui, text: &str, icon: bool, least: f32) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let word = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let spacing = ui.spacing();
+    let icon = if icon {
+        16.0 + spacing.icon_spacing
+    } else {
+        0.0
+    };
+    least.max(word.size().x + icon + 2.0 * spacing.button_padding.x + 2.0)
+}
+
 /// `text` with a capital first letter: errors of gitext-git start in lower case. A command line
 /// stays as it is typed.
 pub(crate) fn sentence(text: &str) -> String {

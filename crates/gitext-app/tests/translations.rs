@@ -761,5 +761,55 @@ fn the_fields_of_the_german_clone_dialog_line_up() {
     for left in &lefts {
         assert!((left - lefts[0]).abs() < 1.5, "{lefts:?}");
     }
+    // The longer German "Browse" does not push the rows below it further out.
+    let buttons: Vec<f32> = h
+        .query_all_by_role_and_label(Role::Button, tr("Browse"))
+        .map(|node| node.rect().right())
+        .collect();
+    assert_eq!(buttons.len(), 2, "{buttons:?}");
+    assert!((buttons[0] - buttons[1]).abs() < 0.5, "{buttons:?}");
+    let rights: Vec<f32> = [
+        "Repository to clone:",
+        "Destination:",
+        "Subdirectory to create:",
+    ]
+    .iter()
+    .map(|&caption| {
+        h.query_all_by_label(tr(caption))
+            .find(|node| node.accesskit_node().role() == Role::TextInput)
+            .unwrap_or_else(|| panic!("no field {caption}"))
+            .rect()
+            .right()
+    })
+    .collect();
+    for right in &rights {
+        assert!((right - rights[0]).abs() < 0.5, "{rights:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_groups_of_the_german_general_settings_are_equally_wide() {
+    let _turn = turn();
+    let dir = make_commit_repo("lang-general");
+    let mut h = in_german(&dir, WINDOW);
+    settings_page(&mut h, "General");
+    let p = gitext_ui::theme::palette();
+    let groups: Vec<Rect> = support::painted(&h)
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) if r.stroke.color == p.control_border && r.rect.width() > 400.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups.len(), 3, "{groups:?}");
+    for group in &groups {
+        assert!(
+            (group.right() - groups[0].right()).abs() < 0.5,
+            "{groups:?}"
+        );
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
