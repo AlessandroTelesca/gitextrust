@@ -1,9 +1,9 @@
 //! Git Extensions 6.x light and dark themes for egui.
 //!
-//! Every [`LIGHT`] value is taken from the C# Avalonia port; [`DARK`] is taken from it and from GE's
-//! `dark.css` where they have a value, and says so where it is derived. Paths are relative to
-//! `src/app/GitUI.Avalonia/` unless they start with `src/` or `tests/`, and the line numbers refer to
-//! the checkout this crate was ported from:
+//! [`LIGHT`] is taken from the C# Avalonia port and [`DARK`] from it and from GE's `dark.css` where
+//! they have a value; a value that differs or has no source says that it is derived. Paths are
+//! relative to `src/app/GitUI.Avalonia/` unless they start with `src/` or `tests/`, and the line
+//! numbers refer to the checkout this crate was ported from:
 //!
 //! * `Styles/GitExtensionsVisualParity.axaml`: light-theme brush table (lines 318-479), ref colours
 //!   (493-500), `Button`/`CheckBox` styles (1005-1020, 2239-2246).
@@ -387,7 +387,10 @@ pub struct Palette {
     /// axaml:533-539; `UserControls/BlameControl.axaml.cs:734-747`).
     pub blame_age: [Color32; BLAME_AGE_COUNT],
 
-    /// File status colours (axaml:173-176).
+    /// File status colours (axaml:173-176). No UI code reads them today: the file lists show the
+    /// status as an icon. In the light theme added and modified are darker than GE's, so that they
+    /// can be read as text on white, alternating and hovered rows; a selected row needs its own
+    /// text colour.
     pub status_added: Color32,
     pub status_modified: Color32,
     pub status_removed: Color32,
@@ -646,7 +649,7 @@ pub const LIGHT: Palette = Palette {
     diff_removed_word_bg: rgb(0xFFA5A5),
     diff_removed_fg: rgb(0xD3000B),
     diff_section_bg: rgb(0xE6E6E6),
-    diff_hunk_header_fg: rgb(0x00A89A),
+    diff_hunk_header_fg: rgb(0x00857A), // derived: GE's #00A89A is 3.0:1 on white
     diff_hunk_header_bg: rgb(0xFFFFFF),
     gutter_bg: rgb(0xEBEBEB),
     line_number_fg: rgb(0x666666),
@@ -663,8 +666,8 @@ pub const LIGHT: Palette = Palette {
         rgb(0x238B45),
         rgb(0x00441B),
     ],
-    status_added: rgb(0x00A800),
-    status_modified: rgb(0xA8A800),
+    status_added: rgb(0x008000), // derived: GE's #00A800 is 3.2:1 on white
+    status_modified: rgb(0x727200), // derived: GE's #A8A800 is 2.5:1 on white
     status_removed: rgb(0xFF0000),
     status_renamed: rgb(0xBD7CFF),
     merge_conflicts_bg: rgb(0xE66363),
@@ -1454,7 +1457,7 @@ mod tests {
             grid_body_text_non_relative on panel_bg grid_row_alt;
             diff_added_fg on window_bg;
             diff_removed_fg on window_bg;
-            diff_hunk_header_fg on diff_hunk_header_bg;
+            diff_hunk_header_fg on diff_hunk_header_bg text_selection_bg;
             line_number_fg on gutter_bg;
             line_number_selected_fg on gutter_bg diff_added_bg diff_removed_bg;
             line_number_changed_fg on diff_added_bg diff_removed_bg;
@@ -1507,7 +1510,8 @@ mod tests {
         all
     }
 
-    /// Pairs of GE's light theme below the limit. The values are GE's and stay.
+    /// Pairs of the light theme below the limit. The values are GE's and stay, but for the one
+    /// whose comment says otherwise.
     const LIGHT_EXEMPT: &[&str] = &[
         "text_muted on dash_start_bg",
         "text_muted on tree_selection_inactive_bg",
@@ -1522,11 +1526,11 @@ mod tests {
         "error_fg on control_bg",
         "warn_fg on window_bg",
         "diff_added_fg on window_bg",
-        "diff_hunk_header_fg on diff_hunk_header_bg",
+        // Not GE's value: the hunk header was darkened only as far as white asks (#00857A), and
+        // keeps that colour on a selected line, at 2.7:1.
+        "diff_hunk_header_fg on text_selection_bg",
         "line_number_changed_fg on diff_removed_bg",
         "blame_author_fg on blame_highlight_bg",
-        "status_added on window_bg",
-        "status_modified on window_bg",
         "status_removed on window_bg",
         "status_renamed on window_bg",
         "dash_logo_fg on dash_logo_bg",
@@ -1564,6 +1568,18 @@ mod tests {
         }
         for colour in DARK.chart {
             assert!(contrast(colour, DARK.window_bg) >= 3.0, "{colour:?}");
+        }
+    }
+
+    /// Darker than GE's, down to what the darkest of these rows asks. Only the light theme: no
+    /// UI code draws these two yet, and dark "added" is 4.2:1 on a hovered row.
+    #[test]
+    fn light_status_colours_can_be_read_on_every_row() {
+        let p = &LIGHT;
+        for colour in [p.status_added, p.status_modified] {
+            for bg in [p.window_bg, p.grid_row_alt, p.grid_row_hover] {
+                assert!(contrast(colour, bg) >= 4.5, "{colour:?} on {bg:?}");
+            }
         }
     }
 

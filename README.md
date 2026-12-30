@@ -156,7 +156,8 @@ answer it is light.
 ### Diff, blame and history
 
 - **Diff tab:** the files a commit changed against its first parent, with a file filter (regular
-  expression), and the patch in Git Extensions' colours with changes inside a line highlighted.
+  expression), and the patch in Git Extensions' colours (the light theme's hunk header a shade
+  darker, to be readable) with changes inside a line highlighted.
 - **File tree tab:** the files of the selected commit and their contents.
 - **Blame window:** author and date beside each block of lines, and blame of an earlier revision.
 - **File history window:** the commits that touched a file, across renames, with their graph and
