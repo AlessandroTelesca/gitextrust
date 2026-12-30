@@ -30,6 +30,8 @@ const CAPTION_HEIGHT: f32 = 30.0;
 const CLOSE_WIDTH: f32 = 46.0;
 /// Padding between the dialog frame and its content.
 const DIALOG_PADDING: i8 = 12;
+/// In a window lower than this a dialog scrolls; its minimum height is 320.
+const SMALL_HEIGHT: f32 = 400.0;
 /// `FormOpenDirectory.axaml`: `Width="615"`, the go-up button is 26 wide and "Browse..." 135.
 const OPEN_DIALOG_WIDTH: f32 = 615.0;
 const UP_BUTTON_WIDTH: f32 = 26.0;
@@ -174,19 +176,32 @@ fn show_dialog<T>(
             color: palette().dialog_shadow,
         });
     let mut close_button = false;
+    // A window too small for GE's dialog: it keeps its layout and scrolls.
+    let screen = ctx.content_rect().size();
+    let scrolls = screen.x < width + 2.0 || screen.y < SMALL_HEIGHT;
     let modal = modal
         .frame(frame)
         .backdrop_color(Color32::TRANSPARENT)
         .show(ctx, |ui| {
-            ui.set_width(width);
+            ui.set_width(width.min(screen.x - 2.0));
             close_button = caption(ui, title, Id::unique((id, "close")));
-            Frame::NONE
-                .inner_margin(Margin::same(DIALOG_PADDING))
-                .show(ui, |ui| {
-                    ui.set_width(width - 2.0 * f32::from(DIALOG_PADDING));
-                    add_contents(ui)
-                })
-                .inner
+            let content = |ui: &mut Ui| {
+                Frame::NONE
+                    .inner_margin(Margin::same(DIALOG_PADDING))
+                    .show(ui, |ui| {
+                        ui.set_width(width - 2.0 * f32::from(DIALOG_PADDING));
+                        add_contents(ui)
+                    })
+                    .inner
+            };
+            if scrolls {
+                let area = ScrollArea::both()
+                    .id_salt((id, "small_window"))
+                    .max_height(screen.y - CAPTION_HEIGHT - 2.0);
+                widgets::scroll_area(ui, area, content).inner
+            } else {
+                content(ui)
+            }
         });
     // Not `modal.should_close()`: a click beside the dialog would throw away what was typed.
     // Escape closes the top one only, and an open drop-down before it.
@@ -465,6 +480,7 @@ impl OpenDialog {
             // right edge, so the text keeps clear of it with a larger right margin.
             let field_w =
                 (ui.available_width() - UP_BUTTON_WIDTH - BROWSE_BUTTON_WIDTH - 3.0 * 3.0)
+                    .max(0.0)
                     .max(120.0 + COMBO_ARROW_WIDTH);
             let mut margin = widgets::TEXT_BOX_MARGIN;
             margin.right += COMBO_ARROW_WIDTH as i8;

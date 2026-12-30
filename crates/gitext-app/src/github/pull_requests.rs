@@ -665,7 +665,8 @@ impl PullRequests {
         let beside = ui.available_width() >= 640.0;
         if beside {
             ui.horizontal_top(|ui| {
-                let width = ui.available_width() - BUTTONS_WIDTH - ui.spacing().item_spacing.x;
+                let width =
+                    (ui.available_width() - BUTTONS_WIDTH - ui.spacing().item_spacing.x).max(0.0);
                 ui.allocate_ui(vec2(width, list_height), |ui| {
                     ui.set_width(width);
                     self.list(ui, list_height);

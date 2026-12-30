@@ -513,7 +513,8 @@ impl RemotesDialog {
             Browsing::PushUrl => &mut self.fields.push_url,
         };
         let (enter, browse) = labeled(ui, caption, LABEL_WIDTH, |ui, label| {
-            let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
+            let width =
+                (ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x).max(0.0);
             let id = match which {
                 Browsing::Url => "remote_url",
                 Browsing::PushUrl => "remote_push_url",
@@ -574,7 +575,7 @@ impl RemotesDialog {
         }
         ui.horizontal(|ui| {
             // Three of them and the gaps between must not widen the dialog.
-            let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+            let width = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).max(0.0);
             for title in [
                 tr("Local branch name"),
                 tr("Remote repository"),

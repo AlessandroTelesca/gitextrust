@@ -391,7 +391,7 @@ impl ManageWindow {
             );
             labeled(ui, tr("Branch"), CAPTION, |ui, label| {
                 let value = text(&|s| s.describe.clone());
-                let width = ui.available_width() - 64.0 - ui.spacing().item_spacing.x;
+                let width = (ui.available_width() - 64.0 - ui.spacing().item_spacing.x).max(0.0);
                 ui.allocate_ui_with_layout(
                     vec2(width, metrics::TEXT_BOX_HEIGHT),
                     Layout::left_to_right(Align::Center),
@@ -535,7 +535,8 @@ impl AddDialog {
     fn layout(&mut self, ui: &mut Ui) -> Option<AddAnswer> {
         let mut answer = None;
         labeled(ui, tr("Path to submodule"), 120.0, |ui, label| {
-            let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
+            let width =
+                (ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x).max(0.0);
             let field = combo_box(
                 ui,
                 &mut self.url,
@@ -591,7 +592,7 @@ impl AddDialog {
             }
         });
         labeled(ui, tr("Branch"), 120.0, |ui, label| {
-            let width = ui.available_width() - 70.0 - ui.spacing().item_spacing.x;
+            let width = (ui.available_width() - 70.0 - ui.spacing().item_spacing.x).max(0.0);
             let (_, arrow) = combo_box_with_arrow(
                 ui,
                 &mut self.branch,

@@ -629,9 +629,11 @@ fn inverted(ui: &mut Ui, off: &mut bool, text: &str) {
 fn choice<T: Copy + PartialEq>(ui: &mut Ui, caption: &str, items: &[(T, &str)], value: &mut T) {
     let names: Vec<String> = items.iter().map(|i| tr(i.1).to_owned()).collect();
     let current = items.iter().position(|i| i.0 == *value);
-    labeled(ui, tr(caption), CAPTION, |ui, label| {
+    // Not the caption, which is translated: an open list stays open when the language changes.
+    let id = Vec::from_iter(items.iter().map(|i| i.1));
+    labeled(ui, caption, CAPTION, |ui, label| {
         let (response, picked) = DropDown {
-            id: ui.make_persistent_id(("settings_choice", caption)),
+            id: ui.make_persistent_id(("settings_choice", &id)),
             size: vec2(ui.available_width().min(300.0), metrics::TEXT_BOX_HEIGHT),
             name: "",
             shown: current.map_or("", |at| tr(items[at].1)),

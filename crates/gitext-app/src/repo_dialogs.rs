@@ -112,7 +112,8 @@ impl InitDialog {
     fn contents(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
         let browse = labeled(ui, tr("Directory:"), INIT_LABEL, |ui, label| {
-            let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
+            let width =
+                (ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x).max(0.0);
             let field = combo_box(
                 ui,
                 &mut self.directory,

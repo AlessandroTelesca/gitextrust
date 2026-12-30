@@ -74,7 +74,7 @@ const FUNCTIONS: &[(&str, &[usize])] = &[
     ("offer_resolve", &[1, 2]),
     ("offer_stash_resolve", &[1, 2]),
     ("path_box", &[3]),
-    ("path_list", &[1]),
+    ("path_list", &[2]),
     ("perform_on_lines", &[1]),
     ("progress", &[1]),
     ("radio", &[2]),

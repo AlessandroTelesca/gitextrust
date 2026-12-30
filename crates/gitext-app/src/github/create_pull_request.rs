@@ -60,7 +60,7 @@ impl Branches {
                 &self.chosen
             };
             egui::ComboBox::from_id_salt(id)
-                .width(ui.available_width() - 8.0)
+                .width((ui.available_width() - 8.0).max(0.0))
                 .truncate()
                 .selected_text(text)
                 .show_ui(ui, |ui| {
@@ -385,7 +385,7 @@ impl CreatePullRequest {
         let mut target = self.target;
         labeled(ui, tr("Target repository:"), LABEL, |ui, label| {
             egui::ComboBox::from_id_salt("github_pr_target")
-                .width(ui.available_width() - 8.0)
+                .width((ui.available_width() - 8.0).max(0.0))
                 .truncate()
                 .selected_text(names.get(target).map_or("", String::as_str))
                 .show_ui(ui, |ui| {

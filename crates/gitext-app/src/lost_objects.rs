@@ -775,7 +775,7 @@ impl LostWindow {
     }
 
     fn buttons(&mut self, ui: &mut Ui, request: &mut Option<LostRequest>) {
-        let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+        let width = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).max(0.0);
         let size = vec2(width.min(250.0), metrics::DIALOG_BUTTON_HEIGHT);
         let button =
             |ui: &mut Ui, text: &str| ui.add(egui::Button::new(text).min_size(size)).clicked();

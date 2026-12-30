@@ -335,8 +335,21 @@ impl LargeWindow {
 
     fn table(&mut self, ui: &mut Ui, height: f32, ready: bool) {
         let mut clicked = None;
+        // A translated header may be longer than GE's column.
+        let mut columns = COLUMNS.map(|(column, name, width)| {
+            let header = format!("{} ^", tr(name));
+            let font = egui::FontId::proportional(metrics::UI_FONT_SIZE);
+            let galley = ui
+                .painter()
+                .layout_no_wrap(header, font, egui::Color32::PLACEHOLDER);
+            (column, name, width.max(galley.size().x.ceil()))
+        });
+        // What they grew by, the path gives up.
+        let width_of = |all: &[(Column, &str, f32)]| all.iter().map(|c| c.2).sum::<f32>();
+        let grown = width_of(&columns) - width_of(&COLUMNS);
+        columns[1].2 = (columns[1].2 - grown).max(120.0);
         ui.horizontal(|ui| {
-            for (column, name, width) in COLUMNS {
+            for (column, name, width) in columns {
                 cell(ui, width, |ui| {
                     let mut text = tr(name).to_owned();
                     if self.sort.0 == column {
@@ -371,7 +384,7 @@ impl LargeWindow {
         widgets::scroll_area_rows(ui, area, metrics::TEXT_BOX_HEIGHT, count, |ui, range| {
             for row in &mut self.rows[range] {
                 ui.horizontal(|ui| {
-                    for (column, _, width) in COLUMNS {
+                    for (column, _, width) in columns {
                         cell(ui, width, |ui| draw(ui, row, column, ready));
                     }
                 });

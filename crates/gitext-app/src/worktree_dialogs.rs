@@ -303,7 +303,8 @@ impl CreateDialog {
             tr("New worktree directory:"),
             LABEL_WIDTH,
             |ui, label| {
-                let width = ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x;
+                let width =
+                    (ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x).max(0.0);
                 let field = ui
                     .add_sized(
                         vec2(width, metrics::TEXT_BOX_HEIGHT),

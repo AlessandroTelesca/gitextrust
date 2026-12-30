@@ -37,6 +37,8 @@ const GAP: f32 = 6.0;
 const STRIP_HEIGHT: f32 = 28.0;
 /// `commitStatusStrip`.
 const STATUS_HEIGHT: f32 = 22.0;
+/// What the four buttons and two separators of the staging strip take beside their words.
+const STRIP_ICONS: f32 = 150.0;
 /// `flowCommitButtons MinWidth="171"`.
 const BUTTON_WIDTH: f32 = 171.0;
 const BUTTON_HEIGHT: f32 = 26.0;
@@ -178,6 +180,24 @@ fn stage_strip(ui: &mut Ui, w: &mut CommitWindow) {
     let idle = w.busy.is_none();
     let has = |w: &CommitWindow, side| !w.entries(side).is_empty();
     let selected = |w: &CommitWindow, side| w.current == side && !w.selected(side).is_empty();
+    // Where the words do not fit beside the icons, the icons stand alone.
+    let font = egui::FontId::proportional(metrics::UI_FONT_SIZE);
+    let word = |text: &str| {
+        let text = text.to_owned();
+        let painter = ui.painter();
+        painter
+            .layout_no_wrap(text, font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let words = rect.width() >= STRIP_ICONS + word(tr("Unstage")) + word(tr("Stage"));
+    let button = |ui: &mut Ui, icon: Icon, text: &str, tooltip: &str| {
+        if words {
+            widgets::toolbar_button_text(ui, icon, text, tooltip)
+        } else {
+            widgets::toolbar_button(ui, icon, tooltip)
+        }
+    };
     let row = UiBuilder::new()
         .max_rect(rect)
         .layout(Layout::left_to_right(Align::Center));
@@ -192,7 +212,7 @@ fn stage_strip(ui: &mut Ui, w: &mut CommitWindow) {
         widgets::toolbar_separator(ui);
         ui.add_enabled_ui(idle && selected(w, Side::Staged), |ui| {
             let tooltip = tr("Unstage selected files (U)");
-            if widgets::toolbar_button_text(ui, Icon::Unstage, tr("Unstage"), tooltip).clicked() {
+            if button(ui, Icon::Unstage, tr("Unstage"), tooltip).clicked() {
                 w.move_selected(Side::Staged);
             }
         });
@@ -206,7 +226,7 @@ fn stage_strip(ui: &mut Ui, w: &mut CommitWindow) {
             widgets::toolbar_separator(ui);
             ui.add_enabled_ui(idle && selected(w, Side::Unstaged), |ui| {
                 let tooltip = tr("Stage selected files (S)");
-                if widgets::toolbar_button_text(ui, Icon::Stage, tr("Stage"), tooltip).clicked() {
+                if button(ui, Icon::Stage, tr("Stage"), tooltip).clicked() {
                     w.move_selected(Side::Unstaged);
                 }
             });
@@ -230,7 +250,7 @@ fn file_list(ui: &mut Ui, w: &mut CommitWindow, side: Side, keys: bool) {
         egui::StrokeKind::Inside,
     );
     let builder = UiBuilder::new()
-        .id_salt(name)
+        .id_salt(("commit_file_list", side))
         .max_rect(area.shrink(1.0))
         .accessibility_role(Role::List)
         .accessibility_label(name);

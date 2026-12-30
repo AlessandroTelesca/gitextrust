@@ -693,6 +693,10 @@ impl ConflictsDialog {
             {
                 *then = Some(OpCommand::Abort(operation));
             }
+            // Longer texts may have filled the row: then the last button starts a new one.
+            if ui.available_size_before_wrap().x < metrics::DIALOG_BUTTON_MIN_WIDTH + 8.0 {
+                ui.end_row();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let size = vec2(
                     metrics::DIALOG_BUTTON_MIN_WIDTH,

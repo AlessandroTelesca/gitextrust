@@ -309,7 +309,9 @@ impl FileEditor {
                 let size = vec2(editor, height);
                 ui.allocate_ui(size, |ui| self.editor(ui, size));
                 if side > 0.0 {
-                    ui.allocate_ui(vec2(side, height), |ui| {
+                    // A column, not a row as around it: the links go below the text.
+                    let below = egui::Layout::top_down(egui::Align::Min);
+                    ui.allocate_ui_with_layout(vec2(side, height), below, |ui| {
                         ui.set_min_size(vec2(side, height));
                         self.help(ui, height);
                     });

@@ -311,7 +311,7 @@ impl GitExtApp {
         let ((), close) = dialogs::dialog(ctx, "goto_commit_dialog", title, GOTO_WIDTH, |ui| {
             let label = ui.label(tr("Commit expression:"));
             ui.horizontal(|ui| {
-                let width = ui.available_width() - 90.0;
+                let width = (ui.available_width() - 90.0).max(0.0);
                 let field = ui
                     .add_sized(
                         [width, metrics::TEXT_BOX_HEIGHT],

@@ -10,7 +10,7 @@ use gitext_i18n::tr;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
-use crate::branch_dialogs::DropDown;
+use crate::branch_dialogs::{COMBO_ARROW_WIDTH, DropDown};
 use crate::browse::{Loader, note, split_panes};
 use crate::dialogs;
 use crate::diff_tab::{FileRow, ROW_HEIGHT, file_row, patch_view};
@@ -98,12 +98,23 @@ fn left(ui: &mut Ui, w: &mut StashWindow, idle: bool, keys: bool) {
 
 fn show_combo(ui: &mut Ui, w: &mut StashWindow) {
     let mut pick = None;
-    ui.horizontal(|ui| {
+    // A translated entry may not fit beside the caption; then it goes below.
+    ui.horizontal_wrapped(|ui| {
+        let row = ui.available_width() - 30.0;
         let label = ui.label(tr("Show:"));
         let current = w
             .shown_stash()
             .map_or_else(|| tr(WORK_TREE_ITEM).to_owned(), stash_label);
-        let width = (ui.available_width() - 30.0).max(60.0);
+        let font = egui::FontId::proportional(metrics::UI_FONT_SIZE);
+        let needed = ui
+            .painter()
+            .layout_no_wrap(current.clone(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            + COMBO_ARROW_WIDTH
+            + 12.0;
+        let beside = ui.available_width() - 30.0;
+        let width = beside.max(needed.min(row)).max(60.0);
         let ids: Vec<_> = std::iter::once(None)
             .chain(w.stashes().iter().map(|stash| Some(stash.id)))
             .collect();
@@ -326,7 +337,8 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
     let button = |ui: &mut Ui, text: &str, enabled: bool, tooltip: &str| {
         let size = vec2(half, metrics::DIALOG_BUTTON_HEIGHT);
         ui.add_enabled_ui(enabled, |ui| {
-            ui.add_sized(size, egui::Button::new(text).truncate())
+            // Two lines rather than a cut off translation.
+            ui.add_sized(size, egui::Button::new(text).wrap())
         })
         .inner
         .on_hover_text(tooltip)

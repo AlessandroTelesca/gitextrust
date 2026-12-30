@@ -232,7 +232,7 @@ fn warning_text(ui: &mut Ui, text: &str) {
 }
 
 /// The paths a confirmation is about, one below the other.
-fn path_list(ui: &mut Ui, caption: &str, paths: &[String]) {
+fn path_list(ui: &mut Ui, id: &str, caption: &str, paths: &[String]) {
     if paths.is_empty() {
         return;
     }
@@ -245,9 +245,7 @@ fn path_list(ui: &mut Ui, caption: &str, paths: &[String]) {
         .inner_margin(egui::Margin::symmetric(4, 2))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let area = ScrollArea::vertical()
-                .id_salt(caption)
-                .max_height(LIST_HEIGHT);
+            let area = ScrollArea::vertical().id_salt(id).max_height(LIST_HEIGHT);
             widgets::scroll_area(ui, area, |ui| {
                 ui.set_width(ui.available_width());
                 for path in paths.iter().take(LISTED) {
@@ -682,9 +680,10 @@ fn show_reset(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
             let folders = preview.untracked.items().iter().filter(|i| i.directory);
             lost.extend(folders.map(|i| format!("{}/", display(&i.path))));
         }
-        path_list(ui, tr("Lost by this reset"), &lost);
+        path_list(ui, "lost_paths", tr("Lost by this reset"), &lost);
         path_list(
             ui,
+            "conflicted_paths",
             tr("Left alone, in a merge conflict"),
             &texts(&preview.conflicted),
         );
@@ -874,7 +873,7 @@ fn show_clean(ctx: &Context, session: &mut Session, out: &mut Outcome) -> bool {
                      good.",
                     ),
                 );
-                path_list(ui, tr("To delete"), &names);
+                path_list(ui, "deleted_paths", tr("To delete"), &names);
                 buttons(
                     ui,
                     CONFIRM_CLEAN_ID,

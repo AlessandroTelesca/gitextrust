@@ -440,7 +440,7 @@ fn taken(path: &Path) -> Option<&'static str> {
 
 /// The width of a field beside which a "Browse" button (or its column) stands.
 fn field_width(ui: &Ui) -> f32 {
-    ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x
+    (ui.available_width() - BROWSE_WIDTH - ui.spacing().item_spacing.x).max(0.0)
 }
 
 fn browse_button(ui: &mut Ui) -> bool {
