@@ -52,7 +52,7 @@ CHECKED = {
 EXTRA = {
     name: "egui"
     for name in ("ecolor", "eframe", "egui", "egui-winit", "egui_glow", "emath", "epaint",
-                 "epaint_default_fonts")
+                 "egui_system_font_provider", "epaint_default_fonts")
 } | {"accesskit": "accesskit", "profiling": "profiling"}
 
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)", re.IGNORECASE)

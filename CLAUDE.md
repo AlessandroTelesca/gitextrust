@@ -13,7 +13,8 @@ first: toolchain, scripts, the memory-capped `scripts/cargo.sh`, worktrees and k
 
 ## Repo layout
 
-Four crates under `crates/`: `gitext-git`, `gitext-graph`, `gitext-ui`, `gitext-app`. See `docs/dev.md`.
+Five crates under `crates/`: `gitext-git`, `gitext-graph`, `gitext-i18n`, `gitext-ui`, `gitext-app`.
+See `docs/dev.md`. A text the user reads goes through `gitext-i18n` (docs/dev.md, Translations).
 
 ## Visual testing: headless screenshots on nobara-pc
 

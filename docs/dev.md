@@ -147,6 +147,42 @@ ui.label(trf("{0} {1:day|days} ago", &[&n, &n]));
 - `Language::all()`, `code()`, `name()` (in the language itself), `english_name()`,
   `completeness()` and `is_right_to_left()` are for the settings page.
 
+### In the program
+
+- Every text the user reads goes through `tr`, `tr_in` or `trf` when it is drawn. A composed text
+  is a `trf` template, in Git Extensions' wording where it has one, and a count takes .NET's plural
+  forms (`{0} {1:commit|commits}`). A noun such as "Commit" needs `tr_in`, as the verb is commoner.
+- Never translated: what git prints, commands, ref names, paths, stored values, config keys, the
+  command log, and texts sent to a server or written into a commit. A name that is shown and also
+  stored (`ServerKind::name()`) is translated only where it is shown.
+- No widget id comes from a translated text (`id_salt`, `Id::unique`, `from_id_salt`): a switch
+  would lose open lists, scroll positions and column widths.
+- The choice is `gitext-app/src/language.rs` (`language.txt`); `language::apply` sets it and draws
+  every window again. The right-to-left languages and `vi-VN` are left out. A text that a window
+  keeps in its state (a notice, an error, a question) stays in the language it was made in.
+- Fonts: `gitext-ui/src/fonts.rs` gives egui the fonts of the system (`egui_system_font_provider`,
+  which loads libfontconfig at run time) for the characters the bundled ones lack. They are listed
+  when first needed; a language that needs them (`ja`, `ko`, `zh-Hans`, `zh-Hant`, `th`, `ta`)
+  lists them at once, on a thread, with its code as the locale, so that Chinese and Japanese get
+  their own glyph shapes.
+- A dialog that the window does not hold scrolls, and longer texts must fit: buttons and columns
+  take their size from their text.
+
+### Tests
+
+- `gitext-app/tests/literals.rs` reads the sources of gitext-app and gitext-ui and fails on a
+  literal given straight to a widget or helper that shows it. A new helper that shows one of its
+  arguments goes into its `METHODS` or `FUNCTIONS` table. A literal that is not to be translated
+  (a product name, a word of git's) has a comment `untranslated` on its line or the line above.
+  It does not see a text that reaches the screen through a variable.
+- `gitext-app/tests/translations.rs` is a test binary of its own, as the language is the whole
+  process's; its tests take turns. One opens every menu dialog and settings page in English and in
+  German, at 923x640 and 480x320, and fails where German has more texts shortened or drawn over
+  each other, or a dialog that reaches further out of the window; at 923x640 also more texts cut
+  off.
+
+### The tables
+
 The tables in `crates/gitext-i18n/data/` (about 1 MB, deflated) are generated from the .xlf files
 of Git Extensions and committed; nothing reads the .xlf files at build time. After they change:
 
@@ -215,7 +251,7 @@ Shared dependency versions are in `[workspace.dependencies]` in the root `Cargo.
 - `gitext-i18n`: Git Extensions' translations (see Translations below). No UI dependencies.
 - `gitext-ui`: theme, fonts, icons, reusable egui widgets.
 - `gitext-app`: the `gitextrust` binary (`src/main.rs`) and the testable `GitExtApp` (`src/lib.rs`).
-  Depends on the three libraries and on `eframe`.
+  Depends on the four libraries and on `eframe`.
 
 A new menu entry goes into `crates/gitext-app/src/ui_chrome/menus/<menu>.rs`, a toolbar button into
 `ui_chrome/toolbar/`; the module docs of `ui_chrome/mod.rs` list the other files of the chrome.

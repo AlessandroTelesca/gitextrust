@@ -43,10 +43,7 @@ This is an independent project. It is not affiliated with or endorsed by the Git
 - [x] **Phase G:** settings dialog, pushing several branches and the graph of the file history
 - [ ] **Phase H:** the rest of Git Extensions (in progress)
 
-This is still not the whole of Git Extensions. The menus and toolbar follow it. Still missing, among
-others:
-
-- translations
+This is still not the whole of Git Extensions, though its menus and toolbar follow it.
 
 ## What works today
 
@@ -70,6 +67,13 @@ others:
   of Git Extensions: the program's settings (theme, revision graph, confirmations, the choices the
   action windows open with) and git's configuration (user name and email, editor, merge and diff
   tool, commit template, line endings), shown as git uses it or per file (global, local).
+- **Language** (on the Appearance page): the languages Git Extensions is translated into, by their
+  own names. English is the default. The texts are Git Extensions' translations, looked up by the
+  English text, so what only gitextrust has stays English, and so does what git prints. Arabic,
+  Persian, Hebrew and Urdu are not offered, as the UI toolkit can not write from right to left.
+- Chinese, Japanese, Korean, Thai and Tamil use a font of the system, found through fontconfig;
+  without one the texts stay English and the settings say why. The same fonts draw such characters
+  in commit messages and file names, whatever the language.
 - OK and Apply take effect in every open window; Cancel changes nothing.
 - A save changes only the lines and git keys you changed. Lines of the settings files that the
   program does not know stay, and keys with several values are shown but not overwritten.
@@ -429,6 +433,7 @@ There is no prebuilt release yet, so you build it yourself. You need:
 
 - x86_64 Linux with Wayland or X11, and OpenGL
 - `git` on your `PATH`
+- for Chinese, Japanese, Korean, Thai or Tamil: fontconfig and a font for the script, such as Noto
 - [rustup](https://rustup.rs) and a C compiler (rustup fetches the pinned toolchain by itself)
 
 ```sh
