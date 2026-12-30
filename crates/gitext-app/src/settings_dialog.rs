@@ -13,6 +13,7 @@ use egui::{
 use gitext_git::{
     ConfigLevel, GitConfig, GitRunner, LocalChanges, read_git_config, set_git_config,
 };
+use gitext_i18n::Language;
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
@@ -23,6 +24,7 @@ use crate::config::{
     ShellPrefs, StashPrefs, ThemeChoice,
 };
 use crate::dialogs::{self, FolderBrowser, Picked};
+use crate::language::{self, LanguageChoice};
 use crate::op_prefs::OperationPrefs;
 use crate::plugins::{PLUGINS, PluginId, PluginSettings};
 use crate::submodule_ops::SubmodulePrefs;
@@ -31,6 +33,7 @@ use crate::submodule_ops::SubmodulePrefs;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AppSettings {
     pub(crate) theme: ThemeChoice,
+    pub(crate) language: LanguageChoice,
     pub(crate) checkout: CheckoutPrefs,
     pub(crate) stash: StashPrefs,
     pub(crate) grid: GridPrefs,
@@ -410,6 +413,7 @@ impl SettingsDialog {
                 widgets::radio_value(ui, &mut edit.theme, choice, text);
             }
         });
+        language_group(ui, &mut edit.language.0);
         group(ui, "Revision graph", |ui| {
             ui.checkbox(
                 &mut edit.grid.show_artificial_commits,
@@ -541,6 +545,61 @@ impl SettingsDialog {
                 "Checkout branch after reset",
             );
         });
+    }
+}
+
+/// GE's "Language" group: the languages by their own names, or by their English ones where no
+/// installed font can draw them.
+fn language_group(ui: &mut Ui, chosen: &mut Language) {
+    let font = FontId::proportional(metrics::UI_FONT_SIZE);
+    let languages: Vec<Language> = language::offered().collect();
+    let readable = |text: &str| ui.fonts_mut(|f| f.has_glyphs(&font, text));
+    let names: Vec<String> = languages
+        .iter()
+        .map(|l| {
+            let name = l.name();
+            let shown = if readable(name) {
+                name
+            } else {
+                l.english_name()
+            };
+            shown.to_owned()
+        })
+        .collect();
+    let drawable = *chosen == Language::ENGLISH || readable(&language::sample(*chosen));
+    let current = languages.iter().position(|l| l == chosen);
+    let mut picked = None;
+    group(ui, "Language", |ui| {
+        labeled(ui, "Language", CAPTION, |ui, label| {
+            let (response, at) = DropDown {
+                id: ui.make_persistent_id("settings_language"),
+                size: vec2(ui.available_width().min(300.0), metrics::TEXT_BOX_HEIGHT),
+                name: "",
+                shown: current.map_or("", |at| &names[at]),
+                current,
+                focusable: true,
+            }
+            .show(ui, &names);
+            response.labelled_by(label);
+            picked = at;
+        });
+        ui.label(
+            "The translations are Git Extensions'. Texts that only gitextrust has stay English.",
+        );
+        if !drawable {
+            let text = format!(
+                "No installed font has the characters of {}: the texts stay English until one \
+                 is installed, such as Noto Sans.",
+                chosen.english_name()
+            );
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).color(palette().ref_remote_branch))
+                    .wrap(),
+            );
+        }
+    });
+    if let Some(at) = picked {
+        *chosen = languages[at];
     }
 }
 

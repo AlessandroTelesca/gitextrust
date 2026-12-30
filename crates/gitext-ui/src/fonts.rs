@@ -7,10 +7,17 @@
 //! egui's built-in fonts stay behind them in every family as fallbacks, so emoji and symbols that
 //! Selawik and Cascadia Mono lack still render. The emoji fonts (`NotoEmoji-Regular`,
 //! `emoji-icon-font`) need egui's `monochrome_emoji_fonts` feature.
+//!
+//! What none of those has (Chinese, Japanese, Korean, Thai, Tamil) comes from the fonts of the
+//! system, found through fontconfig when such a character is first drawn. A locale picks between
+//! fonts that share characters, so that Chinese and Japanese get their own glyph shapes
+//! ([`set_locale`]). Without libfontconfig or a fitting font the character stays a box.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use egui::epaint::text::{FallbackRequest, FontInsert, FontProvider};
 use egui::{Context, FontData, FontDefinitions, FontFamily};
+use egui_system_font_provider::SystemFontProvider;
 
 static SELAWIK_REGULAR: &[u8] = include_bytes!("../assets/fonts/Selawik-Regular.ttf");
 static SELAWIK_BOLD: &[u8] = include_bytes!("../assets/fonts/Selawik-Bold.ttf");
@@ -84,6 +91,62 @@ pub fn definitions() -> FontDefinitions {
 /// Install Selawik and Cascadia Mono into the context. Call once at start-up.
 pub fn install(ctx: &Context) {
     ctx.set_fonts(definitions());
+    set_locale(ctx, None);
+}
+
+/// Take the system fonts for the language `locale` (a BCP 47 tag such as `ja` or `zh-Hant`) from
+/// now on; `None` follows the system's locale and reads no fonts before one is needed. With a
+/// locale the fonts are listed at once, on a thread of their own.
+pub fn set_locale(ctx: &Context, locale: Option<&str>) -> Arc<SystemFonts> {
+    let fonts = Arc::new(SystemFonts {
+        locale: locale.map(str::to_owned),
+        provider: OnceLock::new(),
+    });
+    if locale.is_some() {
+        fonts.provider();
+    }
+    let provider: Arc<dyn FontProvider> = fonts.clone();
+    ctx.set_font_providers(vec![provider]);
+    fonts
+}
+
+/// The fonts of the system, listed when first asked for.
+pub struct SystemFonts {
+    locale: Option<String>,
+    provider: OnceLock<SystemFontProvider>,
+}
+
+impl SystemFonts {
+    /// Whether the system has a font for every character of `text` beyond ASCII. Waits for the
+    /// list of the fonts.
+    pub fn covers(&self, text: &str) -> bool {
+        text.chars()
+            .filter(|c| !c.is_ascii() && !c.is_whitespace())
+            .all(|c| {
+                let mut bytes = [0; 4];
+                let request = FallbackRequest {
+                    cluster: c.encode_utf8(&mut bytes),
+                    family: &FontFamily::Proportional,
+                };
+                self.font_for(&request).is_some()
+            })
+    }
+
+    fn provider(&self) -> &SystemFontProvider {
+        self.provider.get_or_init(|| {
+            let provider = SystemFontProvider::new();
+            match &self.locale {
+                Some(locale) => provider.with_locale(Some(locale)),
+                None => provider,
+            }
+        })
+    }
+}
+
+impl FontProvider for SystemFonts {
+    fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
+        self.provider().font_for(request)
+    }
 }
 
 #[cfg(test)]

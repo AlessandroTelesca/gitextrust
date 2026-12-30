@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 # `experimental`: makes the widget themes public, for the borders of `theme::GeTheme`.
 egui = { workspace = true, features = ["experimental"] }
+egui_system_font_provider.workspace = true
+gitext-i18n.workspace = true
 # Decodes the bundled 16x16 PNG icons. Already in the dependency tree via egui_kittest.
 png = { version = "0.18", default-features = false }
 

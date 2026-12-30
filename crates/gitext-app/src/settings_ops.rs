@@ -10,6 +10,7 @@ use crate::config::{
     CheckoutPrefs, ClonePrefs, CommitPrefs, ConfigDir, GridPrefs, LayoutPrefs, Prefs, RemotePrefs,
     ShellPrefs, StashPrefs, ThemeChoice,
 };
+use crate::language::{self, LanguageChoice};
 use crate::op_prefs::OperationPrefs;
 use crate::plugins::PluginId;
 use crate::settings_dialog::{Answer, AppSettings, GitPage, SettingsDialog};
@@ -91,6 +92,7 @@ impl GitExtApp {
     fn settings_in_use(&self) -> AppSettings {
         AppSettings {
             theme: self.appearance.choice(),
+            language: self.language,
             checkout: self.branches.prefs(),
             stash: self.stash.prefs(),
             grid: self.grid_prefs,
@@ -127,6 +129,9 @@ impl GitExtApp {
         read(&dir, errors_of, |p: ThemeChoice| {
             self.appearance.set(ctx, p)
         });
+        read(&dir, errors_of, |p: LanguageChoice| {
+            self.take_language(ctx, p)
+        });
         read(&dir, errors_of, |p: CheckoutPrefs| {
             self.branches.set_prefs(p)
         });
@@ -141,6 +146,13 @@ impl GitExtApp {
         read(&dir, errors_of, |_: SubmodulePrefs| {});
         self.plugins.settings.reload(&dir, errors_of);
         errors
+    }
+
+    fn take_language(&mut self, ctx: &Context, choice: LanguageChoice) {
+        if choice != self.language {
+            self.language = choice;
+            language::apply(ctx, choice.0);
+        }
     }
 
     pub(crate) fn take_grid_prefs(&mut self, prefs: GridPrefs) {
@@ -193,6 +205,7 @@ impl GitExtApp {
             };
         }
         save!(theme, |p| self.appearance.set(ctx, p));
+        save!(language, |p| self.take_language(ctx, p));
         save!(checkout, |p| self.branches.set_prefs(p));
         save!(stash, |p| self.stash.set_prefs(p));
         save!(grid, |p| self.take_grid_prefs(p));

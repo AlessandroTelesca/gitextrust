@@ -37,6 +37,7 @@
 //! | `history_window` | the content of the File history window |
 //! | [`dialogs`] | open-repository folder browser, About, message box |
 //! | [`appearance`] | light or dark: the View menu's choice and the desktop's preference |
+//! | [`language`] | the language of the texts, chosen in the settings, and its fonts |
 //! | [`config`] | recent repositories and window geometry files |
 //! | [`fmt`] | relative and absolute dates |
 //! | [`artificial`] | the working directory and commit index rows and the Commit button's state |
@@ -120,6 +121,7 @@ mod history_tools;
 mod history_window;
 pub mod http;
 mod ignore_dialog;
+pub mod language;
 pub mod left_panel;
 mod lost_objects;
 mod manage;
@@ -192,6 +194,7 @@ use config::{
 };
 use dialogs::{OpenDialog, OpenOutcome};
 use grid::GridState;
+use language::LanguageChoice;
 use ops::{OpCommand, Ops};
 use remote_ops::{RemoteCommand, RemoteOps};
 use repo::{LoadState, RepoView};
@@ -301,6 +304,8 @@ pub struct GitExtApp {
     dashboard_search: String,
     styled: bool,
     appearance: Appearance,
+    /// The language of the settings. The texts stay English without a font for its script.
+    language: LanguageChoice,
     pending_open: Option<(PathBuf, bool)>,
     title: String,
     geometry: Option<WindowGeometry>,
@@ -399,6 +404,8 @@ impl GitExtApp {
         let stash = StashOps::new(options.config_dir.clone());
         let ops = Ops::new(options.config_dir.clone());
         let appearance = Appearance::new(options.config_dir.clone(), options.scheme_reader.clone());
+        let language = options.config_dir.as_ref().map(LanguageChoice::load);
+        let language = language.unwrap_or_default();
         let grid_prefs = options.config_dir.as_ref().map(GridPrefs::load);
         let layout = options.config_dir.as_ref().map(LayoutPrefs::load);
         let layout = layout.unwrap_or_default();
@@ -429,6 +436,7 @@ impl GitExtApp {
             dashboard_search: String::new(),
             styled: false,
             appearance,
+            language,
             pending_open,
             title: APP_TITLE.to_owned(),
             geometry: None,
@@ -459,6 +467,7 @@ impl GitExtApp {
     pub fn install_style(&mut self, ctx: &Context) {
         if !self.styled {
             fonts::install(ctx);
+            language::apply(ctx, self.language.0);
             self.options.desktop.clone().install(ctx);
             self.appearance.install(ctx);
             ctx.on_end_pass(

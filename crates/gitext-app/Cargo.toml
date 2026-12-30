@@ -23,6 +23,7 @@ workspace = true
 [dependencies]
 gitext-git.workspace = true
 gitext-graph.workspace = true
+gitext-i18n.workspace = true
 gitext-ui.workspace = true
 egui.workspace = true
 eframe.workspace = true
