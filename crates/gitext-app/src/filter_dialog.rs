@@ -129,7 +129,8 @@ impl FilterDialog {
         text_row(ui, tr("Author"), &mut f.author, true, enter);
         text_row(ui, tr("Committer"), &mut f.committer, true, enter);
         text_row(ui, tr("Message"), &mut f.message, true, enter);
-        text_row(ui, tr("Diff contains"), &mut f.diff_content, true, enter).on_hover_text("SLOW");
+        text_row(ui, tr("Diff contains"), &mut f.diff_content, true, enter)
+            .on_hover_text(tr("SLOW"));
         let searched = f.author.on || f.committer.on || f.message.on || f.diff_content.on;
         ui.add_enabled(
             searched,

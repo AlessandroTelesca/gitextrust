@@ -372,7 +372,7 @@ impl PullDialog {
                 let radio = ui
                     .allocate_ui(vec2(LABEL, metrics::TEXT_BOX_HEIGHT), |ui| {
                         ui.set_min_width(LABEL);
-                        widgets::radio_value(ui, &mut self.from_url, true, "URL")
+                        widgets::radio_value(ui, &mut self.from_url, true, tr("URL"))
                     })
                     .inner;
                 ui.add_enabled_ui(self.from_url, |ui| {

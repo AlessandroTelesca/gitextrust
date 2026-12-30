@@ -135,8 +135,8 @@ impl ArchiveDialog {
             });
             group(ui, tr("Archive format"), |ui| {
                 ui.horizontal(|ui| {
-                    widgets::radio_value(ui, &mut self.format, ArchiveFormat::Zip, "zip");
-                    widgets::radio_value(ui, &mut self.format, ArchiveFormat::Tar, "tar");
+                    widgets::radio_value(ui, &mut self.format, ArchiveFormat::Zip, "zip"); // untranslated
+                    widgets::radio_value(ui, &mut self.format, ArchiveFormat::Tar, "tar"); // untranslated
                 });
             });
             button_row(ui, |ui| {

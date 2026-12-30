@@ -205,6 +205,7 @@ impl ReflogDialog {
                     }
                     ui.add_space(8.0);
                 }
+                // untranslated
                 if ui.link("HEAD").clicked() {
                     pick = Some("HEAD".to_owned());
                 }
@@ -239,7 +240,7 @@ impl ReflogDialog {
     /// The entries. Returns the commit of a double-clicked one.
     fn list(&mut self, ui: &mut egui::Ui, asked: &mut Asked) -> Option<ObjectId> {
         let columns = [
-            mono("SHA-1", 300.0),
+            mono("SHA-1", 300.0), // untranslated
             column(tr("Ref"), 140.0),
             column(tr("Action"), 0.0),
         ];
