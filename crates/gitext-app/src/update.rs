@@ -82,7 +82,7 @@ fn rate_limit(answer: &Response, now: i64) -> Option<String> {
             1 => tr("in a minute").to_owned(),
             minutes => trf("in {0} minutes", &[&minutes]),
         },
-        _ => "later".to_owned(),
+        _ => tr("later").to_owned(),
     };
     Some(trf(
         "GitHub takes no more anonymous requests from this address for now. Try again {0}.",

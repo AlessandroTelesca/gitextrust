@@ -6,7 +6,7 @@
 //! objects" keeps the `LOST_FOUND_` tags made earlier ("Delete all LOST_FOUND tags" removes
 //! them); "Save as..." asks for the path in a text field.
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -679,7 +679,15 @@ impl LostWindow {
     fn menu(&mut self, ui: &mut Ui, object: &LostObject, request: &mut Option<LostRequest>) {
         let there = object.state != LostState::Missing;
         let commit = object.kind == LostKind::Commit && there;
-        if menu_item(ui, Some(Icon::ViewFile), tr("View"), None, there).clicked() {
+        if menu_item(
+            ui,
+            Some(Icon::ViewFile),
+            tr_in("FormVerify", "View"),
+            None,
+            there,
+        )
+        .clicked()
+        {
             self.current = Some(object.id);
             self.view();
         }

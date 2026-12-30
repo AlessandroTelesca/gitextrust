@@ -188,7 +188,7 @@ impl CloneDialog {
                 text.to_owned()
             }
         };
-        let path = Path::new(&or(&self.destination, "Destination:"))
+        let path = Path::new(&or(&self.destination, tr("Destination:")))
             .join(or(&self.subdirectory, tr("Subdirectory to create:")));
         let location = trf(
             "The repository will be cloned to a new directory located here:\n{0}",

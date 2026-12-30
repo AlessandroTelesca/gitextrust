@@ -228,7 +228,9 @@ impl PluginWindow for ProxyWindow {
                      settings.",
                 ));
             }
-            ui.label("git stores the address, password included, in plain text.");
+            ui.label(tr(
+                "git stores the address, password included, in plain text.",
+            ));
             if let Some(error) = &self.error {
                 error_line(ui, error);
             }

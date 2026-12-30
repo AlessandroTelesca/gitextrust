@@ -358,8 +358,12 @@ impl Default for GitExtApp {
 pub fn describe_open_error(path: &Path, err: &GitError) -> String {
     match err {
         GitError::NotARepository { .. } => trf("{0} is not a git repository.", &[&path.display()]),
-        GitError::Spawn { source, .. } => format!(
-            "git could not be started: {source}\n\nInstall git (version 2.31 or newer) and make sure it is on the PATH."
+        GitError::Spawn { source, .. } => trf(
+            "git could not be started: {0}
+
+Install git (version 2.31 or newer) and make sure it \
+             is on the PATH.",
+            &[&source],
         ),
         GitError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
             trf("{0} is not a folder.", &[&path.display()])

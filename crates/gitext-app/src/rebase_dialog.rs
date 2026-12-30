@@ -618,16 +618,11 @@ impl RebaseDialog {
 
 /// The question before rebasing commits that are on a remote.
 pub(crate) fn pushed_text(pushed: usize) -> String {
-    let (commits, are) = if pushed == 1 {
-        (tr("1 commit").to_owned(), "is")
-    } else {
-        (format!("{pushed} commits"), "are")
-    };
     trf(
-        "{0} this rebases {1} on a remote already. Rebasing rewrites history: the remote \
+        "{0} {0:commit|commits} this rebases {0:is|are} on a remote already. Rebasing rewrites history: the remote \
          keeps the old commits, you will have to force push, and others who have them get \
          diverging copies.\n\nRebase anyway?",
-        &[&commits, &are],
+        &[&pushed],
     )
 }
 

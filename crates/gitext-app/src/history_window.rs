@@ -14,7 +14,7 @@
 //! commits changed a line that matches (`git log -G`) in the background, as that reads every
 //! change. The graph joins each row to the next ones shown, through those the filter hides.
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -731,7 +731,11 @@ impl HistoryWindow {
     fn visible_tabs(&self) -> Vec<(HistoryTab, Icon, &'static str)> {
         let commit = (HistoryTab::Commit, Icon::CommitSummary, tr("Commit"));
         let diff = (HistoryTab::Diff, Icon::Diff, tr("Diff"));
-        let view = (HistoryTab::View, Icon::ViewFile, tr("View"));
+        let view = (
+            HistoryTab::View,
+            Icon::ViewFile,
+            tr_in("FormFileHistory", "View"),
+        );
         let blame = (HistoryTab::Blame, Icon::Blame, tr("Blame"));
         let deleted = self
             .current()
@@ -1060,7 +1064,11 @@ fn row_menu(
     menu_separator(ui);
     for (tab, icon, text) in [
         (HistoryTab::Diff, Icon::Diff, tr("Diff")),
-        (HistoryTab::View, Icon::ViewFile, tr("View")),
+        (
+            HistoryTab::View,
+            Icon::ViewFile,
+            tr_in("FormFileHistory", "View"),
+        ),
         (HistoryTab::Blame, Icon::Blame, tr("Blame")),
     ] {
         let offered = tabs.iter().any(|t| t.0 == tab);

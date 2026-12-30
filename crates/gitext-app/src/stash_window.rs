@@ -4,7 +4,7 @@
 //! the status are read on a background thread, again after every action of the window, on F5 and
 //! when the main window changed the repository.
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -257,7 +257,7 @@ impl StashWindow {
         if let Err(e) = spawned {
             self.want = None;
             self.message_box = Some((
-                tr("Stash"),
+                tr_in("FormStash", "Stash"),
                 trf("Cannot start a thread: {0}", &[&e]),
                 Icon::Warning,
             ));
@@ -336,7 +336,7 @@ impl StashWindow {
     fn arrived(&mut self, data: Data) {
         let want = self.want.take().unwrap_or(Want::Same);
         if let Err(error) = &data.stashes {
-            self.message_box = Some((tr("Stash"), error.clone(), Icon::Warning));
+            self.message_box = Some((tr_in("FormStash", "Stash"), error.clone(), Icon::Warning));
         }
         let stashes: &[Stash] = data.stashes.as_deref().unwrap_or(&[]);
         let present = |id: ObjectId| stashes.iter().any(|s| s.id == id).then_some(id);

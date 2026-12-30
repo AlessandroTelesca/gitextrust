@@ -126,10 +126,9 @@ impl PluginWindow for TrackingWindow {
             Some(Done::Read(Ok(preview))) => self.preview = Some(preview),
             Some(Done::Read(Err(error))) => self.error = Some(error),
             Some(Done::Created { count, failed }) => {
-                let plural = if count == 1 { " has" } else { tr("es have") };
                 let mut report = trf(
-                    "{0} local tracking branch{1} been created.",
-                    &[&count, &plural],
+                    "{0} local tracking {0:branch has|branches have} been created.",
+                    &[&count],
                 );
                 if !failed.is_empty() {
                     report += &trf("\n\nNot created:\n{0}", &[&failed.join("\n")]);

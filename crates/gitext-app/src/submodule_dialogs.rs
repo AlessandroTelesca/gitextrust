@@ -2,7 +2,7 @@
 //! (`FormAddSubmodule`) and "Submodule conflict" (`FormMergeSubmodule`, which the conflicts
 //! dialog opens).
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -66,7 +66,7 @@ fn status_name(status: SubmoduleStatus) -> &'static str {
         SubmoduleStatus::Conflicted => tr("Conflicted"),
         SubmoduleStatus::NotInitialised => tr("Not initialized"),
         SubmoduleStatus::NewCommits | SubmoduleStatus::Modified => tr("Modified"),
-        SubmoduleStatus::UpToDate => "Up-to-date",
+        SubmoduleStatus::UpToDate => tr("Up-to-date"),
     }
 }
 
@@ -384,7 +384,11 @@ impl ManageWindow {
                 tr("Local path"),
                 text(&|s| Some(s.path.display().to_string())),
             );
-            field(ui, tr("Commit"), text(&|s| s.commit.map(|c| c.to_hex())));
+            field(
+                ui,
+                tr_in("FormSubmodules", "Commit"),
+                text(&|s| s.commit.map(|c| c.to_hex())),
+            );
             labeled(ui, tr("Branch"), CAPTION, |ui, label| {
                 let value = text(&|s| s.describe.clone());
                 let width = ui.available_width() - 64.0 - ui.spacing().item_spacing.x;
@@ -792,7 +796,7 @@ impl MergeSubmodule {
                 ));
                 ui.add_space(6.0);
                 for (caption, id) in &self.sides {
-                    let value = id.map_or_else(|| "deleted".to_owned(), |id| id.to_hex());
+                    let value = id.map_or_else(|| tr("deleted").to_owned(), |id| id.to_hex());
                     commit_row(ui, caption, &value);
                 }
                 ui.horizontal(|ui| {

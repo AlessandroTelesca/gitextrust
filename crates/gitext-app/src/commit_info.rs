@@ -19,7 +19,7 @@
 
 use egui::{Color32, FontId, Frame, Margin, RichText, Sense, Ui, vec2};
 use gitext_git::{ObjectId, Revision};
-use gitext_i18n::tr;
+use gitext_i18n::{tr, trf};
 use gitext_ui::theme::{metrics, palette};
 
 use crate::artificial::{Artificial, is_artificial};
@@ -43,18 +43,26 @@ const HEADER_MARGIN: Margin = Margin {
 const MESSAGE_PADDING: i8 = 8;
 /// The captions that decide the width of the caption column (`TabbedHeaderRenderStyleProvider`
 /// measures every caption, with the plural "Children"/"Parents" as the longest forms).
-const CAPTIONS: [&str; 10] = [
-    "Date:",
-    "Child:",
-    "Parent:",
-    "Author:",
-    "Author date:",
-    "Committer:",
-    "Commit date:",
-    "Commit hash:",
-    "Children:",
-    "Parents:",
-];
+/// A caption as GE makes it of one of its "{0:Child|Children}" texts.
+fn counted(template: &str, count: usize) -> String {
+    format!("{}:", trf(template, &[&count]))
+}
+
+/// Every caption the header can have, in the chosen language.
+fn captions() -> [String; 10] {
+    [
+        tr("Date:").to_owned(),
+        counted("{0:Child|Children}", 1),
+        counted("{0:Child|Children}", 2),
+        counted("{0:Parent|Parents}", 1),
+        counted("{0:Parent|Parents}", 2),
+        counted("{0:Author|Authors}", 1),
+        counted("{0:Author date|Author dates}", 1),
+        tr("Committer:").to_owned(),
+        counted("{0:Commit date|Commit dates}", 1),
+        counted("{0:Commit hash|Commit hashes}", 1),
+    ]
+}
 
 /// The full message of a commit as GE shows it: `revision.Body ?? revision.Subject`
 /// (`CommitInfo.axaml.cs:433`). [`Revision::body`] already holds the whole message (git's `%B`,
@@ -81,7 +89,7 @@ fn caption_width(ui: &Ui) -> f32 {
             .size()
             .x
     };
-    let widest = CAPTIONS.iter().map(|c| measure(tr(c))).fold(0.0, f32::max);
+    let widest = captions().iter().map(|c| measure(c)).fold(0.0, f32::max);
     (widest + measure("  ")).ceil()
 }
 
@@ -248,17 +256,17 @@ fn show_with_tags(
     gitext_ui::widgets::scroll_area(ui, area, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         Frame::NONE.inner_margin(HEADER_MARGIN).show(ui, |ui| {
-            header_row(ui, value_x, tr("Author:"), |ui| {
+            header_row(ui, value_x, &counted("{0:Author|Authors}", 1), |ui| {
                 text_value(ui, person(&rev.author, &rev.author_email));
             });
             if real {
                 header_row(
                     ui,
                     value_x,
-                    if same_date {
-                        tr("Date:")
+                    &if same_date {
+                        tr("Date:").to_owned()
                     } else {
-                        tr("Author date:")
+                        counted("{0:Author date|Author dates}", 1)
                     },
                     |ui| text_value(ui, fmt::relative_and_full(now, rev.author_time)),
                 );
@@ -269,32 +277,34 @@ fn show_with_tags(
                 });
             }
             if !same_date {
-                header_row(ui, value_x, tr("Commit date:"), |ui| {
-                    text_value(ui, fmt::relative_and_full(now, rev.commit_time));
-                });
+                header_row(
+                    ui,
+                    value_x,
+                    &counted("{0:Commit date|Commit dates}", 1),
+                    |ui| {
+                        text_value(ui, fmt::relative_and_full(now, rev.commit_time));
+                    },
+                );
             }
             if real {
-                header_row(ui, value_x, tr("Commit hash:"), |ui| {
-                    text_value(ui, rev.id.to_hex());
-                });
+                header_row(
+                    ui,
+                    value_x,
+                    &counted("{0:Commit hash|Commit hashes}", 1),
+                    |ui| {
+                        text_value(ui, rev.id.to_hex());
+                    },
+                );
             }
             if !children.is_empty() {
-                let caption = if children.len() == 1 {
-                    tr("Child:")
-                } else {
-                    tr("Children:")
-                };
-                header_row(ui, value_x, caption, |ui| {
+                let caption = counted("{0:Child|Children}", children.len());
+                header_row(ui, value_x, &caption, |ui| {
                     id_links(ui, children, &mut goto);
                 });
             }
             if !rev.parents.is_empty() {
-                let caption = if rev.parents.len() == 1 {
-                    tr("Parent:")
-                } else {
-                    tr("Parents:")
-                };
-                header_row(ui, value_x, caption, |ui| {
+                let caption = counted("{0:Parent|Parents}", rev.parents.len());
+                header_row(ui, value_x, &caption, |ui| {
                     id_links(ui, &rev.parents, &mut goto);
                 });
             }

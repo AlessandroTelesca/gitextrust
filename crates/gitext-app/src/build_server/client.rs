@@ -27,7 +27,7 @@ pub(crate) enum Login {
 impl fmt::Debug for Login {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Guest => tr("Guest"),
+            Self::Guest => "Guest",
             Self::Password { .. } => "Password(..)",
             Self::Token(_) => "Token(..)",
         })
@@ -49,7 +49,7 @@ impl Fail {
     pub(crate) fn text(&self) -> &str {
         match self {
             Self::Unauthorized(text) | Self::NotFound(text) | Self::Other(text) => text,
-            Self::Cancelled => "cancelled",
+            Self::Cancelled => tr("cancelled"),
         }
     }
 }

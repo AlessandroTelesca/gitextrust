@@ -3,7 +3,7 @@
 //! `SubmoduleResources.GetSubmoduleStatusText`). GE lists the files that differ; here the
 //! commits are listed.
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use std::path::Path;
 
 use gitext_git::{
@@ -70,7 +70,7 @@ fn commit_lines(out: &mut Vec<String>, commit: Option<&SubmoduleCommit>, now: i6
 /// The lines of the view.
 fn lines(details: &SubmoduleDetails, now: i64) -> Vec<String> {
     let change = &details.change;
-    let dirty = if change.dirty { " (dirty)" } else { "" };
+    let dirty = if change.dirty { tr(" (dirty)") } else { "" };
     let mut out = vec![trf("Submodule {0}", &[&change.path.display()])];
     if let Some(old) = change.old
         && change.old != change.new
@@ -82,7 +82,7 @@ fn lines(details: &SubmoduleDetails, now: i64) -> Vec<String> {
     if let Some(new) = change.new {
         out.push(String::new());
         let caption = if change.old == change.new {
-            tr("Commit:")
+            tr_in("FormSubmodules", "Commit:")
         } else {
             tr("To:  ")
         };

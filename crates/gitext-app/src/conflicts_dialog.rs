@@ -120,7 +120,7 @@ fn side_line(labels: &SideLabels, file: &ConflictedFile, side: Side) -> String {
     } else if side == Side::Base {
         tr("no base").to_owned()
     } else {
-        "deleted".to_owned()
+        tr("deleted").to_owned()
     };
     format!("{}: {what}", labels.label(side))
 }

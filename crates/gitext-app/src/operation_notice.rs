@@ -71,10 +71,10 @@ fn note(state: &OperationState) -> Option<&'static str> {
         } => tr("It never started. Abort only forgets it."),
         OperationState {
             not_applied: true, ..
-        } => {
+        } => tr(
             "git could not start this step, because files were in the way. Move them away, then \
-             continue."
-        }
+             continue.",
+        ),
         OperationState {
             conflicts: true, ..
         } => return None,
@@ -213,7 +213,6 @@ pub(crate) fn show(ui: &mut Ui, repo: &RepoView, actions: &mut Vec<Action>) {
 /// What a bisect says: how far it is, or the commit it found.
 fn bisect_text(bisect: &BisectState) -> String {
     let mut text = tr("Bisect is currently in progress").to_owned();
-    let plural = |n: u32| if n == 1 { "" } else { "s" };
     if let Some(first) = bisect.first_bad {
         text = trf(
             "Bisect found the first bad commit: {0}",
@@ -221,21 +220,22 @@ fn bisect_text(bisect: &BisectState) -> String {
         );
     } else if let (Some(revisions), Some(steps)) = (bisect.revisions_left, bisect.steps_left) {
         text += &trf(
-            " ({0} revision{1} left to test, roughly {2} step{3})",
-            &[&revisions, &plural(revisions), &steps, &plural(steps)],
+            " ({0} {0:revision|revisions} left to test, roughly {1} {1:step|steps})",
+            &[&revisions, &steps],
         );
     } else if !bisect.candidates.is_empty() {
-        text += &format!(
-            ". Only skipped commits are left: the first bad one is one of {}",
-            bisect
-                .candidates
-                .iter()
-                .map(|id| id.short(10))
-                .collect::<Vec<_>>()
-                .join(", ")
+        let candidates = bisect
+            .candidates
+            .iter()
+            .map(|id| id.short(10))
+            .collect::<Vec<_>>()
+            .join(", ");
+        text += &trf(
+            ". Only skipped commits are left: the first bad one is one of {0}",
+            &[&candidates],
         );
     } else if bisect.bad.is_none() || bisect.good.is_empty() {
-        text += ". Mark a bad and a good revision to begin";
+        text += tr(". Mark a bad and a good revision to begin");
     }
     text + "."
 }

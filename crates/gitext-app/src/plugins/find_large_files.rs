@@ -412,15 +412,14 @@ impl LargeWindow {
         };
         ctx.copy_text(rewrite_command(root, self.bare, &paths, backup));
         let count = paths.len();
-        let plural = if count == 1 { "" } else { "s" };
         self.report = Some(trf(
-            "Copied the commands that remove {0} path{1}, every version of them, from \
+            "Copied the commands that remove {0} {0:path|paths}, every version of them, from \
              the whole history. Nothing was changed. Read them before you run them in a \
              terminal.\n\nAll commit ids change from the first commit that had these files. What \
              was pushed must be force-pushed, and every other clone must be made anew.\n\nAll \
-             refs are saved first, to:\n{2}\nThis gets the old history back:\ngit clone \
-             --mirror {3} restored.git",
-            &[&count, &plural, &backup, &quoted(backup)],
+             refs are saved first, to:\n{1}\nThis gets the old history back:\ngit clone \
+             --mirror {2} restored.git",
+            &[&count, &backup, &quoted(backup)],
         ));
         self.report_seen = false;
     }
@@ -536,8 +535,7 @@ impl PluginWindow for LargeWindow {
                     ));
                 } else if self.error.is_none() {
                     let count = self.rows.len();
-                    let plural = if count == 1 { "" } else { "s" };
-                    ui.label(trf("{0} large file{1} found.", &[&count, &plural]));
+                    ui.label(trf("{0} large {0:file|files} found.", &[&count]));
                 }
             });
             ui.horizontal(|ui| {

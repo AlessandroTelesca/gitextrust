@@ -336,7 +336,7 @@ impl PluginWindow for ReleaseWindow {
             ui.label(tr(
                 "(Commit expressions can be commit hashes, branch names, tag names)",
             ));
-            generate |= field(ui, "git log arguments:", &mut self.arguments, 320.0);
+            generate |= field(ui, tr("git log arguments:"), &mut self.arguments, 320.0);
             ui.horizontal(|ui| {
                 let size = vec2(105.0, metrics::DIALOG_BUTTON_HEIGHT);
                 let button = egui::Button::new(tr("Generate")).min_size(size);
@@ -344,7 +344,7 @@ impl PluginWindow for ReleaseWindow {
                 if busy {
                     ui.spinner();
                 }
-                ui.label("{0} = from; {1} = to");
+                ui.label(tr("{0} = from; {1} = to"));
             });
             if let Some(error) = &self.error {
                 error_line(ui, error);

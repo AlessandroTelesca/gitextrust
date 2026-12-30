@@ -18,7 +18,7 @@ pub(in crate::ui_chrome) fn favourites_menu(
     submenu(ui, Some(Icon::Star), tr("Favorite repositories"), |ui| {
         let categories = favourites.categories();
         if categories.is_empty() {
-            menu_item(ui, None, "(none)", None, false);
+            menu_item(ui, None, tr("(none)"), None, false);
         }
         for category in categories {
             submenu(ui, None, category, |ui| {
@@ -59,7 +59,7 @@ pub(super) fn start_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>
         tr("Recent repositories"),
         |ui| {
             if app.recent.paths().is_empty() {
-                menu_item(ui, None, "(none)", None, false);
+                menu_item(ui, None, tr("(none)"), None, false);
             }
             for path in app.recent.paths() {
                 if menu_item(ui, None, &path.display().to_string(), None, true).clicked() {

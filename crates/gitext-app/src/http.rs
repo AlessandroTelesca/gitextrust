@@ -69,13 +69,15 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Url(why) => write!(f, "the address cannot be used: {why}"),
+            Error::Url(why) => f.write_str(&trf("the address cannot be used: {0}", &[&why])),
             Error::Network(why) => f.write_str(why),
             Error::Timeout => f.write_str(tr("the server did not answer in time")),
             Error::TooLarge => f.write_str(tr("the answer of the server is too large")),
-            Error::Redirect(why) => write!(f, "the server redirects, but {why}"),
-            Error::Json(why) => write!(f, "the answer of the server is not JSON: {why}"),
-            Error::Cancelled => f.write_str("cancelled"),
+            Error::Redirect(why) => f.write_str(&trf("the server redirects, but {0}", &[&why])),
+            Error::Json(why) => {
+                f.write_str(&trf("the answer of the server is not JSON: {0}", &[&why]))
+            }
+            Error::Cancelled => f.write_str(tr("cancelled")),
         }
     }
 }

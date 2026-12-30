@@ -712,8 +712,10 @@ fn ends(operation: Operation, remaining: usize, mode: ResetMode) -> String {
             };
         }
         Operation::CherryPick | Operation::Revert => {
-            text += "git forgets the commit it is applying, which is then not committed with \
-                     its message any more. ";
+            text += tr(
+                "git forgets the commit it is applying, which is then not committed with \
+                     its message any more. ",
+            );
             text += if discards {
                 tr("Its changes are discarded.")
             } else {

@@ -4,7 +4,7 @@
 //! The dialog edits a copy of the program's settings ([`AppSettings`]), which the application
 //! saves and takes over, and it reads and writes git's configuration itself ([`GitPage`]).
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use std::collections::BTreeMap;
 
 use egui::{
@@ -100,7 +100,7 @@ impl Page {
     fn title(self) -> String {
         match self {
             Page::Plugin(id) => trf("Settings - Plugin: {0}", &[&tr(id.plugin().name)]),
-            _ => trf("Settings - {0}", &[&Self::all()[self.at()].2]),
+            _ => trf("Settings - {0}", &[&tr(Self::all()[self.at()].2)]),
         }
     }
 }
@@ -505,8 +505,18 @@ impl SettingsDialog {
             labeled(ui, tr("Local changes"), CAPTION, |ui, _| {
                 let local = &mut edit.checkout.local_changes;
                 widgets::radio_value(ui, local, LocalChanges::Keep, tr("Don't change"));
-                widgets::radio_value(ui, local, LocalChanges::Merge, tr("Merge"));
-                widgets::radio_value(ui, local, LocalChanges::Stash, tr("Stash"));
+                widgets::radio_value(
+                    ui,
+                    local,
+                    LocalChanges::Merge,
+                    tr_in("FormCheckoutBranch", "Merge"),
+                );
+                widgets::radio_value(
+                    ui,
+                    local,
+                    LocalChanges::Stash,
+                    tr_in("FormCheckoutBranch", "Stash"),
+                );
             });
         });
         group(ui, tr("Pull window"), |ui| {

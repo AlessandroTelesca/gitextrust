@@ -10,7 +10,7 @@
 //! A window closes itself from its own frames (see `release`): a main window that it covers
 //! completely gets no frames to drop it with.
 
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -326,7 +326,7 @@ impl FileWindow {
             Page::Blame(b) => blame_title(&b.key.path),
             Page::History(h) => h.title(),
             Page::Commit(c) => c.title(),
-            Page::Stash(_) => tr("Stash").to_owned(),
+            Page::Stash(_) => tr_in("FormStash", "Stash").to_owned(),
             Page::Log(_) => tr(command_log_window::TITLE).to_owned(),
             Page::Patch(_) => tr(PATCH_TITLE).to_owned(),
             Page::Statistics(_) => tr("Statistics").to_owned(),
@@ -557,7 +557,7 @@ impl Windows {
         self.push(
             ctx,
             viewport,
-            tr("Stash").to_owned(),
+            tr_in("FormStash", "Stash").to_owned(),
             STASH_SIZE,
             STASH_MIN_SIZE,
             loader,

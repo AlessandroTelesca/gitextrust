@@ -288,9 +288,9 @@ impl SparseWindow {
                      way.\n\nWould you like to have the filter modified so that it allowed for \
                      the full working copy?",
                     &[&if *empty {
-                        "with the sparse pass-filter empty or missing"
+                        tr("with the sparse pass-filter empty or missing")
                     } else {
-                        "with some rules still in the sparse pass-filter"
+                        tr("with some rules still in the sparse pass-filter")
                     }],
                 ),
                 Icon::Warning,

@@ -2,7 +2,7 @@
 
 use egui::containers::menu::MenuConfig;
 use egui::{Rect, Ui, UiBuilder, Vec2, pos2, vec2};
-use gitext_i18n::tr;
+use gitext_i18n::{tr, tr_in};
 use gitext_ui::theme::metrics;
 
 use super::menu_widgets::{bar_menu, bar_style, popup_style};
@@ -56,13 +56,17 @@ pub(crate) fn menu_bar(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Actio
             .style(bar_style)
             .config(MenuConfig::new().style(popup_style))
             .ui(ui, |ui| {
-                bar_menu(ui, tr("Start"), |ui| start_menu(ui, app, actions));
+                bar_menu(ui, tr_in("FormBrowse", "Start"), |ui| {
+                    start_menu(ui, app, actions)
+                });
                 bar_menu(ui, tr("Dashboard"), |ui| dashboard_menu(ui, actions));
                 bar_menu(ui, tr("Repository"), |ui| {
                     repository_menu(ui, has_repo, actions);
                 });
                 bar_menu(ui, tr("Navigate"), |ui| navigate_menu(ui, app, actions));
-                bar_menu(ui, tr("View"), |ui| view_menu(ui, app, actions));
+                bar_menu(ui, tr_in("FormBrowse", "View"), |ui| {
+                    view_menu(ui, app, actions)
+                });
                 bar_menu(ui, tr("Commands"), |ui| commands_menu(ui, app, actions));
                 bar_menu(ui, tr("GitHub"), |ui| github_menu(ui, app, actions));
                 bar_menu(ui, tr("Plugins"), |ui| plugins_menu(ui, app, actions));

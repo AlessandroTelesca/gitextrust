@@ -1,7 +1,7 @@
 //! The "Copy to clipboard" submenu of a revision (GE's `CopyContextMenuItem`) and the "Copy
 //! path(s)" one of a file (`CopyPathsToolStripMenuItem`).
 
-use gitext_i18n::tr;
+use gitext_i18n::{tr, trf};
 use std::path::Path;
 
 use egui::Ui;
@@ -60,19 +60,28 @@ pub(crate) fn revision_submenu(ui: &mut Ui, rev: &Revision, message: &str) {
         if !branches.is_empty() || !tags.is_empty() {
             menu_separator(ui);
         }
-        field(ui, tr("Commit hash"), &rev.id.to_hex());
+        let one = |template: &str| trf(template, &[&1]);
+        field(ui, &one("{0:Commit hash|Commit hashes}"), &rev.id.to_hex());
         field(ui, tr("Short hash"), &rev.id.short(SHORT_ID_LEN));
-        field(ui, tr("Message"), message);
+        field(ui, &one("{0:Message|Messages}"), message);
         field(
             ui,
-            tr("Author"),
+            &one("{0:Author|Authors}"),
             &format!("{} <{}>", rev.author, rev.author_email),
         );
         if rev.author_time == rev.commit_time {
             field(ui, tr("Date"), &fmt::full_date(rev.author_time));
         } else {
-            field(ui, tr("Author date"), &fmt::full_date(rev.author_time));
-            field(ui, tr("Commit date"), &fmt::full_date(rev.commit_time));
+            field(
+                ui,
+                &one("{0:Author date|Author dates}"),
+                &fmt::full_date(rev.author_time),
+            );
+            field(
+                ui,
+                &one("{0:Commit date|Commit dates}"),
+                &fmt::full_date(rev.commit_time),
+            );
         }
     });
 }

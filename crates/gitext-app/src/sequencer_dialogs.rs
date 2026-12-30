@@ -11,7 +11,7 @@ use gitext_git::{
     CherryPickOptions, CommandCache, GitRunner, MergeOptions, ObjectId, RebaseOptions,
     RevertOptions, Revision, TodoList, list_branches, read_revision,
 };
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::widgets;
 
@@ -231,7 +231,7 @@ impl MergeDialog {
         const LABEL: f32 = 140.0;
         let width = ui.available_width() - LABEL - ui.spacing().item_spacing.x;
         let mut submit = false;
-        group(ui, tr("Merge"), |ui| {
+        group(ui, tr_in("FormMergeBranch", "Merge"), |ui| {
             let width = width - 16.0;
             labeled(ui, tr("Merge branch"), LABEL, |ui, label| {
                 let field = combo_box(
@@ -289,7 +289,7 @@ impl MergeDialog {
         if let Some(error) = self.error {
             error_line(ui, error);
         }
-        submit |= submit_button(ui, tr("Merge"), true, "merge_dialog");
+        submit |= submit_button(ui, tr_in("FormMergeBranch", "Merge"), true, "merge_dialog");
         if !submit {
             return DialogResult::Open;
         }

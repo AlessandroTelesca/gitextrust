@@ -384,9 +384,9 @@ fn actions(ui: &mut Ui, w: &mut StashWindow, idle: bool) {
         }
     });
     // Its room is kept: the list above does not move when it appears.
-    let note = egui::RichText::new(
+    let note = egui::RichText::new(tr(
         "git also records changes staged in other files with the selected ones.",
-    )
+    ))
     .color(palette().text_muted);
     ui.add_visible(
         selection && w.staged_but_not_selected(),

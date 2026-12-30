@@ -196,26 +196,31 @@ impl ChangeCounts {
                 Icon::Modified,
                 tr("Changed"),
                 &self.changed,
-                tr("changed file"),
+                "{0} {0:changed file|changed files}",
             ),
-            (Icon::Added, tr("New"), &self.new, tr("new file")),
+            (
+                Icon::Added,
+                tr("New"),
+                &self.new,
+                "{0} {0:new file|new files}",
+            ),
             (
                 Icon::Removed,
                 tr("Deleted"),
                 &self.deleted,
-                tr("deleted file"),
+                "{0} {0:deleted file|deleted files}",
             ),
             (
                 Icon::SubmoduleRevisionDown,
                 tr("Changed submodules"),
                 &self.submodules_changed,
-                tr("changed submodule"),
+                "{0} {0:changed submodule|changed submodules}",
             ),
             (
                 Icon::SubmoduleDirty,
                 tr("Dirty submodules"),
                 &self.submodules_dirty,
-                tr("dirty submodule"),
+                "{0} {0:dirty submodule|dirty submodules}",
             ),
         ]
         .into_iter()
@@ -240,13 +245,13 @@ impl ChangeCounts {
         let blocks: Vec<String> = kinds
             .into_iter()
             .map(|(_, _, paths, noun)| {
-                let plural = |n: usize| if n == 1 { "" } else { "s" };
-                let mut text = format!("{} {noun}{}", paths.len(), plural(paths.len()));
+                let mut text = trf(noun, &[&paths.len()]);
                 for path in paths.iter().take(SUMMARY_FILES) {
                     text.push_str(&format!("\n- {}", path.display()));
                 }
                 if let more @ 1.. = paths.len().saturating_sub(SUMMARY_FILES) {
-                    text.push_str(&format!("\n- ({more} more file{})", plural(more)));
+                    text.push_str("\n- ");
+                    text.push_str(&trf("({0} more {0:file|files})", &[&more]));
                 }
                 text
             })
@@ -344,13 +349,13 @@ pub(crate) fn paint_row(
         None => icon_and_count(
             ui,
             Icon::CommitUnknown,
-            format!("{subject}: status unknown"),
+            trf("{0}: status unknown", &[&subject]),
             None,
         ),
         Some(counts) if counts.kinds().next().is_none() => icon_and_count(
             ui,
             Icon::CommitClean,
-            format!("{subject}: no changes"),
+            trf("{0}: no changes", &[&subject]),
             None,
         ),
         Some(counts) => {

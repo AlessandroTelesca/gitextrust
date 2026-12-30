@@ -210,7 +210,7 @@ impl ApplyDialog {
                         });
                     }
                     let mut sign_off = self.prefs.sign_off;
-                    if ui.checkbox(&mut sign_off, "Sign-Off").changed() {
+                    if ui.checkbox(&mut sign_off, tr("Sign-Off")).changed() {
                         remember(&mut self.prefs, self.config_dir.as_ref(), |p| {
                             p.sign_off = sign_off;
                         });

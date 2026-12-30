@@ -45,7 +45,7 @@ pub(super) fn commands_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Acti
     let pull = menu_item(
         ui,
         Some(Icon::Pull),
-        "Pull/Fetch...",
+        tr("Pull/Fetch..."),
         Some("Ctrl+Down"),
         has_repo,
     );

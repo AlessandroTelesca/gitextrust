@@ -333,7 +333,7 @@ fn delete(
     };
     for branch in branches {
         let kept = if context.cancel.is_cancelled() {
-            Ok(Some("aborted".to_owned()))
+            Ok(Some(tr("aborted").to_owned()))
         } else if query.remote.is_some() {
             delete_remote(runner, query, &branch, context, on_event)
         } else {
@@ -351,8 +351,7 @@ fn delete(
 /// What was deleted, with the ids to restore it by, and what was kept.
 fn report(query: &UnusedQuery, done: &Deleted) -> String {
     let count = done.deleted.len();
-    let plural = if count == 1 { "" } else { "es" };
-    let mut text = trf("Deleted {0} branch{1}.", &[&count, &plural]);
+    let mut text = trf("Deleted {0} {0:branch|branches}.", &[&count]);
     if !done.deleted.is_empty() {
         text += tr(" To restore one:\n");
         for branch in &done.deleted {
@@ -667,7 +666,7 @@ impl PluginWindow for DeleteWindow {
             } else if self.listed.is_none() {
                 tr("Press 'Search branches' to search for branches to delete.").to_owned()
             } else {
-                format!("{ticked}/{} branches selected.", self.rows.len())
+                trf("{0}/{1} branches selected.", &[&ticked, &self.rows.len()])
             });
             ui.horizontal(|ui| {
                 let size = vec2(90.0, metrics::DIALOG_BUTTON_HEIGHT);

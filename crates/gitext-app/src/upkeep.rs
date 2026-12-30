@@ -610,12 +610,12 @@ fn ask_about(ctx: &Context, lock: &IndexLock) -> Option<bool> {
         "Delete {0}?\n\nIt was written {1}.",
         &[
             &lock.path.display(),
-            &lock.age.map_or_else(|| "just now".to_owned(), ago),
+            &lock.age.map_or_else(|| tr("just now").to_owned(), ago),
         ],
     );
     let in_use = !lock.users.is_empty();
     if in_use {
-        text.push_str("\n\ngit is running in this repository:");
+        text.push_str(tr("\n\ngit is running in this repository:"));
         for user in &lock.users {
             text.push_str(&trf("\n  process {0}: {1}", &[&user.pid, &user.command]));
         }
@@ -658,14 +658,13 @@ fn delete(lock: &IndexLock, out: &mut Outcome) {
 /// How long ago something `age` old was.
 fn ago(age: Duration) -> String {
     let seconds = age.as_secs();
-    let (count, unit) = match seconds {
-        0..60 => (seconds, "second"),
-        60..3600 => (seconds / 60, "minute"),
-        3600..86400 => (seconds / 3600, "hour"),
-        _ => (seconds / 86400, "day"),
+    let (count, template) = match seconds {
+        0..60 => (seconds, "{0} {1:second|seconds} ago"),
+        60..3600 => (seconds / 60, "{0} {1:minute|minutes} ago"),
+        3600..86400 => (seconds / 3600, "{0} {1:hour|hours} ago"),
+        _ => (seconds / 86400, "{0} {1:day|days} ago"),
     };
-    let s = if count == 1 { "" } else { "s" };
-    format!("{count} {unit}{s} ago")
+    crate::fmt::ago(count.try_into().unwrap_or(i64::MAX), template)
 }
 
 impl GitExtApp {

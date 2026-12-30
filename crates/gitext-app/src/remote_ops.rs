@@ -871,7 +871,7 @@ fn report(result: &PushResult) -> Option<String> {
                     }
                     _ => pushed.reason.as_deref().unwrap_or(&pushed.summary),
                 };
-                format!("REJECTED: {why}")
+                trf("REJECTED: {0}", &[&why])
             }
         };
         format!("{name}: {what}")

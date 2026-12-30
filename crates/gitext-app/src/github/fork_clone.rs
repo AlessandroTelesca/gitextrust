@@ -283,7 +283,7 @@ impl ForkClone {
         let columns = [
             column(tr("Name"), 0.0),
             column(tr("Is fork"), 70.0),
-            column("# Forks", 70.0),
+            column(tr("# Forks"), 70.0),
             column(tr("Private"), 70.0),
         ];
         repository_list(ui, "github_mine", &columns, &mut self.mine, false);
@@ -312,7 +312,7 @@ impl ForkClone {
             search |= ui
                 .add_enabled(typed, egui::Button::new(tr("Search")))
                 .clicked();
-            ui.label("or");
+            ui.label(tr("or"));
             user = ui
                 .add_enabled(typed, egui::Button::new(tr("Get from user")))
                 .clicked();
@@ -336,7 +336,7 @@ impl ForkClone {
             column(tr("Name"), 0.0),
             column(tr("Owner"), 160.0),
             column(tr("Is fork"), 70.0),
-            column("# Forks", 70.0),
+            column(tr("# Forks"), 70.0),
         ];
         repository_list(ui, "github_found", &columns, &mut self.found, true);
         let chosen = self.found.chosen();

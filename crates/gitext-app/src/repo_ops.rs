@@ -238,7 +238,7 @@ impl GitExtApp {
                 let text = trf(
                     "Do you want to delete category \"{0}\" with {1} \
                      repositories?\n\n{2}",
-                    &[&category, &count, &UNDONE],
+                    &[&category, &count, &tr(UNDONE)],
                 );
                 let buttons = [(tr("Yes"), true), (tr("No"), true)];
                 let title = tr("Delete Category");
@@ -255,7 +255,7 @@ impl GitExtApp {
             Pending::ClearRecent => {
                 let text = trf(
                     "Do you want to clear the list of recent repositories?\n\n{0}",
-                    &[&UNDONE],
+                    &[&tr(UNDONE)],
                 );
                 let buttons = [(tr("Yes"), true), (tr("No"), true)];
                 let title = tr("Clear recent repositories");

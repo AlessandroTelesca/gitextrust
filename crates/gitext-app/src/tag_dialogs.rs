@@ -7,7 +7,7 @@ use egui::{
     ScrollArea, Stroke, TextEdit, Ui, vec2,
 };
 use gitext_git::{CreateTag, ForceMode, ObjectId, TagDetails, TagKind};
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
@@ -492,7 +492,7 @@ fn details(ui: &mut Ui, tag: &TagDetails, enter: bool) -> TagResult {
         });
     };
     row(ui, tr("Tag:"), tag.name.clone());
-    row(ui, tr("Commit:"), tag.target.to_hex());
+    row(ui, tr_in("FormSubmodules", "Commit:"), tag.target.to_hex());
     match &tag.annotation {
         None => {
             ui.label(tr(

@@ -3,8 +3,11 @@
 //! `relative_date` ports `LocalizationHelpers.GetRelativeDateString(displayWeeks: false)`; the
 //! absolute form is `YYYY-MM-DD HH:MM:SS` in local time (GE uses the culture's "G" format).
 
-fn plural(n: i64, one: &str, many: &str) -> String {
-    format!("{n} {} ago", if n.abs() == 1 { one } else { many })
+use gitext_i18n::trf;
+
+/// One of GE's "{0} {1:unit|units} ago" templates with `n` of them.
+pub(crate) fn ago(n: i64, template: &str) -> String {
+    trf(template, &[&n, &n])
 }
 
 /// "5 minutes ago" style text for a commit made at `then` (unix seconds), seen at `now`.
@@ -15,10 +18,10 @@ pub fn relative_date(now: i64, then: i64) -> String {
     let ts = now - then;
     let delta = ts.abs();
     if delta < 60 {
-        return plural(ts % 60, "second", "seconds");
+        return ago(ts % 60, "{0} {1:second|seconds} ago");
     }
     if delta < 45 * 60 {
-        return plural((ts / 60) % 60, "minute", "minutes");
+        return ago((ts / 60) % 60, "{0} {1:minute|minutes} ago");
     }
     if delta < 24 * 3600 {
         let hours = if delta < 3600 {
@@ -26,23 +29,21 @@ pub fn relative_date(now: i64, then: i64) -> String {
         } else {
             (ts / 3600) % 24
         };
-        return plural(hours, "hour", "hours");
+        return ago(hours, "{0} {1:hour|hours} ago");
     }
     let days = ts / 86_400;
     if delta < 30 * 86_400 {
-        return plural(days, "day", "days");
+        return ago(days, "{0} {1:day|days} ago");
     }
     if delta < 365 * 86_400 {
-        return plural(
+        return ago(
             (days as f64 / 30.0).round_ties_even() as i64,
-            "month",
-            "months",
+            "{0} {1:month|months} ago",
         );
     }
-    plural(
+    ago(
         (days as f64 / 365.0).round_ties_even() as i64,
-        "year",
-        "years",
+        "{0} {1:year|years} ago",
     )
 }
 

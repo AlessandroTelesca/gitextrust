@@ -166,7 +166,7 @@ fn reason(output: &str) -> String {
     lines()
         .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
         .or_else(|| lines().next_back())
-        .unwrap_or("git failed")
+        .unwrap_or(tr("git failed"))
         .to_owned()
 }
 

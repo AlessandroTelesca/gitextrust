@@ -15,7 +15,7 @@ use gitext_git::{
     CheckoutTarget, LocalChanges, ObjectId, Orphan, RefKind, RefsSnapshot, RemoteCheckoutNames,
     normalise_branch_name,
 };
-use gitext_i18n::{tr, trf};
+use gitext_i18n::{tr, tr_in, trf};
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, icons, widgets};
 
@@ -1106,9 +1106,24 @@ impl CheckoutDialog {
                         LocalChanges::Keep,
                         tr("Don't change"),
                     );
-                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Merge, tr("Merge"));
-                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Stash, tr("Stash"));
-                    widgets::radio_value(ui, &mut self.changes, LocalChanges::Reset, tr("Reset"));
+                    widgets::radio_value(
+                        ui,
+                        &mut self.changes,
+                        LocalChanges::Merge,
+                        tr_in("FormCheckoutBranch", "Merge"),
+                    );
+                    widgets::radio_value(
+                        ui,
+                        &mut self.changes,
+                        LocalChanges::Stash,
+                        tr_in("FormCheckoutBranch", "Stash"),
+                    );
+                    widgets::radio_value(
+                        ui,
+                        &mut self.changes,
+                        LocalChanges::Reset,
+                        tr_in("FormCheckoutBranch", "Reset"),
+                    );
                     ui.checkbox(&mut self.set_default, tr("Set as default"));
                 });
             });

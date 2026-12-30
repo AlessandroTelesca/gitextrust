@@ -865,7 +865,10 @@ impl PushDialog {
             );
             entered |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             self.propose();
-            let to = ui.add_sized(vec2(TO, metrics::TEXT_BOX_HEIGHT), egui::Label::new("to"));
+            let to = ui.add_sized(
+                vec2(TO, metrics::TEXT_BOX_HEIGHT),
+                egui::Label::new(tr("to")),
+            );
             let mut items = Vec::new();
             if !self.branch.is_empty() && self.branch != HEAD && self.branch != ALL_REFS {
                 items.push(self.branch.clone());
@@ -1223,6 +1226,6 @@ fn recurse_label(recurse: RecurseSubmodules) -> &'static str {
     match recurse {
         RecurseSubmodules::None => tr("None"),
         RecurseSubmodules::Check => tr("Check"),
-        RecurseSubmodules::OnDemand => "On-demand",
+        RecurseSubmodules::OnDemand => tr("On-demand"),
     }
 }
