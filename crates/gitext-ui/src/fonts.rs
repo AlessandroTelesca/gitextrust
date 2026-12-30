@@ -124,6 +124,14 @@ pub fn set_locale(ctx: &Context, locale: Option<&str>) -> Arc<SystemFonts> {
     fonts
 }
 
+/// Start listing the fonts of the system, on a thread of their own, before one is needed: a
+/// lookup waits for the list.
+pub fn list_ahead(ctx: &Context) {
+    if let Some(fonts) = ctx.data(|d| d.get_temp::<Arc<SystemFonts>>(system_fonts_id())) {
+        fonts.provider();
+    }
+}
+
 /// The fonts of the system, listed when first asked for.
 pub struct SystemFonts {
     locale: Option<String>,

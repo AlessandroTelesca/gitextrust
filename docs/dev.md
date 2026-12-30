@@ -162,7 +162,7 @@ ui.label(trf("{0} {1:day|days} ago", &[&n, &n]));
   keeps in its state (a notice, an error, a question) stays in the language it was made in.
 - Fonts: `gitext-ui/src/fonts.rs` gives egui the fonts of the system (`egui_system_font_provider`,
   which loads libfontconfig at run time) for the characters the bundled ones lack. They are listed
-  when first needed; a language that needs them (`ja`, `ko`, `zh-Hans`, `zh-Hant`, `th`, `ta`)
+  when first needed, or when the settings open (`fonts::list_ahead`); a language that needs them (`ja`, `ko`, `zh-Hans`, `zh-Hant`, `th`, `ta`)
   lists them at once, on a thread, with its code as the locale, so that Chinese and Japanese get
   their own glyph shapes.
 - A dialog that the window does not hold scrolls, and longer texts must fit: buttons and columns

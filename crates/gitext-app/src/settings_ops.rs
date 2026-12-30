@@ -63,6 +63,8 @@ impl GitExtApp {
         let mut dialog = SettingsDialog::new(self.settings_in_use(), git, build);
         dialog.error = (!errors.is_empty()).then(|| errors.join("\n\n"));
         self.settings = Some(Box::new(dialog));
+        // The Appearance page asks which languages' own names can be drawn.
+        gitext_ui::fonts::list_ahead(ctx);
         ctx.request_repaint();
     }
 
