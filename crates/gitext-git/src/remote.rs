@@ -39,6 +39,7 @@ use crate::command_log::Logged;
 use crate::error::{GitError, Result};
 use crate::object_id::ObjectId;
 use crate::progress::{ProgressEvent, ProgressParser};
+use crate::refs::head_branch;
 use crate::runner::{CancelToken, GitRunner};
 use crate::sequencer::rev_id;
 
@@ -235,15 +236,6 @@ impl RemoteResult {
     /// git exited with status 0.
     pub fn success(&self) -> bool {
         self.exit == Some(0)
-    }
-
-    /// The pull failed because the branch it should merge no longer exists on the remote; GE
-    /// then offers `git remote prune` (`FormPull.IsRefRemoved`). Like GE, this only knows
-    /// git's English message.
-    pub fn upstream_was_removed(&self) -> bool {
-        let log = &self.output_log;
-        log.contains("Your configuration specifies to ")
-            && log.contains("\nfrom the remote, but no such ref was fetched.")
     }
 }
 
@@ -651,6 +643,37 @@ pub fn pull(
     args.extend(pull_args(options, remote, branch.as_deref()));
     let secrets = Secrets::of_repository(runner, Some(remote));
     Ok(run(runner, &args, context, &secrets, on_event)?.0)
+}
+
+/// Whether the [`pull`] from `remote` that ended with `result` found the branch it should merge
+/// gone on the remote; GE then offers `git remote prune` (`FormPull.IsRefRemoved`).
+///
+/// git says so in the user's language, so this goes by what it fetched: other refs arrived from
+/// the remote of the checked-out branch, but none of them to be merged.
+pub fn upstream_was_removed(runner: &GitRunner, remote: &str, result: &RemoteResult) -> bool {
+    let check = || -> Result<bool> {
+        let Some(branch) = head_branch(runner)? else {
+            return Ok(false);
+        };
+        let of_branch = |key: &str| -> Result<String> {
+            let out = runner.run(["config", "--get", &format!("branch.{branch}.{key}")])?;
+            Ok(out.stdout_lossy().trim().to_owned())
+        };
+        if of_branch("remote")? != remote || of_branch("merge")?.is_empty() {
+            return Ok(false);
+        }
+        let path = git_paths(runner, &["FETCH_HEAD"])?
+            .pop()
+            .unwrap_or_default();
+        let fetched = std::fs::read(path)?;
+        let mut lines = fetched.split(|&b| b == b'\n').filter(|l| !l.is_empty());
+        let for_merge = |line: &[u8]| {
+            let mut fields = line.split(|&b| b == b'\t');
+            fields.nth(1) != Some(b"not-for-merge")
+        };
+        Ok(lines.next().is_some_and(|first| !for_merge(first)) && lines.all(|l| !for_merge(l)))
+    };
+    result.exit == Some(1) && check().unwrap_or(false)
 }
 
 /// Pushes. Rejected refs are in [`PushResult::refs`].
@@ -2072,16 +2095,5 @@ mod tests {
                 remote("up", "/path (x)/r.git", "/path (x)/r.git"),
             ]
         );
-    }
-
-    #[test]
-    fn removed_upstream() {
-        let result = RemoteResult {
-            exit: Some(1),
-            output_log: "Your configuration specifies to merge with the ref 'refs/heads/x'\n\
-                         from the remote, but no such ref was fetched.\n"
-                .into(),
-        };
-        assert!(result.upstream_was_removed());
     }
 }

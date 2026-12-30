@@ -123,9 +123,11 @@ pub(crate) fn show(ui: &mut Ui, w: &mut CommitWindow, keys: bool) {
     w.show_conflicts(ui.ctx());
 }
 
+/// What the committer keeps of a status bar that is too narrow for everything.
+const COMMITTER_MIN: f32 = 90.0;
+
 fn status_bar(ui: &mut Ui, w: &CommitWindow) {
     ui.horizontal_centered(|ui| {
-        ui.label(w.committer());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let (line, column) = w.cursor;
@@ -138,10 +140,18 @@ fn status_bar(ui: &mut Ui, w: &CommitWindow) {
             ui.label(format!("{} {staged}/{total}", tr("Staged")));
             ui.add_space(20.0);
             if let Some((branch, upstream)) = w.push_target() {
-                // Right to left. The UI font has no arrow.
-                ui.label(upstream);
+                // Right to left. The UI font has no arrow. Long names are shortened, so that
+                // the committer keeps a place.
+                let half = ((ui.available_width() - COMMITTER_MIN) / 2.0 - 16.0).max(20.0);
+                let name = |ui: &mut Ui, name: &str| {
+                    ui.scope(|ui| {
+                        ui.set_max_width(half);
+                        ui.add(egui::Label::new(name).truncate());
+                    });
+                };
+                name(ui, upstream);
                 ui.label(RichText::new("→").monospace());
-                ui.label(branch);
+                name(ui, branch);
             } else if w.snapshot.is_some() {
                 ui.label(format!("({})", tr("no branch")));
             }
@@ -149,6 +159,10 @@ fn status_bar(ui: &mut Ui, w: &CommitWindow) {
                 ui.add_space(20.0);
                 ui.label(tr("Committing…"));
             }
+            // Last, in what is left.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(w.committer()).truncate());
+            });
         });
     });
 }

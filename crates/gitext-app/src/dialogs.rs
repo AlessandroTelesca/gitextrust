@@ -343,7 +343,8 @@ fn caption(ui: &mut Ui, title: &str, close_id: Id) -> bool {
             .max_rect(title_rect)
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            ui.add(egui::Label::new(RichText::new(title).color(p.text)).extend());
+            // A title with a long path must not make the dialog wider than planned.
+            ui.add(egui::Label::new(RichText::new(title).color(p.text)).truncate());
         },
     );
     let close_rect = Rect::from_min_size(

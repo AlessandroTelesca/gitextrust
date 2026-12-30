@@ -601,3 +601,18 @@ fn shift_picks_a_range_and_the_apply_dialog_adds_files() {
     wait_op(&mut h, "git add", || staged_names(&dir) == ["A\tnew.txt"]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_long_repository_path_does_not_push_apply_patch_out_of_a_small_window() {
+    let dir = make_commit_repo(&format!("apply-long{}", "-and-longer".repeat(14)));
+    let mut h = open_app(&dir);
+    command(&mut h, "Apply patch...");
+    h.set_size(egui::vec2(480.0, 320.0));
+    h.run();
+    let title = h.get_by_label_contains("Apply patch (").rect();
+    assert!(title.left() >= 0.0 && title.right() <= 480.0, "{title:?}");
+    let close = h.get_all_by_role_and_label(Role::Button, "Close").next();
+    let close = close.expect("the caption's button").rect();
+    assert!(close.right() <= 480.0, "{close:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

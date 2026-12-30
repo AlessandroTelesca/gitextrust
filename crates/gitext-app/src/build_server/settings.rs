@@ -114,18 +114,50 @@ pub(crate) struct BuildSettings {
     values: BTreeMap<&'static str, String>,
 }
 
+/// How much of `address` stands before the host: `scheme://`, `//` or nothing, and `http:` or
+/// `https:` also with the wrong number of slashes.
+fn before_host(address: &str) -> usize {
+    let is_scheme = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    };
+    let colon = match address.split_once("://") {
+        Some((scheme, _)) if is_scheme(scheme) => scheme.len() + 1,
+        _ => ["http:", "https:"]
+            .into_iter()
+            .find(|p| {
+                address
+                    .get(..p.len())
+                    .is_some_and(|a| a.eq_ignore_ascii_case(p))
+            })
+            .map_or(0, str::len),
+    };
+    address.len() - address[colon..].trim_start_matches('/').len()
+}
+
 /// An address as it may be stored: without a user or password written into it.
 pub(crate) fn without_login(address: &str) -> String {
     let address = address.trim();
-    let Some((scheme, rest)) = address.split_once("://") else {
-        return address.to_owned();
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, path) = rest.split_at(end);
-    let authority = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    format!("{scheme}://{authority}{path}")
+    let (before, mut rest) = address.split_at(before_host(address));
+    loop {
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(end);
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            return format!("{before}{host}{path}");
+        }
+        // `user:pa/ss@host`: what follows the colon is no port, so it is a password with a
+        // separator in it, and the host comes after it.
+        let no_port = !authority.starts_with('[')
+            && !authority.contains("::")
+            && authority
+                .split_once(':')
+                .is_some_and(|(_, port)| !port.bytes().all(|b| b.is_ascii_digit()));
+        match path.split_once('@') {
+            Some((_, after)) if no_port => rest = after,
+            _ => return format!("{before}{rest}"),
+        }
+    }
 }
 
 impl BuildSettings {
@@ -163,6 +195,34 @@ impl BuildSettings {
             };
             self.set(key, value);
         }
+    }
+
+    /// What the lines of a file say, with the addresses as they are written there.
+    fn as_written(text: &str) -> Self {
+        let mut settings = Self::default();
+        for text in text.lines() {
+            let Some((key, value)) = text.split_once('=') else {
+                continue;
+            };
+            let on = value.trim() == "true";
+            match key.trim() {
+                "repository" => value.clone_into(&mut settings.repository),
+                "BuildServer.Type" => settings.kind = ServerKind::from_name(value.trim()),
+                "BuildServer.EnableIntegration" => settings.enabled = on,
+                "BuildServer.ShowBuildResultPage" => settings.show_report = on,
+                "use_login" => settings.use_login = on,
+                key => {
+                    let known = ServerKind::ALL
+                        .iter()
+                        .flat_map(|k| k.keys())
+                        .find(|k| **k == key);
+                    if let Some(&key) = known {
+                        settings.set(key, value.trim());
+                    }
+                }
+            }
+        }
+        settings
     }
 
     /// The folder of the settings of the repository whose git folder is `common_dir`.
@@ -272,30 +332,26 @@ impl Prefs for BuildSettings {
     const FILE: &'static str = "build-server.txt";
 
     fn parse(text: &str) -> Self {
-        let mut settings = Self::default();
-        for text in text.lines() {
-            let Some((key, value)) = text.split_once('=') else {
-                continue;
-            };
-            let on = value.trim() == "true";
-            match key.trim() {
-                "repository" => value.clone_into(&mut settings.repository),
-                "BuildServer.Type" => settings.kind = ServerKind::from_name(value.trim()),
-                "BuildServer.EnableIntegration" => settings.enabled = on,
-                "BuildServer.ShowBuildResultPage" => settings.show_report = on,
-                "use_login" => settings.use_login = on,
-                key => {
-                    let known = ServerKind::ALL
-                        .iter()
-                        .flat_map(|k| k.keys())
-                        .find(|k| **k == key);
-                    if let Some(&key) = known {
-                        settings.set(key, value.trim());
-                    }
-                }
-            }
+        let mut settings = Self::as_written(text);
+        for key in ADDRESSES {
+            let address = without_login(settings.get(key));
+            settings.set(key, address);
         }
         settings
+    }
+
+    /// A file that holds a login in an address (saved before it was stripped there, or written
+    /// by hand) is rewritten without it as soon as it is read.
+    fn try_load(dir: &ConfigDir) -> std::io::Result<Self> {
+        let text = dir.read(Self::FILE)?;
+        let text = String::from_utf8_lossy(&text);
+        let settings = Self::parse(&text);
+        let written = Self::as_written(&text);
+        if settings != written {
+            // A file that cannot be written now is tried again when it is read next.
+            let _ = settings.save(dir, &written);
+        }
+        Ok(settings)
     }
 
     fn lines(&self) -> Vec<Line> {
@@ -327,6 +383,48 @@ mod tests {
             "https://ci.example.com:8080/a@b"
         );
         assert_eq!(without_login("ci.example.com"), "ci.example.com");
+        for (address, stored) in [
+            ("me:SECRET@ci.example.com:8080", "ci.example.com:8080"),
+            ("me@ci.example.com/j", "ci.example.com/j"),
+            ("me:SEC@RET@ci.example.com", "ci.example.com"),
+            ("me:SECRET@[::1]:8080/j", "[::1]:8080/j"),
+            ("[::1]:8080/a@b", "[::1]:8080/a@b"),
+            ("::1/a@b", "::1/a@b"),
+            ("//me:SECRET@ci.example.com/x", "//ci.example.com/x"),
+            ("//ci.example.com/a@b", "//ci.example.com/a@b"),
+            ("ci.example.com:8080/a@b", "ci.example.com:8080/a@b"),
+            ("ci.example.com/a?mail=a@b", "ci.example.com/a?mail=a@b"),
+            (
+                "me:SE/CRET@ci.example.com:8080/a@b",
+                "ci.example.com:8080/a@b",
+            ),
+            (
+                "https://me:SE#CRET@ci.example.com",
+                "https://ci.example.com",
+            ),
+            ("http:/me:SECRET@ci.example.com", "http:/ci.example.com"),
+            ("HTTPS:me:SECRET@ci.example.com", "HTTPS:ci.example.com"),
+            ("me:SECRET@https://ci.example.com", "https://ci.example.com"),
+        ] {
+            assert_eq!(without_login(address), stored, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_login_already_in_the_file_is_removed_from_it() {
+        let dir = std::env::temp_dir().join(format!("gitext-build-scrub-{}", std::process::id()));
+        let config = ConfigDir::new(dir.clone());
+        let text = "# kept\nJenkins.BuildServerUrl=me:SECRET@ci.example.com:8080\n\
+                    TeamCity.BuildServerUrl=//a:SECRET@b\nunknown=1\n";
+        config.write(BuildSettings::FILE, text).unwrap();
+        let loaded = BuildSettings::load(&config);
+        assert_eq!(loaded.get(JENKINS_URL), "ci.example.com:8080");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(BuildSettings::FILE)).unwrap(),
+            "# kept\nJenkins.BuildServerUrl=ci.example.com:8080\n\
+             TeamCity.BuildServerUrl=//b\nunknown=1\n"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

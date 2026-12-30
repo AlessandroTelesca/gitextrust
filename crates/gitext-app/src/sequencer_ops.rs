@@ -184,6 +184,8 @@ pub(crate) struct Done {
     result: gitext_git::Result<OperationResult>,
     /// There is something for the commit dialog to commit.
     commit: bool,
+    /// The branch a rebase was about, `None` for a detached HEAD, if it is where it was.
+    unmoved: Option<Option<String>>,
     /// The command did not return: an autostash is waiting.
     pending: bool,
     error: Option<String>,
@@ -225,6 +227,7 @@ fn run_job(
         _ => None,
     };
     let result = job.run(target, context, emit);
+    let unmoved = old.as_ref().and_then(|old| old.unmoved(runner));
     let mut cut = None;
     let note = match &result {
         // Also over where only the autostash conflicted afterwards.
@@ -268,6 +271,7 @@ fn run_job(
     };
     Done {
         result,
+        unmoved,
         commit,
         pending,
         error,
@@ -817,10 +821,12 @@ impl SequencerOps {
             }
         };
         let in_progress = result.state.is_some();
-        let up_to_date = matches!(&job, Job::Rebase { options, .. } if !options.interactive)
-            && result.outcome == GitOutcome::Finished
-            && !result.head_changed
-            && result.result.output_log.contains("is up to date");
+        // Told by the commits: git's own words are in the user's language.
+        let up_to_date = done.unmoved.filter(|_| {
+            matches!(&job, Job::Rebase { options, .. } if !options.interactive)
+                && result.outcome == GitOutcome::Finished
+                && !result.head_changed
+        });
         // A failed command leaves its dialog, to choose something else.
         if result.outcome != GitOutcome::Failed || in_progress {
             session.dialog = None;
@@ -828,14 +834,14 @@ impl SequencerOps {
         if !self.keep_open && self.runner.window_succeeded() {
             self.runner.close_window();
         }
-        if up_to_date {
-            // git's own line names the branch, or HEAD.
-            let mut lines = result.result.output_log.lines();
-            let said = lines.rfind(|l| l.contains("is up to date"));
-            let text = trf(
-                "{0}\nNothing to rebase.",
-                &[&said.unwrap_or_default().trim()],
-            );
+        if let Some(branch) = up_to_date {
+            let text = match branch {
+                Some(branch) => trf(
+                    "Current branch {0} is up to date.\nNothing to rebase.",
+                    &[&branch],
+                ),
+                None => tr("HEAD is up to date.\nNothing to rebase.").to_owned(),
+            };
             out.message = Some((tr("Rebase"), text, Icon::Information));
         } else if let Some(note) = &done.note
             && result.outcome != GitOutcome::Conflicts

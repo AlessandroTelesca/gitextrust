@@ -687,6 +687,14 @@ pub(crate) fn open_branch_fixture(name: &str) -> (Harness<'static, GitExtApp>, P
     (h, dir)
 }
 
+/// An environment (`AppOptions::git_env`) in which git speaks German, where it has its
+/// translations: what the application reads must not depend on the words.
+pub(crate) fn german_git() -> Vec<(String, std::ffi::OsString)> {
+    [("LANGUAGE", "de"), ("LC_ALL", "en_US.utf8")]
+        .map(|(key, value)| (key.to_owned(), value.into()))
+        .to_vec()
+}
+
 pub(crate) const CLOSE_ON_SUCCESS: &str = "close_process_dialog=yes\n";
 
 pub(crate) fn head_branch(dir: &Path) -> String {

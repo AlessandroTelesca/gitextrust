@@ -67,7 +67,7 @@ impl ConfigDir {
     }
 
     /// What is in `name`; nothing if there is no such file.
-    fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, name: &str) -> io::Result<Vec<u8>> {
         match fs::read(self.file(name)) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             read => read,

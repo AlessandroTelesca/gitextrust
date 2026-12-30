@@ -321,6 +321,26 @@ fn head_and_full_refs_are_refused_as_the_remote_branch() {
 }
 
 #[test]
+fn a_pull_of_a_removed_branch_offers_to_prune_in_any_language() {
+    let (h, dir) = open_branch_fixture("fx-gone");
+    drop(h);
+    let origin = temp_path("fx-gone-origin");
+    run(&origin, &["update-ref", "-d", "refs/heads/main"]);
+    let mut h = open_with(gitext_app::AppOptions {
+        git_env: german_git(),
+        ..options(Some(&dir.join(".git/test-conf")), Some(&dir))
+    });
+    pull_menu(&mut h, "Pull - merge");
+    wait_for(&mut h, "the question", |h| {
+        h.query_all_by_label_contains("stale remote-tracking")
+            .next()
+            .is_some()
+    });
+    click(&mut h, Role::Button, "No");
+    clean_up("fx-gone", dir);
+}
+
+#[test]
 fn fetching_can_prune_the_branches_and_tags_that_are_gone() {
     let (mut h, dir) = open_branch_fixture("fx-prune");
     let origin = temp_path("fx-prune-origin");

@@ -528,7 +528,8 @@ fn the_side_panel_opens_updates_resets_stashes_and_commits_submodules() {
     menu_of(&mut h, Role::TreeItem, label, "Reset");
     click(&mut h, Role::Button, "Reset");
     wait_idle(&mut h, "the reset", || {
-        text_of(&fx.lib(), "library.txt") == "one\n"
+        // git replaces the file: it is not there for a moment.
+        std::fs::read_to_string(fx.lib().join("library.txt")).is_ok_and(|t| t == "one\n")
     });
     manage_settle(&mut h);
 

@@ -52,7 +52,7 @@ pub(crate) fn with_scheme(address: &str) -> String {
     if address.is_empty() || address.contains("://") {
         address.to_owned()
     } else {
-        format!("https://{address}")
+        format!("https://{}", address.trim_start_matches('/'))
     }
 }
 
@@ -178,5 +178,11 @@ mod tests {
         assert_eq!(v6.host, "teamcity.http.--1.gitext-build.invalid:81");
         assert_eq!(place(ServerKind::Jenkins, &settings, ""), None);
         assert_eq!(place(ServerKind::Jenkins, &settings, "ftp://ci"), None);
+        // A login written into the address is neither part of the server nor of its name.
+        for address in ["me:SECRET@ci:8080", "//me:SECRET@ci:8080"] {
+            let found = place(ServerKind::Jenkins, &settings, address).unwrap();
+            assert_eq!(found.server, "https://ci:8080", "{address}");
+            assert!(!format!("{found:?}").contains("SECRET"), "{address}");
+        }
     }
 }

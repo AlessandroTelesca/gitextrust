@@ -18,6 +18,10 @@ const METHODS: &[(&str, &[usize])] = &[
     ("small_button", &[0]),
     ("link", &[0]),
     ("hyperlink_to", &[0]),
+    ("colored_label", &[1]),
+    ("monospace", &[0]),
+    ("code", &[0]),
+    ("small", &[0]),
     ("strong", &[0]),
     ("weak", &[0]),
     ("on_hover_text", &[0]),
@@ -131,6 +135,9 @@ fn the_scan_sees_what_it_is_meant_to() {
     assert!(caught(r#"ui.label("Name");"#));
     assert!(caught(r#"if ui.button("Close").clicked() {}"#));
     assert!(caught(r#"ui.link("Show all");"#));
+    assert!(caught(
+        r#"ui.colored_label(palette().error_text, "(unmerged)");"#
+    ));
     assert!(caught(r#"ui.checkbox(&mut self.force, "Force");"#));
     assert!(caught(
         r#"menu_item(ui, Some(Icon::Push), "Push...", None, true);"#

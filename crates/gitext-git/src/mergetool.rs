@@ -1,4 +1,5 @@
-//! The external merge tool: what is configured, which git knows, and running it on a file.
+//! The external merge and diff tools: what is configured, which git knows, and running them on a
+//! file.
 //!
 //! Port of `GitModule.RunMergeTool` and the tool handling of `FormResolveConflicts`. The tool is
 //! run by `git mergetool`, which reads `mergetool.<tool>.cmd/.path/.trustExitCode` and
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::conflicts::{ConflictedFile, below_directories, list_conflicts};
 use crate::error::{GitError, Result};
+use crate::object_id::ObjectId;
 use crate::progress::ProgressEvent;
 use crate::remote::{RemoteContext, RemoteResult};
 use crate::runner::{CancelToken, GitRunner};
@@ -87,6 +89,80 @@ pub fn merge_tool_config(runner: &GitRunner) -> Result<MergeToolConfig> {
         tool: get("merge.tool")?,
         gui_tool: get("merge.guitool")?,
         keep_backup: keep.as_deref() != Some("false"),
+    })
+}
+
+/// Whether git has a diff tool for `git difftool --gui` to start: `diff.guitool` or `diff.tool`,
+/// or the merge tool, which git falls back to.
+pub fn diff_tool_configured(runner: &GitRunner) -> Result<bool> {
+    let args = ["config", "--get-regexp", r"^(diff|merge)\.(gui)?tool$"];
+    let out = runner.run(args)?;
+    match out.code {
+        Some(0) => Ok(out
+            .stdout_lossy()
+            .lines()
+            .any(|l| l.split_once(' ').is_some_and(|(_, v)| !v.trim().is_empty()))),
+        // None of them is set.
+        Some(1) => Ok(false),
+        code => Err(GitError::Failed {
+            args: args.join(" "),
+            code,
+            stderr: out.stderr_lossy(),
+        }),
+    }
+}
+
+/// Shows what `commit` did to `path` (before a rename: `old_path`) in the configured diff tool:
+/// `git difftool` against the first parent, as GE calls it. Blocks until the tool is closed:
+/// call it off the UI thread.
+///
+/// [`InvalidInput`](ErrorKind::InvalidInput) if no diff tool is configured, so that git does not
+/// pick one of its own.
+pub fn run_diff_tool(
+    runner: &GitRunner,
+    commit: ObjectId,
+    path: &Path,
+    old_path: Option<&Path>,
+) -> Result<()> {
+    if !diff_tool_configured(runner)? {
+        return Err(invalid("no diff tool is configured (diff.tool)"));
+    }
+    let parent = format!("{commit}^");
+    let out = runner.run(["rev-parse", "--verify", "--quiet", &parent])?;
+    let parent = if out.success() {
+        out.stdout_lossy().trim().to_owned()
+    } else {
+        // The first commit added what it has.
+        commit.format().empty_tree().to_hex()
+    };
+    let commit = commit.to_hex();
+    let mut args: Vec<&OsStr> = [
+        "difftool",
+        "--gui",
+        "--find-renames",
+        "--find-copies",
+        "--no-prompt",
+        &parent,
+        &commit,
+        "--",
+    ]
+    .map(OsStr::new)
+    .to_vec();
+    args.push(path.as_os_str());
+    args.extend(old_path.map(Path::as_os_str));
+    // The tool is the user's program: it gets the user's locale.
+    let out = runner
+        .clone()
+        .with_user_locale()
+        .with_env("GIT_LITERAL_PATHSPECS", "1")
+        .run_detached(&args)?;
+    if out.success() {
+        return Ok(());
+    }
+    Err(GitError::Failed {
+        args: "difftool".into(),
+        code: out.code,
+        stderr: out.stderr_lossy(),
     })
 }
 

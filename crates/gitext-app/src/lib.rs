@@ -227,7 +227,8 @@ pub struct AppOptions {
     /// How the "System" theme learns the desktop's preference; the default reads nothing.
     pub scheme_reader: SchemeReader,
     /// More environment for the git that reads and writes the configuration in the settings
-    /// dialog. For the headless tests, which must not touch the user's.
+    /// dialog and for that of the commands. For the headless tests, which must not touch the
+    /// user's.
     #[doc(hidden)]
     pub git_env: Vec<(String, std::ffi::OsString)>,
     /// The programs of the desktop (file manager, terminal, ...); the default has none.
@@ -402,10 +403,12 @@ impl GitExtApp {
     pub fn with_options(options: AppOptions) -> Self {
         let recent = RecentRepos::load(options.config_dir.clone());
         let branches = BranchOps::new(options.config_dir.clone());
-        let remotes = RemoteOps::new(options.config_dir.clone());
+        let mut remotes = RemoteOps::new(options.config_dir.clone());
+        remotes.git_env.clone_from(&options.git_env);
         let clone = CloneOps::new(options.config_dir.clone());
         let stash = StashOps::new(options.config_dir.clone());
-        let ops = Ops::new(options.config_dir.clone());
+        let mut ops = Ops::new(options.config_dir.clone());
+        ops.git_env.clone_from(&options.git_env);
         let appearance = Appearance::new(options.config_dir.clone(), options.scheme_reader.clone());
         let language = options.config_dir.as_ref().map(LanguageChoice::load);
         let language = language.unwrap_or_default();

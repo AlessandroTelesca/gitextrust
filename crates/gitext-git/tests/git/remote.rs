@@ -9,7 +9,7 @@ use gitext_git::{
     ProgressEvent, PullMode, PullOptions, PushOptions, PushResult, PushStatus, RejectReason,
     RemoteContext, RemoteResult, TagMode, ahead_behind, delete_remote_branch, delete_remote_tag,
     fetch, list_branches, list_remotes, prune_remote, pull, push, push_branches,
-    push_destination_heads, push_tag,
+    push_destination_heads, push_tag, upstream_was_removed,
 };
 
 use super::{Repo, git_in};
@@ -402,9 +402,34 @@ fn pull_of_a_removed_upstream_branch_is_recognised() {
     s.local.git(&["checkout", "-q", "-b", "topic"]);
     s.local.git(&["push", "-q", "-u", "origin", "topic"]);
     s.origin_git(&["branch", "-D", "topic"]);
+    // git's words are in the user's language; what it fetched is not.
+    for language in ["C", "de"] {
+        let runner = s
+            .runner()
+            .with_env("LANGUAGE", language)
+            .with_env("LC_ALL", "en_US.utf8");
+        let result = pull(
+            &runner,
+            &pulling(PullMode::Merge),
+            &RemoteContext::default(),
+            |_| {},
+        )
+        .unwrap();
+        assert!(!result.success());
+        assert!(
+            upstream_was_removed(&runner, "origin", &result),
+            "{}",
+            result.output_log
+        );
+        assert!(!upstream_was_removed(&runner, "elsewhere", &result));
+    }
+    // A merge that conflicts is not that, nor is a remote that does not answer.
+    s.local.git(&["checkout", "-q", "main"]);
+    s.local.git(&["remote", "set-url", "origin", "/nowhere"]);
+    let runner = s.runner();
     let result = do_pull(&s, &pulling(PullMode::Merge));
     assert!(!result.success());
-    assert!(result.upstream_was_removed(), "{}", result.output_log);
+    assert!(!upstream_was_removed(&runner, "origin", &result));
 }
 
 #[test]

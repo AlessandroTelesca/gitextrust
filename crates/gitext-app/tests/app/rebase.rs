@@ -655,5 +655,22 @@ fn the_left_panel_rebases_onto_a_branch_and_a_tag_and_names_the_branch_up_to_dat
         text,
         "Current branch topic is up to date.\nNothing to rebase."
     );
+
+    // It is told by the commits, not by git's words.
+    drop(h);
+    let mut h = open_with(gitext_app::AppOptions {
+        git_env: german_git(),
+        ..options(Some(&dir.join(".git/test-conf")), Some(&dir))
+    });
+    pick_from_menu(
+        &mut h,
+        Role::TreeItem,
+        "refs/heads/main",
+        "Rebase current branch on this branch...",
+    );
+    wait_for_label(&mut h, Role::Button, "Rebase");
+    h.run();
+    click(&mut h, Role::Button, "Rebase");
+    assert_eq!(close_message(&mut h), text);
     let _ = std::fs::remove_dir_all(dir);
 }

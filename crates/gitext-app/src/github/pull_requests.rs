@@ -105,9 +105,13 @@ fn fetch_branch(
         ..FetchOptions::default()
     };
     let result = fetch(git, &options, context, emit);
-    let rejected = result
-        .as_ref()
-        .is_ok_and(|r| !r.success() && r.output_log.contains("[rejected]"));
+    // git exits with 1 for an update it refuses, and FETCH_HEAD then has what it brought. Its
+    // "[rejected]" is in the user's language.
+    let rejected = result.as_ref().is_ok_and(|r| r.exit == Some(1)) && {
+        let tip = format!("refs/heads/{local}");
+        git.run(["merge-base", "--is-ancestor", &tip, "FETCH_HEAD"])
+            .is_ok_and(|out| out.code == Some(1))
+    };
     let mut done = Done::of(result);
     if rejected {
         done.error = Some(trf(

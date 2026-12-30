@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use egui::{
     CentralPanel, EventFilter, FontFamily, FontId, Id, Key, Modifiers, Panel, Popup,
@@ -27,7 +27,8 @@ use egui::{
 };
 use gitext_git::{
     CancelToken, ChangeStatus, FileHistory, FileRevision, GitRunner, HistoryGraph, HistoryOptions,
-    ObjectId, RefsSnapshot, Revision, commits_with_change, history_of,
+    ObjectId, RefsSnapshot, Revision, commits_with_change, diff_tool_configured, history_of,
+    run_diff_tool,
 };
 use gitext_graph::{PaintOptions, PaintRow, RevisionGraph, RevisionGraphDrawStyle};
 use gitext_ui::diff_view::DiffViewState;
@@ -40,6 +41,7 @@ use crate::browse::{ListScroll, Loaded, Loader, Recent, display, note};
 use crate::commit_info::{self, full_message};
 use crate::config::{self, ConfigDir, FilterPrefs, Prefs};
 use crate::copy_menu;
+use crate::dialogs;
 use crate::diff_tab::{DiffContent, DiffKey, filter_regex, patch_view};
 use crate::fmt;
 use crate::graph_paint::{COLUMN_LEFT_MARGIN, cell_metrics, graph_column_width, paint_graph_row};
@@ -58,6 +60,18 @@ const GAP: f32 = 6.0;
 const FILTER_WIDTH: f32 = 200.0;
 /// A shorter run of hex digits is taken as a word, not as the start of a commit id.
 const HASH_MIN: usize = 4;
+
+/// Why "Open with difftool" is greyed (GE's words).
+const NO_DIFF_TOOL: &str =
+    "You should configure a diff tool to show file diff in external program.";
+
+/// What the threads about the diff tool send.
+enum ToolEvent {
+    /// Whether git has one configured.
+    Configured(bool),
+    /// It could not show the file.
+    Failed(String),
+}
 
 /// What the reading thread sends.
 enum HistoryEvent {
@@ -216,6 +230,12 @@ pub(crate) struct HistoryWindow {
     forced_files: HashSet<(ObjectId, PathBuf)>,
     file_view: DiffViewState,
     pub(crate) blame: BlameView,
+
+    tools: (Sender<ToolEvent>, Receiver<ToolEvent>),
+    /// `None` until it is known.
+    diff_tool: Option<bool>,
+    /// What the diff tool failed with.
+    message: Option<String>,
 }
 
 /// `git merge-base --is-ancestor`: `true` if `ancestor` is `of` or leads to it.
@@ -286,6 +306,9 @@ impl HistoryWindow {
             forced_files: HashSet::new(),
             file_view: DiffViewState::default(),
             blame: BlameView::default(),
+            tools: mpsc::channel(),
+            diff_tool: None,
+            message: None,
         };
         window.start();
         window
@@ -317,9 +340,12 @@ impl HistoryWindow {
         let simplify_merges = full_history && self.settings.simplify_merges;
         // After F5 the selected commit is wanted again, which is in the history itself.
         let mut seek_ancestor = self.wanted == Some(from);
+        let tools = self.tools.0.clone();
         let spawned = std::thread::Builder::new()
             .name("git-history".into())
             .spawn(move || {
+                // Before the first row, whose menu needs it.
+                send_configured(&tools, &runner);
                 let options = HistoryOptions {
                     start: history_start(&runner, from, &path),
                     follow_renames,
@@ -486,8 +512,50 @@ impl HistoryWindow {
         Some(found.as_ref().unwrap_or(&NONE))
     }
 
+    /// Ask again whether there is a diff tool: the settings may have changed.
+    fn check_diff_tool(&self) {
+        let (tools, runner) = (self.tools.0.clone(), self.runner.clone());
+        let wake = Arc::clone(&self.wake);
+        std::thread::spawn(move || {
+            send_configured(&tools, &runner);
+            wake();
+        });
+    }
+
+    /// "Open with difftool": what the selected commit did to the file, in the background.
+    fn open_with_diff_tool(&mut self) {
+        if self.diff_tool == Some(false) {
+            self.message = Some(tr(NO_DIFF_TOOL).to_owned());
+            return;
+        }
+        let Some(entry) = self.current() else {
+            return;
+        };
+        let commit = entry.revision.id;
+        // A folder's history is about everything below it, whichever file the commit names.
+        let (path, old_path) = if self.path_kind == PathKind::Folder {
+            (self.path.clone(), None)
+        } else {
+            (entry.path.clone(), entry.old_path.clone())
+        };
+        let (tools, runner) = (self.tools.0.clone(), self.runner.clone());
+        let wake = Arc::clone(&self.wake);
+        std::thread::spawn(move || {
+            if let Err(e) = run_diff_tool(&runner, commit, &path, old_path.as_deref()) {
+                let _ = tools.send(ToolEvent::Failed(e.to_string()));
+                wake();
+            }
+        });
+    }
+
     /// Take over the commits read so far.
     pub(crate) fn poll(&mut self) {
+        while let Ok(event) = self.tools.1.try_recv() {
+            match event {
+                ToolEvent::Configured(is) => self.diff_tool = Some(is),
+                ToolEvent::Failed(e) => self.message = Some(e),
+            }
+        }
         if let Some(search) = &mut self.search
             && search.found.is_none()
             && let Ok(found) = search.answer.try_recv()
@@ -705,7 +773,17 @@ impl HistoryWindow {
         self.scroll.reveal = self.row_of(index);
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, loader: &mut Loader) {
+    /// `keys`: the window takes the keyboard.
+    pub(crate) fn show(&mut self, ui: &mut Ui, loader: &mut Loader, keys: bool) {
+        if let Some(text) = &self.message {
+            if dialogs::message(ui.ctx(), tr("Open with difftool"), text, Icon::Warning) {
+                self.message = None;
+                ui.ctx().request_repaint();
+            }
+        } else if keys && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F3)) {
+            self.open_with_diff_tool();
+            ui.ctx().request_repaint();
+        }
         let height = ui.available_height();
         widgets::splitter_panel(
             ui,
@@ -985,7 +1063,10 @@ impl HistoryWindow {
         let tabs = self.visible_tabs();
         let (entries, shown, graph) = (&self.entries, &self.shown, &mut self.graph);
         let cell = cell_metrics(row_height);
+        let diff_tool = self.diff_tool;
         let mut clicked = None;
+        let mut menu_opened = false;
+        let mut difftool = None;
         let mut page = None;
         self.scroll.show(
             ui,
@@ -1026,8 +1107,11 @@ impl HistoryWindow {
                     if response.clicked() || response.secondary_clicked() {
                         clicked = Some(i);
                     }
+                    menu_opened |= response.secondary_clicked();
                     context_menu(&response, |ui| {
-                        row_menu(ui, &entries[i].revision, &tabs, &mut page);
+                        if row_menu(ui, &entries[i].revision, &tabs, diff_tool, &mut page) {
+                            difftool = Some(i);
+                        }
                     });
                 }
             },
@@ -1043,6 +1127,14 @@ impl HistoryWindow {
             self.tab = page;
             ui.ctx().request_repaint();
         }
+        if menu_opened {
+            self.check_diff_tool();
+        }
+        if let Some(i) = difftool {
+            self.selected = Some(i);
+            self.open_with_diff_tool();
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -1052,14 +1144,21 @@ impl Drop for HistoryWindow {
     }
 }
 
+fn send_configured(tools: &Sender<ToolEvent>, runner: &GitRunner) {
+    // Unknown is left to the run itself, which says why it cannot.
+    let is = diff_tool_configured(runner).unwrap_or(true);
+    let _ = tools.send(ToolEvent::Configured(is));
+}
+
 /// The context menu of a row (`FileHistoryContextMenu`). The pages of this window show the
-/// commit; `tabs` are those the selected one offers.
+/// commit; `tabs` are those the selected one offers. `true` for "Open with difftool".
 fn row_menu(
     ui: &mut Ui,
     rev: &Revision,
     tabs: &[(HistoryTab, Icon, &'static str)],
+    diff_tool: Option<bool>,
     page: &mut Option<HistoryTab>,
-) {
+) -> bool {
     copy_menu::revision_submenu(ui, rev, &full_message(rev));
     menu_separator(ui);
     for (tab, icon, text) in [
@@ -1078,7 +1177,15 @@ fn row_menu(
         }
     }
     menu_separator(ui);
-    menu_item(ui, None, tr("Open with difftool"), Some("F3"), false);
+    let offered = diff_tool != Some(false);
+    let response = menu_item(ui, None, tr("Open with difftool"), Some("F3"), offered);
+    if !offered {
+        response.on_hover_text(tr(NO_DIFF_TOOL));
+    } else if response.clicked() {
+        ui.close();
+        return true;
+    }
+    false
 }
 
 /// How a row is to be drawn.

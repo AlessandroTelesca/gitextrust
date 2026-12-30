@@ -2,10 +2,12 @@
 //! editing `info/sparse-checkout`. The git work is `gitext_git`'s `sparse` module; the owner runs
 //! what [`SparseWindow::show`] asks to be saved.
 
+use std::path::PathBuf;
+
 use egui::{Context, Key, Modifiers, ScrollArea, TextEdit, Ui, vec2};
 use gitext_git::{
     GitRunner, SparseChange, SparseCheckout, SparseWarning, TextFormat, read_text_file,
-    sparse_checkout, sparse_warning,
+    skip_worktree_present, sparse_checkout, sparse_warning,
 };
 use gitext_i18n::{tr, trf};
 use gitext_ui::theme::{metrics, palette};
@@ -22,6 +24,8 @@ const RULES_HINT: &str = "The rules have the same format as the \u{201c}.gitigno
                           exclamation mark \u{201c}!\u{201d}.\n\u{201c}#\u{201d} comments a line. \
                           This is only a filter, so it cannot change the structure like pulling \
                           up a deep subfolder to the first level.";
+/// As many of the files that lose their mark are named.
+const NAMED: usize = 200;
 
 /// A question that lies over the window.
 enum Ask {
@@ -33,6 +37,8 @@ enum Ask {
     LeftOut { empty: bool },
     /// Turned on with no rule at all.
     RemovesEverything,
+    /// Turned on while these files are marked skip-worktree.
+    DropsMarks(Vec<PathBuf>),
 }
 
 /// What a frame of the window asks of its owner.
@@ -124,6 +130,25 @@ impl SparseWindow {
                 return SparseOutcome::Open;
             }
         };
+        if change.enabled && !self.current.enabled {
+            match skip_worktree_present(&self.runner) {
+                Ok(files) if !files.is_empty() => {
+                    self.ask = Some(Ask::DropsMarks(files));
+                    self.pending = Some(change);
+                    return SparseOutcome::Open;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    return SparseOutcome::Open;
+                }
+            }
+        }
+        self.ask_about_rules(change)
+    }
+
+    /// Ask what there is to ask about the rules, else hand `change` out.
+    fn ask_about_rules(&mut self, change: SparseChange) -> SparseOutcome {
         self.ask = match sparse_warning(&self.current, &change) {
             None => return SparseOutcome::Save(self.current.clone(), change),
             Some(SparseWarning::RulesLeftOut { empty }) => Some(Ask::LeftOut { empty }),
@@ -308,6 +333,28 @@ impl SparseWindow {
                 &yes_no,
                 1,
             ),
+            Ask::DropsMarks(files) => {
+                let mut list: Vec<String> = files
+                    .iter()
+                    .take(NAMED)
+                    .map(|f| f.display().to_string())
+                    .collect();
+                if files.len() > NAMED {
+                    list.push(trf("... and {0} more", &[&(files.len() - NAMED)]));
+                }
+                (
+                    tr(TITLE),
+                    trf(
+                        "Turning sparse checkout on makes Git drop the skip-worktree mark of \
+                         these files. Their local changes will show up as changes again:\n\n{0}\n\n\
+                         Do you want to continue?",
+                        &[&list.join("\n")],
+                    ),
+                    Icon::Warning,
+                    &[(tr("Yes"), true), (tr("Cancel"), true)],
+                    1,
+                )
+            }
         };
         let Some(answer) = dialogs::choose(ctx, title, &text, icon, None, buttons, default) else {
             return SparseOutcome::Open;
@@ -335,6 +382,10 @@ impl SparseWindow {
                 self.reload();
                 SparseOutcome::Open
             }
+            (Some(Ask::DropsMarks(_)), Some(0)) => match self.pending.take() {
+                Some(change) => self.ask_about_rules(change),
+                None => SparseOutcome::Open,
+            },
             (Some(Ask::LeftOut { .. }), Some(at)) => match self.pending.take() {
                 Some(mut change) => {
                     change.restore_all = at == 0;

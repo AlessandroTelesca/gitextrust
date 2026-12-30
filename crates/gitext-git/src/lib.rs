@@ -242,8 +242,8 @@ pub use maintenance::{
 };
 pub use merge::{MergeOptions, merge};
 pub use mergetool::{
-    MergeTool, MergeToolConfig, MergeToolResult, list_merge_tools, merge_tool_config,
-    run_merge_tool,
+    MergeTool, MergeToolConfig, MergeToolResult, diff_tool_configured, list_merge_tools,
+    merge_tool_config, run_diff_tool, run_merge_tool,
 };
 pub use object_id::{ObjectFormat, ObjectId, ParseObjectIdError};
 pub use partial::{
@@ -272,7 +272,7 @@ pub use remote::{
     PushOptions, PushResult, PushStatus, PushedRef, RejectReason, Remote, RemoteContext,
     RemoteHead, RemoteResult, TagMode, Unfinished, ahead_behind, delete_remote_branch, fetch,
     list_remotes, prune_remote, pull, push, push_branches, push_destination_heads,
-    redact_passwords, unfinished,
+    redact_passwords, unfinished, upstream_was_removed,
 };
 pub use remote_config::{
     BranchUpstream, RemoteConfig, add_remote, branch_upstreams, configured_remotes,
@@ -298,8 +298,8 @@ pub use sequencer::{
 };
 pub use settled::{SETTLE_TIME, StampedCache, config_stamp, settled_stamp};
 pub use sparse::{
-    SparseChange, SparseCheckout, SparseWarning, save_sparse_checkout, sparse_checkout,
-    sparse_warning,
+    SparseChange, SparseCheckout, SparseWarning, save_sparse_checkout, skip_worktree_present,
+    sparse_checkout, sparse_warning,
 };
 pub use stash::{
     AppliedStash, SaveStash, SavedStash, Stash, StashFile, apply_stash, clear_stashes, drop_stash,

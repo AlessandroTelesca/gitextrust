@@ -196,6 +196,8 @@ pub(crate) struct Ops {
     tools: Tools,
     /// The repository of the last command.
     target: Option<Target>,
+    /// `AppOptions::git_env`.
+    pub(crate) git_env: Vec<(String, std::ffi::OsString)>,
 }
 
 impl Ops {
@@ -210,6 +212,7 @@ impl Ops {
             tools: Tools::new(config_dir),
             conflicts: None,
             target: None,
+            git_env: Vec::new(),
         }
     }
 
@@ -297,8 +300,12 @@ impl Ops {
             return Outcome::default();
         }
         let wake_ctx = ctx.clone();
+        let env = self.git_env.iter();
+        let runner = env.fold(repo.info.runner(), |git, (key, value)| {
+            git.with_env(key, value)
+        });
         self.target = Some(Target {
-            runner: repo.info.runner(),
+            runner,
             work_tree: repo.root(),
             wake: Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT)),
         });

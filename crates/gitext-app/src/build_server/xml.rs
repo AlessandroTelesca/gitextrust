@@ -39,9 +39,11 @@ fn unescape(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
+        // No entity is longer: what a server sends is not searched for its end.
         let entity = rest
-            .find(';')
-            .filter(|&end| end <= 10)
+            .bytes()
+            .take(11)
+            .position(|b| b == b';')
             .map(|end| (&rest[1..end], end));
         let found = entity.and_then(|(name, end)| {
             let c = match name {
@@ -141,9 +143,10 @@ pub(crate) fn parse(text: &str) -> Option<Element> {
         } else if let Some(after) = rest.strip_prefix("<!") {
             // A document type, perhaps with declarations of its own in brackets.
             let close = after.find('>')?;
-            rest = match after.find('[').filter(|&open| open < close) {
-                Some(_) => after.split_once("]>")?.1,
-                None => &after[close + 1..],
+            rest = if after[..close].contains('[') {
+                after.split_once("]>")?.1
+            } else {
+                &after[close + 1..]
             };
         } else {
             let end = tag_end(rest)?;
@@ -196,6 +199,21 @@ mod tests {
         assert_eq!(a.all("b").count(), 2);
         assert_eq!(a.children[1].attr("y"), Some("AB"));
         assert_eq!(a.children[1].text, "t &unknown; <&>");
+    }
+
+    #[test]
+    fn a_large_answer_takes_time_in_proportion() {
+        let start = std::time::Instant::now();
+        let many = 1 << 20;
+        let text = format!("<a>{}</a>", "&".repeat(many));
+        assert_eq!(parse(&text).map(|a| a.text.len()), Some(many));
+        let types = format!("{}<a/>", "<!x>".repeat(many / 2));
+        assert!(parse(&types).is_some());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

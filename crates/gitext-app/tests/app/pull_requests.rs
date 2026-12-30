@@ -90,9 +90,16 @@ impl World {
     }
 
     fn app(&self, api: &str, fake: &Fake) -> App {
+        self.app_in(api, fake, Vec::new())
+    }
+
+    /// [`Self::app`] with more environment for git.
+    fn app_in(&self, api: &str, fake: &Fake, env: Vec<(String, std::ffi::OsString)>) -> App {
         let global = self.setup.root.join("gitconfig");
+        let mut git_env = vec![("GIT_CONFIG_GLOBAL".to_owned(), global.into())];
+        git_env.extend(env);
         let mut app = GitExtApp::with_options(AppOptions {
-            git_env: vec![("GIT_CONFIG_GLOBAL".into(), global.into())],
+            git_env,
             desktop: Desktop::of(fake.clone()),
             ..options(Some(&self.setup.conf), Some(&self.local))
         });
@@ -356,7 +363,8 @@ fn a_pull_request_is_fetched_and_checked_out_from_its_authors_remote() {
     let world = World::new("pr-fetch", true);
     let server = Server::new(pulls(world.diff.clone()));
     let fake = Fake::default();
-    let mut h = world.app(&server.url, &fake);
+    // git speaks German: what it refuses is told apart all the same.
+    let mut h = world.app_in(&server.url, &fake, german_git());
     let local = world.local.clone();
     let tip = |name: &str| run(&local, &["rev-parse", "--verify", name]);
 

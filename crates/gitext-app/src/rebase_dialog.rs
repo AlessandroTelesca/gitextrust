@@ -686,6 +686,12 @@ impl OldTip {
         Some(Self { branch, id })
     }
 
+    /// The branch (`None`: a detached HEAD), if it is still where it was.
+    pub(crate) fn unmoved(&self, runner: &GitRunner) -> Option<Option<String>> {
+        let now = resolve_branch(runner, self.branch.as_deref().unwrap_or("HEAD"))?;
+        (now == self.id).then(|| self.branch.clone())
+    }
+
     /// What is said once the rebase is done; `None` if nothing moved.
     pub(crate) fn report(&self, runner: &GitRunner) -> Option<String> {
         let now = resolve_branch(runner, self.branch.as_deref().unwrap_or("HEAD"))?;

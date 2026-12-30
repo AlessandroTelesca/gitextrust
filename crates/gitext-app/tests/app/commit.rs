@@ -876,3 +876,47 @@ fn the_commit_dialog_reads_again_when_it_gets_the_focus_back() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_small_commit_window_does_not_write_the_committer_over_the_branches() {
+    let dir = make_commit_repo("commit-status");
+    let name = "Augusta Ada King, Countess of Lovelace";
+    run(&dir, &["config", "user.name", name]);
+    run(
+        &dir,
+        &["config", "user.email", "augusta.ada.king@example.com"],
+    );
+    run(
+        &dir,
+        &["checkout", "-q", "-b", "feature/a-branch-with-a-long-name"],
+    );
+    let mut h = open_app(&dir);
+    h.set_size(egui::vec2(480.0, 320.0));
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+    wait_for(&mut h, "the committer", |h| {
+        h.query_by_label_contains("Countess").is_some()
+    });
+    h.run();
+    let committer = h.get_by_label_contains("Countess").rect();
+    // The status bar, not the browse window behind it, which names the branch too.
+    let arrow = h.get_by_label("→").rect();
+    let on_the_bar = |part: &str| {
+        let found = h.query_all_by_label_contains(part).map(|n| n.rect());
+        let mut found = found.filter(|r| (r.center().y - arrow.center().y).abs() < 4.0);
+        found.next().expect(part)
+    };
+    let right = [
+        on_the_bar("a-branch-with"),
+        arrow,
+        on_the_bar("(remote not"),
+        on_the_bar("Staged 0/"),
+    ];
+    for other in right {
+        assert!(committer.right() <= other.left(), "{committer:?} {other:?}");
+    }
+    assert!(committer.left() >= 0.0 && committer.width() >= 40.0);
+    let col = on_the_bar("Col 1");
+    assert!(col.right() <= 480.0, "{col:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

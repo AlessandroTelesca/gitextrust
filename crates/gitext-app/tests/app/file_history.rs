@@ -248,11 +248,12 @@ fn a_file_history_row_has_a_menu_to_copy_and_to_show_the_commit() {
         h.step();
     };
     open_menu(&mut h);
-    assert!(
-        h.get_by_role_and_label(Role::MenuItem, "Open with difftool")
-            .accesskit_node()
-            .is_disabled()
-    );
+    let difftool = h.get_by_role_and_label(Role::MenuItem, "Open with difftool");
+    assert!(difftool.accesskit_node().is_disabled());
+    // It says why.
+    difftool.hover();
+    let why = "You should configure a diff tool to show file diff in external program.";
+    wait_for(&mut h, "the reason", |h| h.query_by_label(why).is_some());
     click(&mut h, Role::MenuItem, "Blame");
     wait_in_window(&mut h, Role::Label, &blame_label(1, false));
 
@@ -493,5 +494,55 @@ fn diff_contains_keeps_the_commits_that_changed_a_matching_line() {
         &["Append delta", "Rename notes", "Change bravo", "Add notes"],
     );
     search(&mut h, "^delta$", &["Append delta"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_with_difftool_shows_what_the_commit_did_to_the_file() {
+    let (mut h, dir) = open_history_fixture("history-difftool");
+    // A diff tool that keeps what it was shown; the right side appears last, and whole.
+    let shown = dir.join(".git/shown");
+    let cmd = format!(
+        "cat \"$LOCAL\" > '{0}-left'; cat \"$REMOTE\" > '{0}-tmp'; mv '{0}-tmp' '{0}-right'",
+        shown.display()
+    );
+    let config = |key: &str, value: &str| {
+        git(&dir, NOTES_DATES[3].0, &["config", key, value]);
+    };
+    config("diff.tool", "record");
+    config("difftool.record.cmd", &cmd);
+    click(&mut h, Role::Tab, "Diff");
+    row(&h, "Append delta").click();
+    h.step();
+    pick_from_menu(&mut h, Role::ListItem, JOURNAL, "File history");
+    wait_in_window(&mut h, Role::Row, "Add notes");
+
+    let sides = |h: &mut Harness<'_, GitExtApp>| {
+        let [left, right] = ["left", "right"].map(|side| dir.join(format!(".git/shown-{side}")));
+        wait_for(h, "the diff tool", |_| right.exists());
+        let read = [&left, &right].map(|p| std::fs::read_to_string(p).unwrap());
+        for p in [left, right] {
+            std::fs::remove_file(p).unwrap();
+        }
+        read
+    };
+    let pick = |h: &mut Harness<'_, GitExtApp>, subject: &str| {
+        in_window(h, Role::Row, subject).unwrap().click_secondary();
+        h.step();
+        h.step();
+        click(h, Role::MenuItem, "Open with difftool");
+    };
+    let first = "alpha\nbravo\ncharlie\necho\nfoxtrot\n";
+    let changed = "alpha\nBRAVO\ncharlie\necho\nfoxtrot\n";
+    pick(&mut h, "Change bravo");
+    assert_eq!(sides(&mut h), [first, changed]);
+    // The rename: the old name on the left, not a new file.
+    pick(&mut h, "Rename notes");
+    assert_eq!(sides(&mut h), [changed, changed]);
+    // F3, on the first commit of all: it added the file.
+    click_in_window(&mut h, Role::Row, "Add notes");
+    h.key_press(Key::F3);
+    h.step();
+    assert_eq!(sides(&mut h), ["", first]);
     let _ = std::fs::remove_dir_all(dir);
 }

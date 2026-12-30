@@ -20,7 +20,7 @@ use gitext_git::{
     ObjectId, ProgressEvent, PullMode, PullOptions, PushOptions, PushResult, PushStatus, PushedRef,
     RecurseSubmodules, RejectReason, Remote, RemoteContext, StatusOptions, TagMode, Unfinished,
     fetch, list_branches, list_remotes, prune_remote, pull, push, push_branches,
-    push_destination_heads, redact_passwords, status, unfinished,
+    push_destination_heads, redact_passwords, status, unfinished, upstream_was_removed,
 };
 use gitext_ui::Icon;
 
@@ -790,7 +790,7 @@ impl JobRunner {
                     status(runner, &StatusOptions::default()).is_ok_and(|s| s.has_conflicts());
                 let result = result?;
                 done.success = result.success();
-                done.upstream_removed = !done.success && result.upstream_was_removed();
+                done.upstream_removed = upstream_was_removed(runner, &options.remote, &result);
             }
             Job::Push(PushPlan {
                 what: PushWhat::Multiple(branches),
@@ -988,6 +988,8 @@ pub(crate) struct RemoteOps {
     /// github.com and the Enterprise servers, for "Create pull request after push"; empty where
     /// no window for it can be opened (the commit window).
     pub(crate) github_hosts: Vec<String>,
+    /// `AppOptions::git_env`.
+    pub(crate) git_env: Vec<(String, std::ffi::OsString)>,
     /// The fetches, pulls and pushes, with their process window.
     pub(crate) runner: CommandRunner<Done>,
 }
@@ -1011,6 +1013,7 @@ impl RemoteOps {
             opened: 0,
             config_dir,
             prefs,
+            git_env: Vec::new(),
             github_hosts: Vec::new(),
             runner: CommandRunner::new(),
         }
@@ -1097,7 +1100,11 @@ impl RemoteOps {
     ) -> Outcome {
         let wake_ctx = ctx.clone();
         let wake: Wake = Arc::new(move || wake_ctx.request_repaint_of(ViewportId::ROOT));
-        let out = self.run_on(repo.info.runner(), repo.root(), wake, command);
+        let env = self.git_env.iter();
+        let runner = env.fold(repo.info.runner(), |git, (key, value)| {
+            git.with_env(key, value)
+        });
+        let out = self.run_on(runner, repo.root(), wake, command);
         ctx.request_repaint();
         out
     }

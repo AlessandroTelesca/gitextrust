@@ -594,6 +594,51 @@ fn sparse_checkout_is_turned_on_and_off_and_keeps_changed_files() {
     assert!(!has(&h, Role::Link, "Disable for this repository"));
 }
 
+#[test]
+fn turning_sparse_checkout_on_asks_before_skip_worktree_marks_are_lost() {
+    let dir = make_commit_repo("sparse-marks");
+    std::fs::write(dir.join("local.cfg"), "shared\n").unwrap();
+    std::fs::write(dir.join("absent.cfg"), "shared\n").unwrap();
+    run(&dir, &["add", "-A"]);
+    run(&dir, &["commit", "-q", "-m", "Settings"]);
+    run(
+        &dir,
+        &["update-index", "--skip-worktree", "local.cfg", "absent.cfg"],
+    );
+    std::fs::write(dir.join("local.cfg"), "mine\n").unwrap();
+    std::fs::remove_file(dir.join("absent.cfg")).unwrap();
+    let marked = || run(&dir, &["ls-files", "-v", "local.cfg"]) == "S local.cfg";
+    let mut h = open_app(&dir);
+
+    repository(&mut h, "Sparse Working Copy");
+    click(&mut h, Role::Button, "Enable");
+    set_content(&mut h, "Sparse rules", "/*\n");
+    answer(&mut h, "Save");
+    // Only the files that are there lose their mark.
+    says(&mut h, "these files");
+    says(&mut h, "local.cfg");
+    assert!(!said(&h, "absent.cfg"));
+    answer(&mut h, "Cancel");
+    manage_settle(&mut h);
+    assert!(marked());
+    let setting = Command::new("git")
+        .args(["config", "core.sparsecheckout"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(setting.stdout.is_empty(), "nothing was written");
+
+    answer(&mut h, "Save");
+    says(&mut h, "these files");
+    answer(&mut h, "Yes");
+    wait_until(&mut h, "the setting", |_| {
+        std::fs::read_to_string(dir.join(".git/config")).is_ok_and(|c| c.contains("sparsecheckout"))
+    });
+    manage_settle(&mut h);
+    assert_eq!(read(dir.join("local.cfg")), "mine\n");
+    close_process(&mut h);
+}
+
 // -------------------------------------------------------------------------------------------------
 // Maintenance
 // -------------------------------------------------------------------------------------------------

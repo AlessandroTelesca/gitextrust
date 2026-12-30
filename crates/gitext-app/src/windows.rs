@@ -313,7 +313,7 @@ impl FileWindow {
             .frame(frame)
             .show(ui, |ui| match &mut self.page {
                 Page::Blame(b) => b.show(ui, &mut self.loader),
-                Page::History(h) => h.show(ui, &mut self.loader),
+                Page::History(h) => h.show(ui, &mut self.loader, keys),
                 Page::Commit(c) => commit_view::show(ui, c, keys),
                 Page::Stash(s) => stash_view::show(ui, s, &mut self.loader, keys),
                 Page::Log(l) => l.show(ui, keys),

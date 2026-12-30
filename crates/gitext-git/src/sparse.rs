@@ -11,6 +11,10 @@
 //! sparse checkout is turned off, the files come back *before* the setting is removed: git
 //! restores nothing once it is off.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+
 use crate::discover::require_work_tree;
 use crate::error::Result;
 use crate::progress::ProgressEvent;
@@ -73,6 +77,26 @@ pub fn sparse_checkout(runner: &GitRunner) -> Result<SparseCheckout> {
         enabled: out.stdout_lossy().trim() == "true",
         rules: read_text_file(path)?,
     })
+}
+
+/// The files marked skip-worktree (`git update-index --skip-worktree`) that are there.
+///
+/// git takes the mark off these as soon as sparse checkout is on, and putting it back does not
+/// hold: ask before turning it on.
+pub fn skip_worktree_present(runner: &GitRunner) -> Result<Vec<PathBuf>> {
+    let out = runner.run_ok(["ls-files", "-v", "-z"])?;
+    Ok(out
+        .stdout
+        .split(|&b| b == 0)
+        // `s`: assumed unchanged as well.
+        .filter_map(|entry| {
+            entry
+                .strip_prefix(b"S ")
+                .or_else(|| entry.strip_prefix(b"s "))
+        })
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+        .filter(|path| runner.cwd().join(path).symlink_metadata().is_ok())
+        .collect())
 }
 
 /// The lines that are patterns: not empty and not a comment, trimmed.

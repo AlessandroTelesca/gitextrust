@@ -504,7 +504,7 @@ impl DeleteWindow {
                     cell(ui, WIDTHS[0], |ui| {
                         ui.checkbox(&mut row.ticked, &row.branch.name);
                         if !row.branch.merged {
-                            ui.colored_label(palette().ref_remote_branch, "(unmerged)");
+                            ui.colored_label(palette().ref_remote_branch, tr("(unmerged)"));
                         }
                     });
                     let date = fmt::full_date(row.branch.date);
