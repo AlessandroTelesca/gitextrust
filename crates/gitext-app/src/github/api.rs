@@ -3,7 +3,11 @@
 //! What GitHub sends is text of anybody: it is shown as text only, without control characters,
 //! and names and addresses are checked before they are used for anything else.
 
+mod pulls;
+
 use serde_json::{Value, json};
+
+pub(crate) use pulls::{Discussion, Entry, NewPullRequest, PullRequest};
 
 use super::remotes::{self, GITHUB, Slug};
 use crate::fmt;
@@ -90,6 +94,8 @@ pub(crate) struct Repository {
     pub(crate) forks: u64,
     pub(crate) description: String,
     pub(crate) homepage: String,
+    /// The branch a clone checks out; empty if the server did not say.
+    pub(crate) default_branch: String,
     clone_url: String,
     ssh_url: String,
     /// The repository it was forked from.
@@ -114,6 +120,7 @@ impl Repository {
             forks: value["forks_count"].as_u64().unwrap_or_default(),
             description: line(&value["description"]),
             homepage: line(&value["homepage"]),
+            default_branch: line(&value["default_branch"]),
             clone_url: line(&value["clone_url"]),
             ssh_url: line(&value["ssh_url"]),
             parent: Self::read(&value["parent"], host).map(Box::new),
@@ -215,6 +222,11 @@ impl Api {
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, Failure> {
         let answer = self.answer(self.client(JSON)?.post(path, body))?;
+        json_of(&answer)
+    }
+
+    fn patch(&self, path: &str, body: &Value) -> Result<Value, Failure> {
+        let answer = self.answer(self.client(JSON)?.patch(path, body))?;
         json_of(&answer)
     }
 

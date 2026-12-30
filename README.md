@@ -47,8 +47,7 @@ This is still not the whole of Git Extensions. The menus and toolbar follow it. 
 others:
 
 - the other plugins (build servers) and translations
-- pull requests (also the push dialog's "Create pull request after push"), "Add upstream remote" for a repository that is already there, and the build status
-  of commits
+- the build status of commits
 
 ## What works today
 
@@ -360,7 +359,21 @@ settings dialog. The settings are the same for every repository and are kept in
 **Fork/Clone repository...** in the GitHub menu lists your repositories, searches GitHub or lists
 those of a user, forks one, and clones it over ssh or https, adding the repository it was forked from
 as a second remote. It works with github.com and with the GitHub Enterprise hosts named on the
-plugin's page of the settings. Nothing is asked of GitHub before you open the window.
+plugin's page of the settings. Nothing is asked of GitHub before you open a window or pick one of
+these entries.
+
+For a repository that has a remote on GitHub, the same menu offers:
+
+- **View pull requests...**: the open pull requests of a remote's repository, each with its diff and
+  its discussion (shown as plain text; no HTML is rendered and no image is loaded). You can comment,
+  close the pull request, fetch it into the local branch `pr/n<number>_<branch>`, or add the author's
+  repository as a remote and check the branch out from it. A local branch with commits of its own is
+  never overwritten.
+- **Create pull requests...**: from a branch of your repository to another remote's repository, with
+  the title taken from the newest commit and the text from `.github/PULL_REQUEST_TEMPLATE.md`. The
+  push dialog's **Create pull request after push** (under *Show options*) opens it after a push.
+- **Add upstream remote**: adds the repository yours was forked from as the remote `upstream` and
+  fetches it.
 
 The access token comes from git's credential helpers (`git credential fill`); the program stores
 none itself. A token you type in is handed to the helper if you say so, and is otherwise kept only

@@ -43,6 +43,23 @@ pub(crate) fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// A branch name from a server that may be put into a refspec or shown in a box: what
+/// `git check-ref-format --branch` takes, and nothing that reads as an option or a full ref.
+pub(crate) fn valid_branch(name: &str) -> bool {
+    let bad =
+        |c: char| c.is_control() || matches!(c, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\');
+    !matches!(name, "" | "@" | "HEAD")
+        && !name.starts_with(['-', '+'])
+        && !name.starts_with("refs/")
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.contains(bad)
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
 /// `url` as scheme (`ssh` for the `user@host:path` form), host with port, and path.
 fn split(url: &str) -> Option<(String, &str, &str)> {
     if let Some((scheme, rest)) = url.split_once("://") {
@@ -245,6 +262,42 @@ mod tests {
             "--upload-pack=x:me/repo",
         ] {
             assert_eq!(clone_url(bad, &of), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn branch_names_of_the_server_are_checked() {
+        for good in ["main", "feature/x-1", "a@b", "ümlaut", "x{y}", "v1.2"] {
+            assert!(valid_branch(good), "{good}");
+        }
+        for bad in [
+            "",
+            "@",
+            "HEAD",
+            "-d",
+            "+main",
+            "refs/heads/x",
+            "a..b",
+            "a b",
+            "a:b",
+            "a~1",
+            "a^",
+            "a?",
+            "a*",
+            "a[0]",
+            "a\\b",
+            "a@{1}",
+            "a.",
+            "/a",
+            "a/",
+            "a//b",
+            ".a",
+            "a/.b",
+            "a.lock",
+            "a.lock/b",
+            "a\u{7}",
+        ] {
+            assert!(!valid_branch(bad), "{bad}");
         }
     }
 

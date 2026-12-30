@@ -16,29 +16,30 @@ use gitext_app::{AppOptions, GitExtApp};
 use crate::external::Fake;
 use crate::support::*;
 
-type App = Harness<'static, GitExtApp>;
+pub(crate) type App = Harness<'static, GitExtApp>;
 
 const ITEM: &str = "Fork/Clone repository...";
 const SIGNED_IN: &str = "Signed in to github.com as octo.";
-const PLANTED: &str = "ghp_planted0123456789SECRET";
+pub(crate) const PLANTED: &str = "ghp_planted0123456789SECRET";
 const TYPED: &str = "ghp_typed9876543210SECRET";
 
 #[derive(Clone, Debug)]
-struct Request {
+pub(crate) struct Request {
     /// `GET /user`.
-    line: String,
-    authorization: String,
+    pub(crate) line: String,
+    pub(crate) authorization: String,
+    pub(crate) accept: String,
     version: String,
-    body: String,
+    pub(crate) body: String,
 }
 
-struct Answer {
-    status: u16,
-    headers: &'static str,
-    body: String,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) headers: &'static str,
+    pub(crate) body: String,
 }
 
-fn ok(body: impl Into<String>) -> Answer {
+pub(crate) fn ok(body: impl Into<String>) -> Answer {
     Answer {
         status: 200,
         headers: "",
@@ -46,7 +47,7 @@ fn ok(body: impl Into<String>) -> Answer {
     }
 }
 
-fn refuse(status: u16, headers: &'static str, body: &str) -> Answer {
+pub(crate) fn refuse(status: u16, headers: &'static str, body: &str) -> Answer {
     Answer {
         status,
         headers,
@@ -54,44 +55,49 @@ fn refuse(status: u16, headers: &'static str, body: &str) -> Answer {
     }
 }
 
-struct Server {
-    url: String,
+pub(crate) struct Server {
+    pub(crate) url: String,
     requests: Arc<Mutex<Vec<Request>>>,
 }
 
 impl Server {
-    fn new(route: impl Fn(&Request) -> Answer + Send + 'static) -> Self {
+    /// Each connection has a thread of its own, so a route may hold one up.
+    pub(crate) fn new(route: impl Fn(&Request) -> Answer + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
+        let route = Arc::new(route);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
-                let Some(request) = receive(&mut stream) else {
-                    continue;
-                };
-                seen.lock().unwrap().push(request.clone());
-                let answer = route(&request);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {} X\r\n{}content-length: {}\r\nconnection: close\r\n\r\n{}",
-                    answer.status,
-                    answer.headers,
-                    answer.body.len(),
-                    answer.body
-                );
+                let (route, seen) = (Arc::clone(&route), Arc::clone(&seen));
+                std::thread::spawn(move || {
+                    let Some(request) = receive(&mut stream) else {
+                        return;
+                    };
+                    seen.lock().unwrap().push(request.clone());
+                    let answer = route(&request);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {} X\r\n{}content-length: {}\r\nconnection: close\r\n\r\n{}",
+                        answer.status,
+                        answer.headers,
+                        answer.body.len(),
+                        answer.body
+                    );
+                });
             }
         });
         Self { url, requests }
     }
 
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let requests = self.requests.lock().unwrap();
         requests.iter().map(|r| r.line.clone()).collect()
     }
 
-    fn request(&self, line: &str) -> Request {
+    pub(crate) fn request(&self, line: &str) -> Request {
         let requests = self.requests.lock().unwrap();
         let found = requests.iter().find(|r| r.line == line);
         found.cloned().unwrap_or_else(|| panic!("no {line}"))
@@ -117,6 +123,7 @@ fn receive(stream: &mut TcpStream) -> Option<Request> {
                 return Some(Request {
                     line: first.rsplit_once(' ')?.0.to_owned(),
                     authorization: header("authorization"),
+                    accept: header("accept"),
                     version: header("x-github-api-version"),
                     body: body.to_owned(),
                 });
@@ -130,7 +137,7 @@ fn receive(stream: &mut TcpStream) -> Option<Request> {
 }
 
 /// A repository as GitHub describes it.
-fn repository(owner: &str, name: &str, fork: bool, parent: Option<&str>) -> String {
+pub(crate) fn repository(owner: &str, name: &str, fork: bool, parent: Option<&str>) -> String {
     let parent = parent.map_or_else(String::new, |of| {
         format!(r#","parent":{}"#, repository(of, name, false, None))
     });
@@ -165,13 +172,13 @@ fn github(good: &'static [&'static str]) -> impl Fn(&Request) -> Answer + Send +
 }
 
 /// The test's own git configuration, repositories and folders.
-struct Setup {
-    root: PathBuf,
-    conf: PathBuf,
+pub(crate) struct Setup {
+    pub(crate) root: PathBuf,
+    pub(crate) conf: PathBuf,
 }
 
 impl Setup {
-    fn new(name: &str, helper: bool, token: Option<&str>) -> Self {
+    pub(crate) fn new(name: &str, helper: bool, token: Option<&str>) -> Self {
         let root = temp_dir(name);
         let script = r#"dir=$(dirname "$0")
 input=$(cat)
@@ -217,7 +224,7 @@ fi
     }
 
     /// What the credential helper was given with `action`.
-    fn helper_log(&self, action: &str) -> String {
+    pub(crate) fn helper_log(&self, action: &str) -> String {
         std::fs::read_to_string(self.root.join(format!("{action}.log"))).unwrap_or_default()
     }
 
@@ -242,7 +249,7 @@ fn open_window(h: &mut App) {
 }
 
 /// Every text of the window and every line of the command log: none says `secret`.
-fn assert_unseen(h: &App, secret: &str) {
+pub(crate) fn assert_unseen(h: &App, secret: &str) {
     for node in h.query_all(egui_kittest::kittest::by()) {
         let node = node.accesskit_node();
         for text in [node.label(), node.value()].into_iter().flatten() {
@@ -256,7 +263,7 @@ fn assert_unseen(h: &App, secret: &str) {
 }
 
 /// No file below `dir` holds `secret`, but the helper's own.
-fn assert_unsaved(dir: &Path, secret: &str) {
+pub(crate) fn assert_unsaved(dir: &Path, secret: &str) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {

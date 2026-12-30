@@ -89,6 +89,8 @@ pub(crate) struct PushDialog {
     force_with_lease: bool,
     force: bool,
     replace_tracking: bool,
+    /// "Create pull request after push".
+    create_pull_request: bool,
     recurse_submodules: RecurseSubmodules,
     tag: String,
     force_tags: bool,
@@ -616,6 +618,7 @@ impl PushDialog {
             force_with_lease: false,
             force: false,
             replace_tracking: false,
+            create_pull_request: false,
             recurse_submodules: RecurseSubmodules::Check,
             tag: String::new(),
             force_tags: false,
@@ -906,6 +909,13 @@ impl PushDialog {
                 .labelled_by(label.id);
         });
         ui.checkbox(&mut self.replace_tracking, "Replace tracking reference");
+        if let Some(on_github) = self.data.on_github {
+            ui.add_enabled_ui(on_github, |ui| {
+                let text = "Create pull request after push";
+                ui.checkbox(&mut self.create_pull_request, text)
+                    .on_disabled_hover_text("No remote of this repository is on GitHub.");
+            });
+        }
         entered
     }
 
@@ -1021,6 +1031,9 @@ impl PushDialog {
             delete_answered: false,
             retried: false,
             recurse_submodules: self.recurse_submodules,
+            create_pull_request: self.tab == PushTab::Branch
+                && self.create_pull_request
+                && self.data.on_github == Some(true),
         })
     }
 }

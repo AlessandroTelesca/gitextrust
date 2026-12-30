@@ -59,6 +59,8 @@ mod plugin_analysis;
 mod plugins;
 #[path = "app/process.rs"]
 mod process;
+#[path = "app/pull_requests.rs"]
+mod pull_requests;
 #[path = "app/push.rs"]
 mod push;
 #[path = "app/push_multiple.rs"]

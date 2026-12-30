@@ -54,7 +54,89 @@ impl Entry {
     }
 }
 
-type Read = Result<Vec<Entry>, String>;
+type Read = Result<PatchFiles, String>;
+
+/// The files of a patch and the diff of the chosen one, for this window and for pull requests.
+#[derive(Default)]
+pub(crate) struct PatchFiles {
+    entries: Vec<Entry>,
+    selected: usize,
+    scroll: ListScroll,
+    diff: DiffViewState,
+}
+
+impl PatchFiles {
+    /// Builds the diffs: best done on the thread that read the patch.
+    pub(crate) fn new(document: PatchDocument) -> Self {
+        Self {
+            entries: document.files.into_iter().map(Entry::new).collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The list of files, `height` high, above the diff that takes the rest. `id` names the
+    /// list among others.
+    pub(crate) fn show(&mut self, ui: &mut Ui, id: &'static str, height: f32) {
+        let columns = [
+            column("Filename", 0.0),
+            column("Change", 90.0),
+            column("Type", 70.0),
+        ];
+        let entries = &self.entries;
+        let selected = self.selected;
+        let response = table::show(
+            ui,
+            id,
+            &columns,
+            entries.len(),
+            height,
+            Some(selected),
+            &mut self.scroll,
+            |at| {
+                let entry = &entries[at];
+                Row {
+                    cells: vec![
+                        Cow::Borrowed(&entry.name),
+                        Cow::Borrowed(entry.change),
+                        Cow::Borrowed(entry.kind),
+                    ],
+                    label: entry.name.clone(),
+                    selected: at == selected,
+                    icon: None,
+                }
+            },
+            None,
+        );
+        if let Some(at) = response.clicked.map(|c| c.0).or(response.moved) {
+            self.selected = at;
+        }
+        ui.add_space(4.0);
+        match self.entries.get(self.selected) {
+            Some(Entry {
+                document: Some(document),
+                ..
+            }) => {
+                let diff_id = (id, "diff", self.selected);
+                let diff = &mut self.diff;
+                let builder = UiBuilder::new()
+                    .id_salt((id, "diff_area"))
+                    .accessibility_role(Role::Group)
+                    .accessibility_label("Selected diff");
+                ui.scope_builder(builder, |ui| {
+                    DiffView::new(document).id_salt(diff_id).show(ui, diff);
+                });
+            }
+            Some(entry) => {
+                show_message(ui, &ViewMessage::Binary(entry.name.clone()));
+            }
+            None => {}
+        }
+    }
+}
 
 pub(crate) struct PatchView {
     base: PathBuf,
@@ -63,11 +145,8 @@ pub(crate) struct PatchView {
     /// The file shown.
     path: Option<PathBuf>,
     reading: Option<Receiver<Read>>,
-    entries: Vec<Entry>,
+    files: PatchFiles,
     error: Option<String>,
-    selected: usize,
-    scroll: ListScroll,
-    diff: DiffViewState,
     split: f32,
 }
 
@@ -80,11 +159,8 @@ impl PatchView {
             field: PathField::default(),
             path: None,
             reading: None,
-            entries: Vec::new(),
+            files: PatchFiles::default(),
             error: None,
-            selected: 0,
-            scroll: ListScroll::default(),
-            diff: DiffViewState::default(),
             split: 160.0,
         };
         if let Some(file) = file {
@@ -98,15 +174,14 @@ impl PatchView {
     fn load(&mut self, path: PathBuf) {
         let (tx, rx) = mpsc::channel();
         let wake = Arc::clone(&self.wake);
-        self.entries.clear();
+        self.files = PatchFiles::default();
         self.error = None;
-        self.selected = 0;
         self.path = Some(path.clone());
         let spawned = std::thread::Builder::new()
             .name("git-patch".into())
             .spawn(move || {
                 let read = read_patch_file(&path)
-                    .map(|PatchDocument { files, .. }| files.into_iter().map(Entry::new).collect())
+                    .map(PatchFiles::new)
                     .map_err(|e| error_text(&e));
                 let _ = tx.send(read);
                 wake();
@@ -122,7 +197,7 @@ impl PatchView {
         let Ok(read) = rx.try_recv() else { return };
         self.reading = None;
         match read {
-            Ok(entries) => self.entries = entries,
+            Ok(files) => self.files = files,
             Err(e) => self.error = Some(e),
         }
     }
@@ -156,64 +231,16 @@ impl PatchView {
         if let Some(error) = &self.error {
             crate::branch_dialogs::error_line(ui, error);
         }
-        let columns = [
-            column("Filename", 0.0),
-            column("Change", 90.0),
-            column("Type", 70.0),
-        ];
         let height = self.split.min(ui.available_height() * 0.5);
-        let entries = &self.entries;
-        let selected = self.selected;
-        let response = table::show(
-            ui,
-            "patch_files",
-            &columns,
-            entries.len(),
-            height,
-            Some(selected),
-            &mut self.scroll,
-            |at| {
-                let entry = &entries[at];
-                Row {
-                    cells: vec![
-                        Cow::Borrowed(&entry.name),
-                        Cow::Borrowed(entry.change),
-                        Cow::Borrowed(entry.kind),
-                    ],
-                    label: entry.name.clone(),
-                    selected: at == selected,
-                    icon: None,
-                }
-            },
-            None,
-        );
-        if let Some(at) = response.clicked.map(|c| c.0).or(response.moved) {
-            self.selected = at;
-        }
-        ui.add_space(4.0);
-        match self.entries.get(self.selected) {
-            Some(Entry {
-                document: Some(document),
-                ..
-            }) => {
-                let id = ("patch_diff", self.selected);
-                let diff = &mut self.diff;
-                let builder = UiBuilder::new()
-                    .id_salt("patch_diff_area")
-                    .accessibility_role(Role::Group)
-                    .accessibility_label("Selected diff");
-                ui.scope_builder(builder, |ui| {
-                    DiffView::new(document).id_salt(id).show(ui, diff);
-                });
-            }
-            Some(entry) => {
-                show_message(ui, &ViewMessage::Binary(entry.name.clone()));
-            }
-            None if self.reading.is_some() => note(ui, "Loading…"),
-            None if self.path.is_some() && self.error.is_none() => {
+        self.files.show(ui, "patch_files", height);
+        if self.files.is_empty() {
+            if self.reading.is_some() {
+                note(ui, "Loading…");
+            } else if self.path.is_some() && self.error.is_none() {
                 note(ui, "There is no change of a file in this patch.");
+            } else {
+                note(ui, "Choose a patch file.");
             }
-            None => note(ui, "Choose a patch file."),
         }
     }
 }

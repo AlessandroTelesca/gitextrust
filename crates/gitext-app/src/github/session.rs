@@ -60,13 +60,29 @@ impl<T: Send + 'static> Task<T> {
     ) -> Self {
         let cancel = Cancel::default();
         let api = api.with_cancel(cancel.clone());
+        Self::start(ctx, cancel, move || work(&api))
+    }
+
+    /// Work that asks no server: git, or a file.
+    pub(super) fn local(
+        ctx: &Context,
+        work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+    ) -> Self {
+        Self::start(ctx, Cancel::default(), work)
+    }
+
+    fn start(
+        ctx: &Context,
+        cancel: Cancel,
+        work: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+    ) -> Self {
         let (tx, answer) = mpsc::channel();
         let failed = tx.clone();
         let wake = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("github".into())
             .spawn(move || {
-                let _ = tx.send(work(&api));
+                let _ = tx.send(work());
                 wake.request_repaint_of(ViewportId::ROOT);
             });
         if let Err(e) = spawned {
@@ -256,6 +272,14 @@ impl Account {
     pub(super) fn api(&self) -> Option<&Api> {
         match &self.state {
             State::Ready { api, .. } => Some(api),
+            _ => None,
+        }
+    }
+
+    /// The name of the account, once connected.
+    pub(super) fn login(&self) -> Option<&str> {
+        match &self.state {
+            State::Ready { login, .. } => Some(login),
             _ => None,
         }
     }

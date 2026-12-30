@@ -28,6 +28,7 @@ use crate::config::{ConfigDir, PullAction, RejectedAction, RemotePrefs};
 use crate::config::{keep_choice, remember};
 use crate::conflicts_dialog::ConflictsDialog;
 use crate::dialogs;
+use crate::github;
 use crate::ops::{OpCommand, Target};
 use crate::process_dialog::End;
 use crate::process_runner::{CommandResult, CommandRunner, Wake, Window};
@@ -103,6 +104,9 @@ pub(crate) struct RemoteData {
     config: Vec<(String, String)>,
     /// Full names of the remote-tracking branches that are merged into HEAD.
     pub(crate) merged_remotes: HashSet<String>,
+    /// Whether a remote is on GitHub, where a pull request can be asked for after a push;
+    /// `None` in a window that cannot open one.
+    pub(crate) on_github: Option<bool>,
 }
 
 impl RemoteData {
@@ -147,7 +151,18 @@ impl RemoteData {
             tags,
             config,
             merged_remotes,
+            on_github: None,
         })
+    }
+
+    /// Note whether a remote is on one of `hosts` (none: nothing is offered).
+    fn find_github(&mut self, hosts: &[String]) {
+        self.on_github = (!hosts.is_empty()).then(|| {
+            self.remotes.iter().any(|remote| {
+                let configured = self.config(&format!("remote.{}.url", remote.name));
+                github::is_hosted(configured, &remote.fetch_url, hosts)
+            })
+        });
     }
 
     /// The last value of a configuration key (section and variable names in lower case).
@@ -325,6 +340,8 @@ pub(crate) struct PushPlan {
     pub(crate) retried: bool,
     /// "Recursive submodules", of a branch push.
     pub(crate) recurse_submodules: RecurseSubmodules,
+    /// "Create pull request after push".
+    pub(crate) create_pull_request: bool,
 }
 
 /// The branches "Delete remote branch" removes, one push per remote.
@@ -914,6 +931,8 @@ struct Session {
     drawn: bool,
     /// Local branches to delete once this session is over.
     then_delete: Vec<String>,
+    /// Open "Create pull request" once this session is over.
+    then_pull_request: bool,
     /// The destination whose branches are being read for the push dialog.
     reading: Option<String>,
     /// "Solve conflicts" of the pull dialog, over it.
@@ -949,6 +968,8 @@ pub(crate) struct Outcome {
     pub(crate) then: Option<OpCommand>,
     /// A push succeeded.
     pub(crate) pushed: bool,
+    /// The push asked for "Create pull request" and its windows are closed.
+    pub(crate) create_pull_request: bool,
     /// A pull ended without conflicts.
     pub(crate) pulled: bool,
 }
@@ -963,6 +984,9 @@ pub(crate) struct RemoteOps {
     opened: u64,
     config_dir: Option<ConfigDir>,
     pub(crate) prefs: RemotePrefs,
+    /// github.com and the Enterprise servers, for "Create pull request after push"; empty where
+    /// no window for it can be opened (the commit window).
+    pub(crate) github_hosts: Vec<String>,
     /// The fetches, pulls and pushes, with their process window.
     pub(crate) runner: CommandRunner<Done>,
 }
@@ -986,6 +1010,7 @@ impl RemoteOps {
             opened: 0,
             config_dir,
             prefs,
+            github_hosts: Vec::new(),
             runner: CommandRunner::new(),
         }
     }
@@ -1110,6 +1135,7 @@ impl RemoteOps {
             question: None,
             drawn: false,
             then_delete: Vec::new(),
+            then_pull_request: false,
             reading: None,
             conflicts: None,
             amended: matches!(command, RemoteCommand::CommitPush { amended: true, .. }),
@@ -1125,9 +1151,14 @@ impl RemoteOps {
             Arc::clone(&session.wake),
         );
         let title = command.title();
+        let hosts = self.github_hosts.clone();
         self.runner.cancel();
         match self.thread("git-remote-read", move || {
             let data = RemoteData::load(&runner, &work_tree)
+                .map(|mut data| {
+                    data.find_github(&hosts);
+                    data
+                })
                 .map(Arc::new)
                 .map_err(|e| e.to_string());
             let _ = tx.send((id, Event::Loaded(command, data)));
@@ -1193,9 +1224,11 @@ impl RemoteOps {
         let window = self.runner.has_window();
         if let Some(session) = self.session.take_if(|s| {
             s.loading.is_none() && s.dialog.is_none() && !window && s.question.is_none()
-        }) && !session.then_delete.is_empty()
-        {
-            out.delete_branches = session.then_delete;
+        }) {
+            out.create_pull_request = session.then_pull_request;
+            if !session.then_delete.is_empty() {
+                out.delete_branches = session.then_delete;
+            }
         }
     }
 
@@ -1657,6 +1690,7 @@ impl RemoteOps {
             Job::Push(plan) => {
                 if done.success {
                     session.dialog = None;
+                    session.then_pull_request = plan.create_pull_request;
                     out.pushed = true;
                 } else if matches!(plan.what, PushWhat::Multiple(_)) {
                     // No offer to pull, which is for one branch. Some branches may have gone

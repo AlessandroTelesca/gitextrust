@@ -37,7 +37,7 @@ impl Action {
             Action::Operation(command) => command.needs_work_tree(),
             Action::Upkeep(command) => command.needs_work_tree(),
             Action::Plugin(command) => command.needs_work_tree(),
-            // Cloning is into a folder of its own.
+            // Nothing of the plugin needs one: a bare repository fetches, and is not checked out.
             Action::GitHub(_) => false,
             // Tags, remotes and worktrees live in the repository itself, and the filters only
             // say what of it is listed.

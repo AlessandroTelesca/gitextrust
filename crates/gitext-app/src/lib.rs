@@ -62,7 +62,7 @@
 //! | [`desktop`] | starting other programs |
 //! | `terminal` | which terminal that is |
 //! | `plugins` | the built-in plugins, their menu entries, settings and windows |
-//! | `github` | GitHub: the fork and clone window, access tokens, the REST API |
+//! | `github` | GitHub: fork and clone, pull requests, upstream remote, access tokens, REST API |
 //! | `upkeep` | the editors of git's files, "add to .gitignore", sparse working copy, maintenance |
 //! | `file_editor`, `ignore_dialog`, `sparse_window`, `lost_objects` | their windows |
 //! | `command_log_window` | the Git command log window |
@@ -690,6 +690,7 @@ impl GitExtApp {
                         && !self.branches.is_active()
                         && !self.ops.is_active()
                     {
+                        self.remotes.github_hosts = self.plugins.settings.github.hosts();
                         let outcome = self.remotes.run(ctx, r, command);
                         self.after_remote_action(ctx, outcome);
                     }
@@ -877,6 +878,9 @@ impl GitExtApp {
             self.update_submodules_after_checkout(ctx);
         }
         let mut actions = Vec::new();
+        if outcome.create_pull_request {
+            actions.push(Action::GitHub(github::Command::CreatePullRequest));
+        }
         if outcome.resolve {
             actions.push(Action::Operation(OpCommand::ResolveConflicts));
         }
@@ -1092,6 +1096,8 @@ impl GitExtApp {
             .retain(self.repo.as_ref().map(|r| r.info.root()));
         let outcome = self.remotes.poll();
         self.after_remote_action(&ctx, outcome);
+        let root = self.repo.as_ref().map(RepoView::root);
+        self.github.retain(root.as_deref());
         let work_tree = self.repo.as_ref().map(|r| r.info.root());
         self.stash.retain(work_tree);
         self.tags.retain(work_tree);

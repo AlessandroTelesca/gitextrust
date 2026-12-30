@@ -377,6 +377,11 @@ pub fn read_patch_file(path: &Path) -> Result<PatchDocument> {
     Ok(parse_document(&std::fs::read(path)?))
 }
 
+/// [`read_patch_file`] of a patch that is in memory, such as one a server sent.
+pub fn parse_patch_document(data: &[u8]) -> PatchDocument {
+    parse_document(data)
+}
+
 fn parse_document(data: &[u8]) -> PatchDocument {
     let mut document = PatchDocument::default();
     // Where each mail begins: at the start, or at an mbox `From ` line.
