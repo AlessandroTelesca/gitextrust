@@ -99,7 +99,7 @@ pub fn install(ctx: &Context) {
 
 /// Where the context keeps the provider it was given last.
 fn system_fonts_id() -> Id {
-    Id::new("gitext_system_fonts")
+    Id::unique("gitext_system_fonts")
 }
 
 /// Take the system fonts for the language `locale` (a BCP 47 tag such as `ja` or `zh-Hant`) from
