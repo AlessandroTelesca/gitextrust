@@ -123,6 +123,48 @@ must work in both:
 (`TRANSPARENT` and `PLACEHOLDER` are allowed). A line that really needs one says why in a
 `// theme-exempt: <reason>` comment.
 
+## Translations
+
+`gitext-i18n` holds Git Extensions' translations (D18): they are looked up by the English text,
+texts only gitextrust has stay English, and English is the default.
+
+```rust
+use gitext_i18n::{Language, set_language, tr, tr_in, trf};
+
+set_language(Language::from_code("de").unwrap_or_default()); // any time; unpacks once
+ui.button(tr("Cancel"));                       // &'static str in, &'static str out
+ui.label(tr_in("FormPush", "Push"));           // the wording of one window
+ui.label(trf("{0} {1:day|days} ago", &[&n, &n]));
+```
+
+- Write the English text as Git Extensions has it, without mnemonics. Case, punctuation and
+  spaces must match; a trailing `...`/`…` or `:` may differ. A context is the `original` of a
+  `<file>` in the .xlf files (the C# class). Without one, the most common translation is used.
+- Placeholders are .NET's (`{0}`), not Rust's, and `trf` fills them; a translated text can not
+  be a `format!` template.
+- A language is process-wide. A test that calls `set_language` needs its own test binary; use
+  `Language::tr` and friends instead, which change nothing.
+- `Language::all()`, `code()`, `name()` (in the language itself), `english_name()`,
+  `completeness()` and `is_right_to_left()` are for the settings page.
+
+The tables in `crates/gitext-i18n/data/` (about 1 MB, deflated) are generated from the .xlf files
+of Git Extensions and committed; nothing reads the .xlf files at build time. After they change:
+
+```sh
+scripts/cargo.sh run -p gitext-i18n --example generate -- <gitextensions>/src/app/GitUI/Translation
+scripts/cargo.sh test -p gitext-i18n
+```
+
+The same files give the same bytes. A new language is a new entry in `src/language.rs` and an
+empty `data/<code>.bin` before running it.
+
+Which texts of the program have a translation, nearly have one or have none (the string literals
+of `gitext-app` and `gitext-ui`, so an estimate):
+
+```sh
+scripts/cargo.sh run -p gitext-i18n --example coverage -- --language de --out coverage.txt
+```
+
 ## UI tests
 
 Decision: UI tests run headlessly through `egui_kittest` and AccessKit, with no rendering (the
@@ -165,11 +207,12 @@ app <area>::` runs one area.
 
 ## Crate layout
 
-Four independent crates under `crates/`; adding code to one should not require editing another.
+Five independent crates under `crates/`; adding code to one should not require editing another.
 Shared dependency versions are in `[workspace.dependencies]` in the root `Cargo.toml`.
 
 - `gitext-git`: git CLI runner, caches, parsers, operations. No UI dependencies.
 - `gitext-graph`: revision graph lane layout. No UI dependencies.
+- `gitext-i18n`: Git Extensions' translations (see Translations below). No UI dependencies.
 - `gitext-ui`: theme, fonts, icons, reusable egui widgets.
 - `gitext-app`: the `gitextrust` binary (`src/main.rs`) and the testable `GitExtApp` (`src/lib.rs`).
   Depends on the three libraries and on `eframe`.

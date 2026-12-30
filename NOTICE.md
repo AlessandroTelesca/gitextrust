@@ -183,6 +183,14 @@ plugins (`src/plugins/*/Resources/`) and have not been compared with the Fugue d
 | `bug_report.png` | `Icon::BugReport` (upstream `BugReport.png`) |
 | `check_for_updates.png` | `Icon::CheckForUpdates` (upstream `CheckForUpdates.png`) |
 
+### Translations
+
+The texts in `crates/gitext-i18n/data/` are generated from the translation files of Git Extensions
+(`src/app/GitUI/Translation/*.xlf`), GPL-3.0, copyright the Git Extensions contributors; they were
+written by the project's translators. gitextrust changes their form only: mnemonics are removed,
+one translation is chosen where a text has several, and translations with broken placeholders are
+left out.
+
 ### Fonts
 
 Both fonts are licensed under the SIL Open Font License, Version 1.1

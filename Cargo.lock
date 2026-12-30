@@ -1216,6 +1216,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitext-i18n"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "quick-xml",
+]
+
+[[package]]
 name = "gitext-ui"
 version = "0.1.0"
 dependencies = [
