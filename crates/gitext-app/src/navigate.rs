@@ -299,9 +299,9 @@ impl GitExtApp {
         let mut branches = Vec::new();
         for r in view.refs.iter().flat_map(|refs| refs.refs.iter()) {
             match r.kind {
-                gitext_git::RefKind::Tag => tags.push(r.short_name().to_owned()),
+                gitext_git::RefKind::Tag => tags.push(r.git_name().to_owned()),
                 gitext_git::RefKind::LocalBranch | gitext_git::RefKind::RemoteBranch => {
-                    branches.push(r.short_name().to_owned());
+                    branches.push(r.git_name().to_owned());
                 }
                 _ => {}
             }

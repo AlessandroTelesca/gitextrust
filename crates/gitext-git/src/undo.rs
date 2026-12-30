@@ -86,15 +86,13 @@ pub fn check_undo_last_commit(runner: &GitRunner) -> Result<Undo> {
             UndoRefusal::FirstCommit
         }));
     };
-    let branch = runner.run(["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let branch = crate::refs::head_branch(runner)?;
     Ok(Ok(UndoableCommit {
         commit,
         parent,
         subject: subject.trim_end_matches('\n').to_owned(),
         merge: parents.next().is_some(),
-        branch: branch
-            .success()
-            .then(|| branch.stdout_lossy().trim().to_owned()),
+        branch,
     }))
 }
 

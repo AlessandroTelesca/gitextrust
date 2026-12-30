@@ -131,10 +131,11 @@ fn read_names(git: &GitRunner, settings: &BuildSettings, kind: ServerKind, folde
     }
     let remotes = list_remotes(git).unwrap_or_default();
     let upstream = git
-        .run(["rev-parse", "--abbrev-ref", "@{upstream}"])
+        .run(["rev-parse", "--symbolic-full-name", "@{upstream}"])
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
+    let upstream = upstream.strip_prefix("refs/remotes/").unwrap_or_default();
     let current = remotes.iter().find(|r| {
         upstream
             .strip_prefix(&r.name)

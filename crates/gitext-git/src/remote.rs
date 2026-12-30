@@ -423,6 +423,24 @@ fn format_branch_name(runner: &GitRunner, name: &str) -> Result<String> {
     Ok(if out.success() { full } else { name.to_owned() })
 }
 
+/// `branch` of the remote `remote` as a fetch is to name it: in full where a tag has the name
+/// too, as git reads a name of the remote as a tag before a branch. The tags fetched here and the
+/// tracking branch stand for what the remote has.
+fn remote_branch_name(runner: &GitRunner, remote: &str, branch: &str) -> Result<String> {
+    let has = |full: String| -> Result<bool> {
+        let args = ["show-ref", "--verify", "--quiet", &full];
+        Ok(runner.run(args)?.success())
+    };
+    let shadowed = !branch.starts_with("refs/")
+        && has(format!("refs/tags/{branch}"))?
+        && has(format!("refs/remotes/{remote}/{branch}"))?;
+    Ok(if shadowed {
+        format!("refs/heads/{branch}")
+    } else {
+        branch.to_owned()
+    })
+}
+
 /// `GitModule.GetFetchOptions`: fetch in parallel unless the user configured how.
 fn parallel_args(runner: &GitRunner) -> Result<Vec<String>> {
     let out = runner.run([
@@ -568,13 +586,25 @@ pub fn fetch(
         FetchRemote::Named(name) => argument(name, "remote")?,
     };
     let refspec = match &options.refspec {
-        Some(spec) => Some(argument(spec, "refspec")?),
+        Some(spec) => {
+            let spec = argument(spec, "refspec")?;
+            let (force, spec) = match spec.strip_prefix('+') {
+                Some(spec) => ("+", spec),
+                None => ("", spec),
+            };
+            let (from, to) = spec.split_at(spec.find(':').unwrap_or(spec.len()));
+            let from = match &options.remote {
+                FetchRemote::Named(remote) => remote_branch_name(runner, remote, from)?,
+                FetchRemote::All => from.to_owned(),
+            };
+            Some(format!("{force}{from}{to}"))
+        }
         None => None,
     };
     let mut args = parallel_args(runner)?;
     args.extend(fetch_args(
         source,
-        refspec,
+        refspec.as_deref(),
         options.tags,
         options.prune,
         options.prune_tags,
@@ -598,7 +628,8 @@ pub fn pull(
         Some(branch) => {
             let branch = branch.replace(' ', "");
             let branch = argument(branch.trim_start_matches('+'), "branch")?;
-            Some(format_branch_name(runner, branch)?)
+            let branch = format_branch_name(runner, branch)?;
+            Some(remote_branch_name(runner, remote, &branch)?)
         }
         None => None,
     };

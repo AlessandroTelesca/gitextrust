@@ -624,14 +624,14 @@ pub(crate) fn paint_message<'a>(
     font: FontId,
     text_color: Color32,
     row_selected: bool,
-) -> Vec<(Rect, &'a str)> {
+) -> Vec<RefNode<'a>> {
     let mut x = cell.left() + COLUMN_LEFT_MARGIN.min(2.0);
     let msg_right = cell.right() - 2.0;
     let opts = widgets::RefLabelOptions {
         row_selected,
         ..Default::default()
     };
-    let mut ref_nodes: Vec<(Rect, &str)> = Vec::new();
+    let mut ref_nodes: Vec<RefNode<'_>> = Vec::new();
     for group in group_refs(refs) {
         if x >= msg_right {
             break;
@@ -646,7 +646,7 @@ pub(crate) fn paint_message<'a>(
                 let paint =
                     widgets::paint_ref_label_at(painter, label_cell, name, label_kind(r), &opts);
                 if let Some(capsule) = paint.capsule {
-                    ref_nodes.push((row_rect(capsule), name));
+                    ref_nodes.push((row_rect(capsule), name, &r.full_name));
                 }
                 x += paint.used;
             }
@@ -660,11 +660,11 @@ pub(crate) fn paint_message<'a>(
                     &opts,
                 );
                 if let Some(r) = paint.local {
-                    ref_nodes.push((row_rect(r), local.short_name()));
+                    ref_nodes.push((row_rect(r), local.short_name(), &local.full_name));
                 }
                 if let Some(r) = paint.remote {
-                    // The accessible name stays the full ref name, `origin/main`.
-                    ref_nodes.push((row_rect(r), remote.short_name()));
+                    // The accessible name stays the whole name, `origin/main`.
+                    ref_nodes.push((row_rect(r), remote.short_name(), &remote.full_name));
                 }
                 x += paint.used;
             }
@@ -681,6 +681,9 @@ pub(crate) fn paint_message<'a>(
     );
     ref_nodes
 }
+
+/// A painted ref label: where it is, what it reads and the full name of its ref.
+type RefNode<'a> = (Rect, &'a str, &'a str);
 
 /// Round `v` (points) to a whole device pixel.
 pub(crate) fn snap(v: f32, pixels_per_point: f32) -> f32 {
@@ -1181,7 +1184,7 @@ fn show_inner(
                     build_entries(ui, Some(build));
                 });
             }
-            for (i, (node, name)) in ref_nodes.iter().enumerate() {
+            for (i, (node, name, full_name)) in ref_nodes.iter().enumerate() {
                 let r = ui.interact(*node, resp.id.with(("ref", i)), Sense::click());
                 r.widget_info(|| WidgetInfo::labeled(Role::Label, true, *name));
                 clicked |= r.clicked() || r.secondary_clicked();
@@ -1192,7 +1195,7 @@ fn show_inner(
                         selection: &selection,
                         bisecting: view.bisect().is_some(),
                     };
-                    revision_menu(ui, rev, &message(), Some(name), &picked, actions);
+                    revision_menu(ui, rev, &message(), Some(full_name), &picked, actions);
                     build_entries(ui, st.builds.get(&rev.id).map(|b| &**b));
                 });
             }
@@ -1344,6 +1347,7 @@ mod tests {
             tag_object: None,
             kind,
             is_checked_out: checked_out,
+            qualified: false,
         }
     }
 

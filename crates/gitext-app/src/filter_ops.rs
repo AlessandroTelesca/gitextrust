@@ -205,7 +205,7 @@ impl FilterState {
 pub(crate) fn filter_for_item(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
     let text = tr("Filter for selected");
     if menu_item(ui, Some(Icon::ShowThisBranchOnly), text, None, true).clicked() {
-        actions.push(Action::FilterForRef(r.short_name().to_owned()));
+        actions.push(Action::FilterForRef(r.git_name().to_owned()));
         ui.close();
     }
     menu_separator(ui);

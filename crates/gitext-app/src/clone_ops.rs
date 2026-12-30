@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, Receiver};
 use egui::{Context, Event, ViewportCommand, ViewportId};
 use gitext_git::{
     CloneBranch, CloneOptions, CloneResult, GitError, GitRunner, PartialClone, RemoteContext,
-    clone_repository, discover, list_remote_branches, list_remotes, redact_passwords,
+    clone_repository, discover, head_branch, list_remote_branches, list_remotes, redact_passwords,
 };
 use gitext_ui::Icon;
 
@@ -151,7 +151,9 @@ fn remote_url(runner: &GitRunner) -> Option<String> {
         let text = out.stdout_lossy().trim_end_matches('\n').to_owned();
         (!text.is_empty()).then_some(text)
     };
-    let configured = line(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+    let configured = head_branch(runner)
+        .ok()
+        .flatten()
         .and_then(|branch| line(&["config", "--get", &format!("branch.{branch}.remote")]));
     let remotes = list_remotes(runner).ok()?;
     let remote = configured

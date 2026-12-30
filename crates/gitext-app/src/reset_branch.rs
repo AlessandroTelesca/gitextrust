@@ -30,8 +30,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use egui::{Context, Frame, Margin, ScrollArea, Ui, vec2};
 use gitext_git::{
     BranchInfo, CommandCache, GitRunner, ObjectId, Operation, ResetMode, ResetPreview, Revision,
-    branch_checked_out_in, is_merged, list_branches, list_conflicts, move_branch, operation_state,
-    read_revision, reset, reset_preview,
+    branch_checked_out_in, head_branch, is_merged, list_branches, list_conflicts, move_branch,
+    operation_state, read_revision, reset, reset_preview,
 };
 use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
@@ -93,7 +93,7 @@ impl Head {
             Ok::<_, String>((out.success() && !text.is_empty()).then_some(text))
         };
         Ok(Self {
-            branch: line(&["symbolic-ref", "--quiet", "--short", "HEAD"])?,
+            branch: head_branch(runner).map_err(|e| error_text(&e))?,
             commit: line(&["rev-parse", "--quiet", "--verify", "HEAD"])?
                 .and_then(|id| id.parse().ok()),
         })

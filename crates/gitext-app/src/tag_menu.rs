@@ -115,13 +115,15 @@ pub(crate) fn node_menu(ui: &mut Ui, tag: &GitRef, actions: &mut Vec<Action>) {
         checkout,
         actions,
     );
+    // `name` is the tag's among the tags; a revision has to say "tag" where a branch is
+    // called the same.
     let merge = OpCommand::Merge {
-        branch: Some(name.clone()),
+        branch: Some(tag.git_name().to_owned()),
     };
     let text = tr("Merge into current branch...");
     ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, Some(merge));
     let rebase = tr("Rebase current branch on this tag revision...");
-    let onto = rebase_dialog::dialog_on(name.clone(), tag.target);
+    let onto = rebase_dialog::dialog_on(tag.git_name().to_owned(), tag.target);
     ops::menu_entry(ui, Some(Icon::Rebase), rebase, None, actions, Some(onto));
     let branch = Action::Branch(BranchCommand::Create {
         start: Some(tag.target),

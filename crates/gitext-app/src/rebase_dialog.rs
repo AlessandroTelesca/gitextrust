@@ -18,8 +18,8 @@ use std::time::SystemTime;
 
 use egui::{Context, TextEdit, Ui, vec2};
 use gitext_git::{
-    GitRunner, ObjectId, Operation, OperationState, RebaseOptions, TodoList, operation_state,
-    rebase_todo, remaining_todo, supports_update_refs,
+    GitRunner, ObjectId, Operation, OperationState, RebaseOptions, RefNames, TodoList, head_branch,
+    operation_state, rebase_todo, remaining_todo, supports_update_refs,
 };
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
@@ -301,7 +301,8 @@ fn prepare_rebase(runner: &GitRunner, options: RebaseOptions) -> Result<Prepared
         |name: &str| resolve(runner, name).ok_or_else(|| trf("'{0}' is not a commit.", &[&name]));
     let onto = named(&options.onto)?;
     let from = options.from.as_deref().map(named).transpose()?;
-    let tip = named(options.branch.as_deref().unwrap_or("HEAD"))?;
+    let tip = options.branch.as_deref().unwrap_or("HEAD");
+    let tip = resolve_branch(runner, tip).ok_or_else(|| trf("'{0}' is not a commit.", &[&tip]))?;
     if options.interactive {
         let list = rebase_todo(runner, &options).map_err(|e| error_text(&e))?;
         let branch = match &options.branch {
@@ -346,11 +347,13 @@ pub(crate) fn prepare(runner: &GitRunner, options: RebaseOptions) -> Prepared {
 }
 
 fn current_branch(runner: &GitRunner) -> Option<String> {
-    let out = runner
-        .run(["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .ok()?;
-    out.success()
-        .then(|| out.stdout_lossy().trim_end().to_owned())
+    head_branch(runner).ok().flatten()
+}
+
+/// The commit of the branch `name`, which a tag of that name would hide from `rev-parse`; of
+/// anything else that is no branch, such as `HEAD`, the commit it names.
+fn resolve_branch(runner: &GitRunner, name: &str) -> Option<ObjectId> {
+    resolve(runner, &format!("refs/heads/{name}")).or_else(|| resolve(runner, name))
 }
 
 /// The steps a stopped rebase has left.
@@ -398,23 +401,23 @@ pub(crate) fn load(
         runner,
         &[
             "for-each-ref",
-            "--format=%(refname)%00%(refname:short)%00%(symref)",
+            "--format=%(refname)%00%(symref)",
             "refs/heads",
             "refs/remotes",
             "refs/tags",
         ],
     )?;
+    let names = RefNames::load(runner).map_err(|e| error_text(&e))?;
     let (mut refs, mut heads) = (Vec::new(), Vec::new());
     for line in listed.lines() {
-        let mut fields = line.split('\0');
-        let (Some(full), Some(short), Some("")) = (fields.next(), fields.next(), fields.next())
-        else {
+        let Some((full, "")) = line.split_once('\0') else {
             continue;
         };
-        if full.starts_with("refs/heads/") {
-            heads.push(short.to_owned());
+        // "To" is the branch git checks out, which it takes by its name among the branches.
+        if let Some(branch) = full.strip_prefix("refs/heads/") {
+            heads.push(branch.to_owned());
         }
-        refs.push(short.to_owned());
+        refs.push(names.git_name(full).to_owned());
     }
     let current = current_branch(runner);
     let onto = match start.at {
@@ -665,7 +668,7 @@ impl OldTip {
     /// Before a rebase with `options` starts.
     pub(crate) fn before_start(runner: &GitRunner, options: &RebaseOptions) -> Option<Self> {
         let branch = options.branch.clone().or_else(|| current_branch(runner));
-        let id = resolve(runner, options.branch.as_deref().unwrap_or("HEAD"))?;
+        let id = resolve_branch(runner, options.branch.as_deref().unwrap_or("HEAD"))?;
         Some(Self { branch, id })
     }
 
@@ -685,7 +688,7 @@ impl OldTip {
 
     /// What is said once the rebase is done; `None` if nothing moved.
     pub(crate) fn report(&self, runner: &GitRunner) -> Option<String> {
-        let now = resolve(runner, self.branch.as_deref().unwrap_or("HEAD"))?;
+        let now = resolve_branch(runner, self.branch.as_deref().unwrap_or("HEAD"))?;
         if now == self.id {
             return None;
         }

@@ -207,12 +207,7 @@ fn short(runner: &GitRunner, id: &ObjectId) -> Result<String> {
 }
 
 fn current_branch(runner: &GitRunner) -> Result<String> {
-    let out = runner.run(["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    Ok(if out.success() {
-        out.stdout_lossy().trim().to_owned()
-    } else {
-        "HEAD".into()
-    })
+    Ok(crate::refs::head_branch(runner)?.unwrap_or_else(|| "HEAD".into()))
 }
 
 /// Names for the two sides of the conflicts there are now.

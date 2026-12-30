@@ -45,7 +45,8 @@ fn entry(
 }
 
 /// The commit's "Merge into current branch...": its branches and tags but the current one, or
-/// else the commit itself.
+/// else the commit itself. git is handed their [`git_name`](GitRef::git_name), as a local
+/// branch or a tag may have the name of the one picked.
 fn merge_entry(ui: &mut Ui, id: ObjectId, targets: &[&Arc<GitRef>], actions: &mut Vec<Action>) {
     let text = tr("Merge into current branch...");
     let merge = |branch: &str| OpCommand::Merge {
@@ -57,14 +58,14 @@ fn merge_entry(ui: &mut Ui, id: ObjectId, targets: &[&Arc<GitRef>], actions: &mu
             ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, command);
         }
         [only] => {
-            let command = Some(merge(only.short_name()));
+            let command = Some(merge(only.git_name()));
             ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, command);
         }
         several => submenu(ui, Some(Icon::Merge), text, |ui| {
             long_list(ui, several.len(), |ui| {
                 for r in several {
-                    let command = Some(merge(r.short_name()));
-                    let name = r.short_name();
+                    let name = r.git_name();
+                    let command = Some(merge(name));
                     ops::menu_entry(ui, Some(branch_icon(r)), name, None, actions, command);
                 }
             });
@@ -156,8 +157,8 @@ fn bisect_entries(ui: &mut Ui, commit: ObjectId, actions: &mut Vec<Action>) {
     menu_separator(ui);
 }
 
-/// The menu of the commit `rev` in the grid, whose full message is `message`. With `clicked` (the ref label that was
-/// right-clicked) the branch lists hold that ref only and the advanced entries move into
+/// The menu of the commit `rev` in the grid, whose full message is `message`. With `clicked` (the
+/// full name of the ref whose label was right-clicked) the branch lists hold that ref only and the advanced entries move into
 /// "Other actions".
 pub(crate) fn revision_menu(
     ui: &mut Ui,
@@ -171,7 +172,7 @@ pub(crate) fn revision_menu(
     let branch = |r: &&Arc<GitRef>| {
         matches!(r.kind, RefKind::LocalBranch | RefKind::RemoteBranch)
             && !r.is_remote_head()
-            && clicked.is_none_or(|name| r.short_name() == name)
+            && clicked.is_none_or(|name| r.full_name == name)
     };
     let locals: Vec<&Arc<GitRef>> = refs
         .iter()
@@ -210,7 +211,7 @@ pub(crate) fn revision_menu(
             |ui| {
                 long_list(ui, others.len() + remotes.len(), |ui| {
                     for r in &others {
-                        entry(ui, branch_icon(r), r.short_name(), None, actions, || {
+                        entry(ui, branch_icon(r), r.git_name(), None, actions, || {
                             BranchCommand::Checkout {
                                 branch: Some(r.short_name().to_owned()),
                                 remote: false,
@@ -221,7 +222,7 @@ pub(crate) fn revision_menu(
                         menu_separator(ui);
                     }
                     for r in &remotes {
-                        entry(ui, branch_icon(r), r.short_name(), None, actions, || {
+                        entry(ui, branch_icon(r), r.git_name(), None, actions, || {
                             BranchCommand::Checkout {
                                 branch: Some(r.short_name().to_owned()),
                                 remote: true,
@@ -234,7 +235,7 @@ pub(crate) fn revision_menu(
     }
     let targets: Vec<&Arc<GitRef>> = refs
         .iter()
-        .filter(|r| r.kind == RefKind::Tag && clicked.is_none_or(|name| r.short_name() == name))
+        .filter(|r| r.kind == RefKind::Tag && clicked.is_none_or(|name| r.full_name == name))
         .chain(others.iter().chain(&remotes).copied())
         .collect();
     if !bare && (!targets.is_empty() || !holds_current) {
@@ -243,7 +244,7 @@ pub(crate) fn revision_menu(
     // As GE: the first of its tags and other branches, else the commit unless HEAD is on it.
     let onto = targets
         .first()
-        .map(|r| r.short_name().to_owned())
+        .map(|r| r.git_name().to_owned())
         .or_else(|| (!holds_current).then(|| id.to_hex().to_string()));
     rebase_submenu(ui, id, onto, actions);
     let reset = Some(OpCommand::ResetCurrent { commit: id });
@@ -280,7 +281,7 @@ pub(crate) fn revision_menu(
         submenu(ui, Some(Icon::BranchDelete), tr("Delete branch..."), |ui| {
             long_list(ui, others.len() + remotes.len(), |ui| {
                 for r in &others {
-                    entry(ui, branch_icon(r), r.short_name(), None, actions, || {
+                    entry(ui, branch_icon(r), r.git_name(), None, actions, || {
                         BranchCommand::Delete {
                             names: vec![r.short_name().to_owned()],
                         }
@@ -290,7 +291,7 @@ pub(crate) fn revision_menu(
                     menu_separator(ui);
                 }
                 for r in &remotes {
-                    if menu_item(ui, Some(branch_icon(r)), r.short_name(), None, true).clicked() {
+                    if menu_item(ui, Some(branch_icon(r)), r.git_name(), None, true).clicked() {
                         actions.push(delete_remote(r));
                         ui.close();
                     }
@@ -302,7 +303,7 @@ pub(crate) fn revision_menu(
     }
     let tags: Vec<&str> = refs
         .iter()
-        .filter(|r| r.kind == RefKind::Tag && clicked.is_none_or(|name| r.short_name() == name))
+        .filter(|r| r.kind == RefKind::Tag && clicked.is_none_or(|name| r.full_name == name))
         .map(|r| r.short_name())
         .collect();
     tag_menu::delete_submenu(ui, &tags, actions);
@@ -371,11 +372,12 @@ pub(crate) fn tree_menu(ui: &mut Ui, r: &GitRef, actions: &mut Vec<Action>) {
         });
     }
     let merge = (!r.is_checked_out).then(|| OpCommand::Merge {
-        branch: Some(name.to_owned()),
+        branch: Some(r.git_name().to_owned()),
     });
     let text = tr("Merge into current branch...");
     ops::menu_entry(ui, Some(Icon::Merge), text, None, actions, merge);
-    let rebase = (!r.is_checked_out).then(|| rebase_dialog::dialog_on(name.to_owned(), r.target));
+    let rebase =
+        (!r.is_checked_out).then(|| rebase_dialog::dialog_on(r.git_name().to_owned(), r.target));
     let text = if remote {
         tr("Rebase current branch on this remote branch...")
     } else {

@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::sync::mpsc::{self, Receiver};
 
 use egui::Context;
-use gitext_git::{CancelToken, ObjectId, ReflogEntry, read_reflog, reflog_refs};
+use gitext_git::{CancelToken, ObjectId, ReflogEntry, head_branch, read_reflog, reflog_refs};
 use gitext_ui::Icon;
 use gitext_ui::theme::metrics;
 
@@ -95,11 +95,7 @@ impl ReflogDialog {
         let token = cancel.clone();
         let name = self.name.clone();
         let spawned = self.target.spawn(tx, move |runner| {
-            let branch = runner
-                .run(["symbolic-ref", "--quiet", "--short", "HEAD"])
-                .ok()
-                .filter(gitext_git::Output::success)
-                .map(|out| out.stdout_lossy().trim().to_owned());
+            let branch = head_branch(runner).ok().flatten();
             let refs = reflog_refs(runner).unwrap_or_default();
             let entries = read_reflog(runner, &name, None, token).map_err(|e| error_text(&e));
             Read {

@@ -204,7 +204,7 @@ fn suggestions(refs: Option<&RefsSnapshot>, types: BranchTypes, typed: &str) -> 
                 _ => false,
             }
         })
-        .map(|r| r.short_name())
+        .map(|r| r.git_name())
         .filter(|name| name.to_lowercase().contains(&typed))
         .map(str::to_owned)
         .collect();

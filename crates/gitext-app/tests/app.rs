@@ -73,6 +73,8 @@ mod quit;
 mod rebase;
 #[path = "app/rebase_interrupted.rs"]
 mod rebase_interrupted;
+#[path = "app/ref_names.rs"]
+mod ref_names;
 #[path = "app/remotes.rs"]
 mod remotes;
 #[path = "app/repositories.rs"]

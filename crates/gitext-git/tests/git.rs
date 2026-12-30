@@ -57,6 +57,8 @@ mod pick;
 mod place;
 #[path = "git/rebase.rs"]
 mod rebase;
+#[path = "git/ref_names.rs"]
+mod ref_names;
 #[path = "git/reflog.rs"]
 mod reflog;
 #[path = "git/remote.rs"]

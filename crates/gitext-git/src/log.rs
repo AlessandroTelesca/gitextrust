@@ -647,6 +647,7 @@ impl Stashes {
                 tag_object: None,
                 kind: RefKind::Stash,
                 is_checked_out: false,
+                qualified: false,
             };
             // The newest entry names a commit that two entries share.
             stashes.entries.entry(id).or_insert_with(|| Arc::new(label));

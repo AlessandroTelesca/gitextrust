@@ -265,7 +265,7 @@ pub use rebase::{
     supports_update_refs,
 };
 pub use reflog::{ReflogEntry, read_reflog, reflog_refs};
-pub use refs::{GitRef, Head, RefFilter, RefKind, RefsSnapshot};
+pub use refs::{GitRef, Head, RefFilter, RefKind, RefNames, RefsSnapshot, git_name, head_branch};
 pub use remote::RecurseSubmodules;
 pub use remote::{
     BranchPush, FetchOptions, FetchRemote, ForceMode, LeaseBase, PullMode, PullOptions,

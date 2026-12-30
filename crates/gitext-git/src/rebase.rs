@@ -732,13 +732,21 @@ fn rebase_args(
     }
     if let Some(branch) = &options.branch {
         commit_id(runner, branch)?;
-        // git checks out a short branch name, a full one detaches HEAD.
-        let local = branch.starts_with("refs/heads/")
-            && runner
-                .run(["show-ref", "--verify", "--quiet", branch])?
-                .success();
-        let short = branch.strip_prefix("refs/heads/").filter(|_| local);
-        let name = short.unwrap_or(branch);
+        // git checks out a short branch name; a full one, or `heads/x`, detaches HEAD.
+        let is_branch = |name: &str| -> Result<bool> {
+            let full = format!("refs/heads/{name}");
+            let args = ["show-ref", "--verify", "--quiet", &full];
+            Ok(runner.run(args)?.success())
+        };
+        let mut name = branch.as_str();
+        if let Some(short) = branch
+            .strip_prefix("refs/heads/")
+            .or_else(|| branch.strip_prefix("heads/"))
+            && !is_branch(name)?
+            && is_branch(short)?
+        {
+            name = short;
+        }
         // A ref may be called `--exec=...`, which git would run.
         if name.starts_with('-') {
             return Err(invalid(format!(

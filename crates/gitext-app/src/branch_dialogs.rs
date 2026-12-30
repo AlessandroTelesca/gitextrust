@@ -12,8 +12,8 @@ use egui::{
     pos2, vec2,
 };
 use gitext_git::{
-    CheckoutTarget, LocalChanges, ObjectId, Orphan, RefKind, RefsSnapshot, RemoteCheckoutNames,
-    normalise_branch_name,
+    CheckoutTarget, GitRef, LocalChanges, ObjectId, Orphan, RefKind, RefsSnapshot,
+    RemoteCheckoutNames, normalise_branch_name,
 };
 use gitext_i18n::{tr, tr_in, trf};
 use gitext_ui::theme::{metrics, palette};
@@ -834,9 +834,13 @@ pub(crate) fn find_commit(
     }
     let text = text.trim();
     let named = repo.refs.as_ref().and_then(|refs| {
-        refs.refs
-            .iter()
-            .find(|r| r.short_name() == text || r.full_name == text)
+        let found = |is: fn(&GitRef, &str) -> bool| refs.refs.iter().find(|r| is(r, text));
+        // As git reads it: a name in full, then as the lists show it, then a tag before a
+        // branch before a remote branch.
+        found(|r, text| r.full_name == text)
+            .or_else(|| found(|r, text| r.git_name() == text))
+            .or_else(|| found(|r, text| r.kind == RefKind::Tag && r.short_name() == text))
+            .or_else(|| found(|r, text| r.short_name() == text))
             .map(|r| r.target)
     });
     named.or_else(|| {
@@ -875,7 +879,7 @@ pub(crate) fn summary_commit(
 pub(crate) fn commit_summary(ui: &mut Ui, repo: Option<&RepoView>, id: Option<ObjectId>) {
     let found = repo.zip(id).and_then(|(repo, id)| {
         let revision = &repo.revisions[repo.index_of(&id)?];
-        let names: Vec<&str> = revision.refs.iter().map(|r| r.short_name()).collect();
+        let names: Vec<&str> = revision.refs.iter().map(|r| r.git_name()).collect();
         Some((revision, names.join(", ")))
     });
     Frame::NONE

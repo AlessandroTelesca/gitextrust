@@ -25,6 +25,7 @@ use crate::interrupted;
 use crate::object_id::ObjectId;
 use crate::progress::ProgressEvent;
 use crate::rebase::{self, MESSAGE_DIR};
+use crate::refs::head_branch;
 use crate::remote::{self, RemoteContext, RemoteResult, Secrets, git_paths};
 use crate::runner::GitRunner;
 
@@ -1567,14 +1568,6 @@ fn find_cut(
     Ok(interrupted::find(runner, &dir)?.map(|cut| (dir, cut)))
 }
 
-/// The branch HEAD is on.
-fn attached_to(runner: &GitRunner) -> Result<Option<String>> {
-    let out = runner.run(["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    Ok(out
-        .success()
-        .then(|| out.stdout_lossy().trim_end().to_owned()))
-}
-
 /// Refuses to go on where HEAD is no longer where the operation works. git does not look, and
 /// would change whatever is checked out.
 fn in_place(
@@ -1589,7 +1582,7 @@ fn in_place(
         let (Ok(start), Some(first)) = (file.metadata(), state_line(file)) else {
             return Ok(());
         };
-        let now = match attached_to(runner)? {
+        let now = match head_branch(runner)? {
             Some(branch) => branch,
             None => head_line(head_id(runner)?),
         };
@@ -1614,7 +1607,7 @@ fn in_place(
         .find_map(|dir| state_line(dir.join("onto")))
         .unwrap_or_default();
     let place = head_log::rebase_place(runner, &onto)?;
-    let branch = attached_to(runner)?;
+    let branch = head_branch(runner)?;
     if branch.is_some() || place.as_ref().is_some_and(|p| p.away) {
         let what = match &branch {
             Some(branch) => format!(
@@ -1664,7 +1657,7 @@ fn am_in_place(runner: &GitRunner, files: &OperationPaths) -> Result<()> {
         return Ok(());
     };
     let first = head_line(rev_id(runner, "ORIG_HEAD")?);
-    let now = match attached_to(runner)? {
+    let now = match head_branch(runner)? {
         Some(branch) => branch,
         None => head_line(head_id(runner)?),
     };
@@ -1703,7 +1696,7 @@ fn abort_keeps_branches(runner: &GitRunner) -> Result<()> {
     let detached = [&files.rebase_merge, &files.rebase_apply]
         .iter()
         .any(|dir| state_line(dir.join("head-name")).as_deref() == Some("detached HEAD"));
-    if detached && let Some(branch) = attached_to(runner)? {
+    if detached && let Some(branch) = head_branch(runner)? {
         return Err(invalid(format!(
             "aborting would reset the branch '{branch}' to where the rebase started, which was \
              not on it. Detach HEAD first (`git checkout --detach`), then abort"

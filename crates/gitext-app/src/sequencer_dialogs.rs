@@ -8,7 +8,7 @@
 
 use egui::{Context, DragValue, Frame, Id, Margin, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use gitext_git::{
-    CherryPickOptions, CommandCache, GitRunner, MergeOptions, ObjectId, RebaseOptions,
+    CherryPickOptions, CommandCache, GitRunner, MergeOptions, ObjectId, RebaseOptions, RefNames,
     RevertOptions, Revision, TodoList, list_branches, read_revision,
 };
 use gitext_i18n::{tr, tr_in, trf};
@@ -44,17 +44,26 @@ impl DialogData {
         prefs: OperationPrefs,
     ) -> Result<Self, String> {
         let branches = list_branches(runner).map_err(|e| e.to_string())?;
+        // git is handed the names: each has to mean the branch it was listed for.
+        let names = RefNames::load(runner).map_err(|e| e.to_string())?;
         let head = branches.iter().find(|b| b.is_head);
         // GE proposes the upstream of the current branch.
-        let branch = branch
-            .or_else(|| head.and_then(|b| b.upstream.clone()))
-            .unwrap_or_default();
+        let upstream = || {
+            let upstream = head?.upstream.as_deref()?;
+            // A remote branch, or else a local one.
+            let found = branches
+                .iter()
+                .filter(|b| b.name == upstream)
+                .max_by_key(|b| b.is_remote)?;
+            Some(names.git_name(&found.full_ref).to_owned())
+        };
+        let branch = branch.or_else(upstream).unwrap_or_default();
         Ok(Self::Merge(MergeDialog {
             current: head.map(|b| b.name.clone()),
             branches: branches
                 .iter()
                 .filter(|b| !b.is_head)
-                .map(|b| b.name.clone())
+                .map(|b| names.git_name(&b.full_ref).to_owned())
                 .collect(),
             branch,
             no_ff: prefs.merge_no_ff,

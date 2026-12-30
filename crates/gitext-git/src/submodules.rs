@@ -24,6 +24,7 @@ use crate::error::Result;
 use crate::object_id::ObjectId;
 use crate::path;
 use crate::progress::ProgressEvent;
+use crate::refs::{RefNames, head_branch};
 use crate::remote::{RemoteContext, RemoteResult, Secrets, redact_passwords, run};
 use crate::runner::GitRunner;
 use crate::sequencer::{invalid, rev_id};
@@ -354,13 +355,6 @@ pub struct SubmoduleTree {
     pub submodules: Vec<SubmoduleNode>,
 }
 
-fn branch_of(runner: &GitRunner) -> Result<Option<String>> {
-    let out = runner.run(["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-    Ok(out
-        .success()
-        .then(|| out.stdout_lossy().trim_end().to_owned()))
-}
-
 fn nodes(
     runner: &GitRunner,
     dir: &Path,
@@ -378,7 +372,7 @@ fn nodes(
         let (branch, children) = if initialised {
             let own = runner.in_dir(&work_tree);
             (
-                branch_of(&own)?,
+                head_branch(&own)?,
                 nodes(runner, &work_tree, current, depth + 1)?,
             )
         } else {
@@ -429,7 +423,7 @@ pub fn submodule_tree(runner: &GitRunner) -> Result<SubmoduleTree> {
     }
     let own = runner.in_dir(&top);
     Ok(SubmoduleTree {
-        top_branch: branch_of(&own)?,
+        top_branch: head_branch(&own)?,
         top_is_current: parent.is_none(),
         submodules: nodes(runner, &top, &current, 0)?,
         superproject: parent,
@@ -923,12 +917,13 @@ pub fn submodule_branches_containing(
         return Ok(Vec::new());
     }
     let own = runner.in_dir(dir);
+    let names = RefNames::load(&own)?;
     let mut branches: Option<Vec<String>> = None;
     for commit in commits {
         let commit = commit.to_hex();
         let out = own.run([
             "for-each-ref",
-            "--format=%(refname:short)",
+            "--format=%(refname)",
             "--contains",
             &commit,
             "refs/heads",
@@ -941,7 +936,7 @@ pub fn submodule_branches_containing(
             .stdout_lossy()
             .lines()
             .filter(|name| !name.ends_with("/HEAD"))
-            .map(str::to_owned)
+            .map(|full| names.git_name(full).to_owned())
             .collect();
         branches = Some(match branches {
             None => found,

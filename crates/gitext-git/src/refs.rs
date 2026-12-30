@@ -4,7 +4,7 @@
 //! `GitModule.GetRefs`/`ParseRefs` (`GitModule.cs:3343-3425`), plus the `HEAD` handling of the
 //! revision grid (`RevisionGridControl.PerformRefreshRevisionsCore`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::error::{GitError, Result};
@@ -40,6 +40,8 @@ pub struct GitRef {
     pub kind: RefKind,
     /// `true` for the local branch that HEAD points to.
     pub is_checked_out: bool,
+    /// The short name is not enough to mean this ref, see [`git_name`](Self::git_name).
+    pub qualified: bool,
 }
 
 impl GitRef {
@@ -54,6 +56,21 @@ impl GitRef {
         self.full_name
             .strip_prefix(prefix)
             .unwrap_or(&self.full_name)
+    }
+
+    /// The name to hand git where it takes a revision, and to show beside refs of other kinds:
+    /// the [short one](Self::short_name), or `heads/x`, `tags/x`, `remotes/x` where that would
+    /// mean another ref, see the function [`git_name`]. Commands that take the name of one kind
+    /// of ref (`git branch -d`, `git checkout <branch>`, `git tag -d`, refspecs) want the short
+    /// name, or the full one.
+    pub fn git_name(&self) -> &str {
+        if self.qualified {
+            self.full_name
+                .strip_prefix("refs/")
+                .unwrap_or(&self.full_name)
+        } else {
+            self.short_name()
+        }
     }
 
     /// The remote name of a remote branch (`origin` for `refs/remotes/origin/main`). Assumes the
@@ -79,6 +96,75 @@ impl GitRef {
     pub fn is_annotated_tag(&self) -> bool {
         self.tag_object.is_some()
     }
+}
+
+/// The name to hand git for the ref `full`, where it takes a revision (`merge`, `rebase`, `log`,
+/// `reset`), in a repository whose refs `exists` knows.
+///
+/// git reads a short name `x` as the first there is of `x`, `refs/x`, `refs/tags/x`,
+/// `refs/heads/x` and `refs/remotes/x`. Where that is not `full`, this is `heads/x`, `tags/x` or
+/// `remotes/x`, which git reads as `refs/<that>` before anything else and still names nicely in a
+/// merge message. A local branch keeps its short name beside a remote branch of that name, which
+/// it wins over; a tag beside a branch is told apart though it would win, so that a list with
+/// both never reads the same twice.
+pub fn git_name(full: &str, exists: impl Fn(&str) -> bool) -> &str {
+    let kinds: [(&str, &[&str]); 3] = [
+        ("refs/heads/", &["refs/tags/"]),
+        ("refs/tags/", &["refs/heads/", "refs/remotes/"]),
+        ("refs/remotes/", &["refs/tags/", "refs/heads/"]),
+    ];
+    let Some((short, others)) = kinds
+        .iter()
+        .find_map(|&(prefix, others)| Some((full.strip_prefix(prefix)?, others)))
+    else {
+        return full;
+    };
+    // `HEAD`, `ORIG_HEAD` and the like are files of the git directory, and a full object id is
+    // read as that object: both come before any ref.
+    let reserved = short.ends_with("HEAD")
+        && short.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+        || ObjectId::from_hex(short.as_bytes()).is_some();
+    let taken = reserved
+        || (short.starts_with("refs/") && exists(short))
+        || exists(&format!("refs/{short}"))
+        || others
+            .iter()
+            .any(|prefix| exists(&format!("{prefix}{short}")));
+    match full.strip_prefix("refs/") {
+        Some(longer) if taken => longer,
+        _ => short,
+    }
+}
+
+/// The names of all refs of a repository, to tell what git reads a short name as.
+#[derive(Debug, Clone, Default)]
+pub struct RefNames(HashSet<String>);
+
+impl RefNames {
+    /// Blocks; run it off the UI thread.
+    pub fn load(runner: &GitRunner) -> Result<Self> {
+        let out = runner.run_ok(["for-each-ref", "--format=%(refname)"])?;
+        Ok(Self(
+            out.stdout_lossy().lines().map(str::to_owned).collect(),
+        ))
+    }
+
+    /// [`git_name`] of the ref `full` among these.
+    pub fn git_name<'a>(&self, full: &'a str) -> &'a str {
+        git_name(full, |name| self.0.contains(name))
+    }
+}
+
+/// The branch HEAD is on, without `refs/heads/`; `None` on a detached HEAD. Not
+/// `symbolic-ref --short`, which says `heads/x` where a tag or remote branch is called `x` too,
+/// and `heads/x` is no branch name to `checkout`, `rebase` or the configuration.
+pub fn head_branch(runner: &GitRunner) -> Result<Option<String>> {
+    let out = runner.run(["symbolic-ref", "--quiet", "HEAD"])?;
+    Ok(out.success().then(|| {
+        let text = out.stdout_lossy();
+        let full = text.trim_end();
+        full.strip_prefix("refs/heads/").unwrap_or(full).to_owned()
+    }))
 }
 
 /// The state of `HEAD`.
@@ -250,9 +336,6 @@ impl RefsSnapshot {
                 None => return Err(bad()),
             };
             let full_name = String::from_utf8_lossy(name).into_owned();
-            if filter.excludes(&full_name) {
-                continue;
-            }
             let kind = if full_name.starts_with("refs/heads/") {
                 RefKind::LocalBranch
             } else if full_name.starts_with("refs/remotes/") {
@@ -272,8 +355,22 @@ impl RefsSnapshot {
                 tag_object: peeled.map(|_| object),
                 kind,
                 is_checked_out,
+                qualified: false,
             });
         }
+
+        // The refs that are filtered out take names too (`refs/stash`).
+        let names: HashSet<&str> = refs.iter().map(|r| r.full_name.as_str()).collect();
+        let qualified: Vec<bool> = refs
+            .iter()
+            .map(|r| {
+                git_name(&r.full_name, |name| names.contains(name)).len() > r.short_name().len()
+            })
+            .collect();
+        for (r, qualified) in refs.iter_mut().zip(qualified) {
+            r.qualified = qualified;
+        }
+        refs.retain(|r| !filter.excludes(&r.full_name));
 
         // `GitModule.ParseRefs`: hide `<remote>/HEAD` when the remote has another branch on the
         // same commit (a local branch has no remote, so it does not count).
