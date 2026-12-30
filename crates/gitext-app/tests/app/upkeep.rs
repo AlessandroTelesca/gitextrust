@@ -21,7 +21,7 @@ type App<'a> = Harness<'a, GitExtApp>;
 const IGNORE: &str = "Content of .gitignore";
 const EXCLUDE: &str = "Content of .git/info/exclude";
 const NO_REFLOGS: &str =
-    "Do not consider commits that are referenced only by an entry in a reflog to be reachable.";
+    "Do not consider commits that are referenced only by an entry in a \nreflog to be reachable.";
 const PRUNE: &str = "Remove all dangling objects";
 
 /// A commit repository, opened.

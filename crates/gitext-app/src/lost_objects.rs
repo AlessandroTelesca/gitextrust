@@ -404,23 +404,32 @@ impl LostWindow {
                     ui.checkbox(&mut commits, tr("Show commits and annotated tags"))
                         .on_hover_text(tr("To recover unreachable commits or annotated tags"));
                     ui.checkbox(&mut others, tr("Show blobs and trees"))
-                        .on_hover_text(
-                            tr("To recover contents of files once staged but mistakenly deleted"),
-                        );
+                        .on_hover_text(tr(
+                            "To recover contents of files once staged but mistakenly deleted",
+                        ));
                 });
                 ui.checkbox(
                     &mut options.no_reflogs,
-                    tr("Do not consider commits that are referenced only by an entry in a reflog to be reachable."),
+                    tr(
+                        "Do not consider commits that are referenced only by an entry in a \n\
+                         reflog to be reachable.",
+                    ),
                 );
                 ui.checkbox(
                     &mut options.unreachable,
-                    tr("Print out objects that exist but that aren't readable from any of the \
-                     reference nodes."),
+                    tr(
+                        "Print out objects that exist but that aren't readable from any of the \
+                        reference \nnodes.\n",
+                    )
+                    .trim_end(),
                 );
                 ui.checkbox(
                     &mut options.full,
-                    tr("Check not just objects in GIT_OBJECT_DIRECTORY ($GIT_DIR/objects), but also \
-                     the ones found in alternate object pools."),
+                    tr(
+                        "Check not just objects in GIT_OBJECT_DIRECTORY ($GIT_DIR/objects), \n\
+                        but also the ones found in alternate object pools.\n",
+                    )
+                    .trim_end(),
                 );
             });
         });

@@ -341,7 +341,7 @@ impl GridState {
         } else {
             p.tooltip_text
         };
-        let text = format!("{} {}", tr("Searching for:"), self.search.text);
+        let text = format!("{}{}", tr("Searching for: "), self.search.text);
         let font = FontId::new(metrics::UI_FONT_SIZE, FontFamily::Proportional);
         let painter = ui.painter_at(area);
         let galley = painter.layout_no_wrap(text.clone(), font, color);

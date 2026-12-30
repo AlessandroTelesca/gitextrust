@@ -420,7 +420,7 @@ impl ConflictsDialog {
             } else {
                 Icon::Warning
             };
-            self.prompt = Some(Prompt::Info(tr("Merge tool"), text.join("\n\n"), icon));
+            self.prompt = Some(Prompt::Info(tr("Mergetool"), text.join("\n\n"), icon));
         }
     }
 
@@ -823,7 +823,7 @@ impl ConflictsDialog {
     }
 
     fn show_tool(&mut self, ctx: &Context) {
-        let (abort, _) = dialogs::dialog(ctx, "merge_tool_dialog", tr("Merge tool"), 340.0, |ui| {
+        let (abort, _) = dialogs::dialog(ctx, "merge_tool_dialog", tr("Mergetool"), 340.0, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(tr("Waiting for the merge tool to close…"));
