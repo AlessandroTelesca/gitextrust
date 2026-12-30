@@ -251,7 +251,7 @@ fn row_menu(ui: &mut Ui, app: &GitExtApp, group: &Group, path: &Path, actions: &
             let category = category.map(str::to_owned);
             Action::Repos(RepoCommand::Assign(path.to_owned(), category))
         };
-        entry(ui, "(none)", current.is_some(), assign(None));
+        entry(ui, tr("(none)"), current.is_some(), assign(None));
         for category in favourites.categories() {
             let other = current != Some(category);
             entry(ui, category, other, assign(Some(category)));

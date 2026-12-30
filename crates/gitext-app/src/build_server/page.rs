@@ -626,7 +626,7 @@ impl BuildPage {
     fn github(&mut self, ui: &mut Ui) -> bool {
         let mut enter = false;
         group(ui, tr("GitHub Actions"), |ui| {
-            enter |= self.field(ui, "API URL", settings::GITHUB_API, GITHUB_API);
+            enter |= self.field(ui, tr("API URL"), settings::GITHUB_API, GITHUB_API);
             enter |= self.field(ui, tr("Owner"), settings::GITHUB_OWNER, "");
             enter |= self.field(ui, tr("Repository"), settings::GITHUB_REPOSITORY, "");
             enter |= self.token_field(ui, tr("API Token"));

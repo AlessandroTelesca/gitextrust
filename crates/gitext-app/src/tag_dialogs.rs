@@ -193,7 +193,7 @@ impl CreateDialog {
                 id: ui.make_persistent_id("create_tag_kind"),
                 size: vec2(width, metrics::TEXT_BOX_HEIGHT),
                 name: "",
-                shown: self.kind.label(),
+                shown: tr(self.kind.label()),
                 current: Kind::ALL.iter().position(|(kind, _)| *kind == self.kind),
                 focusable: true,
             }

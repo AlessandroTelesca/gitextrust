@@ -161,7 +161,13 @@ impl FileEditor {
     }
 
     fn title(&self) -> String {
-        trf("Edit {0}", &[&self.what.name()])
+        let name = self.what.name();
+        // GE translates the title of each of git's files as a whole.
+        let english = format!("Edit {name}");
+        match tr(&english) {
+            whole if whole != english => whole.to_owned(),
+            _ => trf("Edit {0}", &[&name]),
+        }
     }
 
     fn dirty(&self) -> bool {
@@ -395,11 +401,11 @@ impl FileEditor {
             let text = match self.what {
                 Edited::File(GitTextFile::GitAttributes) => tr(ATTRIBUTES_HELP).to_owned(),
                 Edited::File(GitTextFile::MailMap) => tr(MAILMAP_HELP).to_owned(),
-                _ => format!(
-                    "{}\n{}",
-                    tr(IGNORE_HELP),
-                    DEFAULT_IGNORE_PATTERNS.join("\n")
-                ),
+                _ => {
+                    // GE translates the help and its patterns as one text.
+                    let patterns = DEFAULT_IGNORE_PATTERNS.join("\n");
+                    tr(&format!("{IGNORE_HELP}\n{patterns}")).to_owned()
+                }
             };
             ui.add(egui::Label::new(text).wrap());
         });

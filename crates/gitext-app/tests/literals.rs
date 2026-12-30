@@ -53,7 +53,7 @@ const FUNCTIONS: &[(&str, &[usize])] = &[
     ("default_button_response", &[2]),
     ("dialog", &[2]),
     ("disabled_submenu", &[2]),
-    ("entry", &[2]),
+    ("entry", &[1, 2]),
     ("error_box", &[1, 2]),
     ("error_line", &[1]),
     ("field", &[1]),
@@ -142,6 +142,7 @@ fn the_scan_sees_what_it_is_meant_to() {
         r#"ui.label(RichText::new(if a { "Yes" } else { tr("No") }));"#
     ));
     assert!(caught(r#"error_line(ui, &format!("Failed: {e}"));"#));
+    assert!(caught(r#"self.field(ui, "Project name", key, "");"#));
     assert!(!caught(r#"let project = group(found, "project");"#));
     assert!(!caught(r#"ui.label(tr("Name"));"#));
     assert!(!caught(r#"ui.label(trf("{0} commits", &[&n]));"#));
@@ -331,11 +332,17 @@ fn is_shown(code: &[u8], at: usize) -> bool {
             end = start;
             continue;
         }
-        let table = if method { METHODS } else { FUNCTIONS };
-        return table.iter().any(|(sink, positions)| {
+        // `self.name(..)` is a helper of the type it is in, as `name(..)` is.
+        let own = method && code[..start - 1].ends_with(b"self");
+        let tables: &[&[(&str, &[usize])]] = match (method, own) {
+            (true, false) => &[METHODS],
+            (true, true) => &[METHODS, FUNCTIONS],
+            (false, _) => &[FUNCTIONS],
+        };
+        return tables.iter().copied().flatten().any(|(sink, positions)| {
             // A helper's name that others have too is one only where it draws.
             let drawn = code[open + 1..].trim_ascii_start().starts_with(b"ui");
-            let ours = method || drawn || !GENERIC.contains(sink);
+            let ours = (method && !own) || drawn || !GENERIC.contains(sink);
             let named = name == *sink || name.ends_with(&format!("::{sink}"));
             named && ours && positions.contains(&argument)
         });

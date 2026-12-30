@@ -101,7 +101,7 @@ pub(super) fn pull_button(
         submenu(ui, None, tr("Set default Pull button action"), |ui| {
             for &(action, text) in entries() {
                 let mark = (action == default).then_some("✓");
-                if menu_item(ui, Some(entry_icon(action)), text, mark, true).clicked() {
+                if menu_item(ui, Some(entry_icon(action)), tr(text), mark, true).clicked() {
                     actions.push(Action::Remote(RemoteCommand::SetDefaultPull(action)));
                     ui.close();
                 }
