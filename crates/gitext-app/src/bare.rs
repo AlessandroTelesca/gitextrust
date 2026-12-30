@@ -57,7 +57,8 @@ impl Action {
             | Action::GoTo(_)
             | Action::Clone
             | Action::Theme(_)
-            | Action::Repos(_) => false,
+            | Action::Repos(_)
+            | Action::Build(_) => false,
         }
     }
 }

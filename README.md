@@ -46,8 +46,7 @@ This is an independent project. It is not affiliated with or endorsed by the Git
 This is still not the whole of Git Extensions. The menus and toolbar follow it. Still missing, among
 others:
 
-- the other plugins (build servers) and translations
-- the build status of commits
+- translations
 
 ## What works today
 
@@ -379,6 +378,31 @@ The access token comes from git's credential helpers (`git credential fill`); th
 none itself. A token you type in is handed to the helper if you say so, and is otherwise kept only
 until the program ends. With the GitHub CLI, `gh auth login` and `gh auth setup-git` are all that is
 needed. A classic token needs the scope `public_repo`, or `repo` for private repositories too.
+
+### Build server integration
+
+The commit list can show what a build server says about each commit, for **GitHub Actions**,
+**GitLab**, **Jenkins**, **AppVeyor**, **Azure DevOps** (and Team Foundation Server) and
+**TeamCity**. It is off until you switch it on in **Settings > Build server integration**, for each
+repository; the settings are kept on this computer (`~/.config/gitextrust/build-servers/`). A
+`GitExtensions.settings` file in the repository only fills in the page, never switches anything on,
+and its `http` addresses become `https`. The page suggests GitHub or Azure DevOps from the remotes;
+nothing is asked of a server until you confirm.
+
+- The **build status column** (rightmost) has the newest build of each commit: its status and
+  description, the duration in the tooltip. A click or the commit's context menu ("Open build
+  report", "Open pull request page") opens the page in the browser. View > *Show build status icon*
+  and *Show build status text* choose its parts.
+- **Show build result page** adds the *Build Report* tab for a commit with a build: what is known of
+  it and a link to the page (there is no browser inside the window).
+- The server is asked every 10 seconds while builds run and every 2 minutes while none does, and
+  less often after failures. A failure is said once, in a line below the list.
+- **Logins** (guest, user and password, or token) are asked for when the server refuses, and are
+  kept only by git's credential helpers, under a host of their own ending in `.gitext-build.invalid`,
+  so that git's login for the same server is neither used nor changed. Without a helper they last
+  until the program ends. They go only to the server of the settings, over `http` only if you wrote
+  an `http` address yourself; an address without a scheme is `https`. NTLM and Kerberos are not
+  supported.
 
 ## Screenshots
 

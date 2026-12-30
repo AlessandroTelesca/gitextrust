@@ -227,5 +227,11 @@ of "Create new repository" sets a clone destination in a temporary folder first.
 
 A web API is asked only through `gitext_app::http::Client` (GET, POST and PATCH with JSON), from a
 thread of its own, and only when the user asks for something that needs it. A UI test points it at a
-server of its own on this computer (`set_update_api` in `update.rs`, `set_github_api` for GitHub); no
-test contacts a real one.
+server of its own on this computer (`set_update_api` in `update.rs`, `set_github_api` for GitHub,
+`set_build_server_api` for the public build services); no test contacts a real one.
+
+Build server integration is `gitext-app/src/build_server/`: one adapter per server in `adapters/`
+(blocking, turning answers into `BuildInfo`), `watcher.rs` (the polling thread), `settings.rs` (per
+repository, in the program's configuration folder), `login.rs` (git's credential helpers),
+`page.rs` (the settings page). `GitExtApp::set_build_server_second` shortens the watcher's pauses in
+tests.

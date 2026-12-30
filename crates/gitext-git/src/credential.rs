@@ -30,7 +30,13 @@ impl Credential {
     /// The one for `https://host`. `None` if a value holds a line break or a NUL, which the
     /// protocol cannot carry.
     pub fn new(host: &str, username: &str, password: &str) -> Option<Self> {
-        if [host, username, password]
+        Self::at(host, "", username, password)
+    }
+
+    /// [`Credential::new`] for one `path` below the host, which the helpers keep apart from
+    /// the others. An empty path is none.
+    pub fn at(host: &str, path: &str, username: &str, password: &str) -> Option<Self> {
+        if [host, path, username, password]
             .iter()
             .any(|v| v.contains(['\n', '\r', '\0']))
         {
@@ -38,7 +44,8 @@ impl Credential {
         }
         Some(Self {
             lines: format!(
-                "protocol=https\nhost={host}\nusername={username}\npassword={password}\n"
+                "{}username={username}\npassword={password}\n",
+                about(host, path)
             )
             .into_bytes(),
         })
@@ -76,10 +83,20 @@ pub fn credential_fill(
     host: &str,
     cancel: &CancelToken,
 ) -> Result<Option<Credential>> {
-    if host.contains(['\n', '\r', '\0']) {
+    credential_fill_at(runner, host, "", cancel)
+}
+
+/// [`credential_fill`] for one `path` below the host.
+pub fn credential_fill_at(
+    runner: &GitRunner,
+    host: &str,
+    path: &str,
+    cancel: &CancelToken,
+) -> Result<Option<Credential>> {
+    if [host, path].iter().any(|v| v.contains(['\n', '\r', '\0'])) {
         return Ok(None);
     }
-    let input = format!("protocol=https\nhost={host}\n\n");
+    let input = format!("{}\n", about(host, path));
     let (code, mut lines) = exchange(runner, "fill", input.as_bytes(), cancel)?;
     if code != Some(0) {
         return Ok(None);
@@ -91,6 +108,15 @@ pub fn credential_fill(
     let credential = Credential { lines };
     let filled = credential.password().is_some_and(|p| !p.is_empty());
     Ok(filled.then_some(credential))
+}
+
+/// The lines that say what a credential is for.
+fn about(host: &str, path: &str) -> String {
+    if path.is_empty() {
+        format!("protocol=https\nhost={host}\n")
+    } else {
+        format!("protocol=https\nhost={host}\npath={path}\n")
+    }
 }
 
 /// Tells the helpers that the credential worked, so that they keep it.
@@ -158,7 +184,17 @@ fn exchange(
     cancel: &CancelToken,
 ) -> Result<(Option<i32>, Vec<u8>)> {
     let runner = outside(runner);
-    let (mut command, _) = runner.command(["credential", verb]);
+    // git drops the path of a web address unless it is told to keep it.
+    let with_path = input
+        .split(|&b| b == b'\n')
+        .any(|l| l.starts_with(b"path="));
+    let keep: &[&str] = if with_path {
+        &["-c", "credential.useHttpPath=true"]
+    } else {
+        &[]
+    };
+    let args = keep.iter().copied().chain(["credential", verb]);
+    let (mut command, _) = runner.command(args);
     prepare(&mut command);
     let mut log = Logged::start(runner.cwd(), command.get_args());
     let mut group = Group {

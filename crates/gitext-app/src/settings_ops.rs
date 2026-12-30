@@ -5,6 +5,7 @@ use egui::Context;
 use gitext_git::GitRunner;
 
 use crate::GitExtApp;
+use crate::build_server::page::{BuildPage, Target};
 use crate::config::{
     CheckoutPrefs, ClonePrefs, CommitPrefs, ConfigDir, GridPrefs, LayoutPrefs, Prefs, RemotePrefs,
     ShellPrefs, StashPrefs, ThemeChoice,
@@ -53,7 +54,11 @@ impl GitExtApp {
         }
         let (git, error) = GitPage::new(runner, self.repo.is_some());
         errors.extend(error);
-        let mut dialog = SettingsDialog::new(self.settings_in_use(), git);
+        let build = BuildPage::new(self.build_target()).unwrap_or_else(|(page, error)| {
+            errors.push(error);
+            *page
+        });
+        let mut dialog = SettingsDialog::new(self.settings_in_use(), git, build);
         dialog.error = (!errors.is_empty()).then(|| errors.join("\n\n"));
         self.settings = Some(Box::new(dialog));
         ctx.request_repaint();
@@ -65,6 +70,22 @@ impl GitExtApp {
         if let Some(dialog) = &mut self.settings {
             dialog.show_plugin(id);
         }
+    }
+
+    /// The repository the build server page is about.
+    fn build_target(&self) -> Option<Target> {
+        let info = &self.repo.as_ref()?.info;
+        Some(Target {
+            common_dir: info.common_dir.clone(),
+            work_tree: info.work_tree.clone(),
+            folder: info
+                .root()
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            config: self.options.config_dir.clone()?,
+            git: self.build_git(),
+        })
     }
 
     fn settings_in_use(&self) -> AppSettings {
@@ -197,6 +218,14 @@ impl GitExtApp {
                 r.refresh_status();
             }
             self.windows.reload();
+        }
+        match dialog.build.save(ctx) {
+            Ok(Some(saved)) => {
+                errors.extend(saved.warning.clone());
+                self.build_settings_saved(ctx, saved);
+            }
+            Ok(None) => {}
+            Err(e) => errors.push(e),
         }
         dialog.error = (!errors.is_empty()).then(|| errors.join("\n\n"));
     }

@@ -39,6 +39,8 @@ pub(crate) enum Tab {
     Commit,
     Diff,
     FileTree,
+    /// Only there for a commit with a build, if the settings ask for it.
+    BuildReport,
 }
 
 /// Which kind of read is running.

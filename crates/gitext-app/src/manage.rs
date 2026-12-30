@@ -81,6 +81,7 @@ impl GitExtApp {
             && (self.manage.is_active()
                 || self.plugins.is_active()
                 || self.github.is_active()
+                || self.builds.is_active()
                 || self.settings.is_some())
     }
 
@@ -100,6 +101,7 @@ impl GitExtApp {
             && !self.repo_ops.is_active()
             && !self.plugins.is_active()
             && !self.github.is_active()
+            && !self.builds.is_active()
     }
 
     pub(crate) fn remotes_command(&mut self, ctx: &Context, command: RemotesCommand) {

@@ -63,6 +63,8 @@
 //! | `terminal` | which terminal that is |
 //! | `plugins` | the built-in plugins, their menu entries, settings and windows |
 //! | `github` | GitHub: fork and clone, pull requests, upstream remote, access tokens, REST API |
+//! | `build_server` | build status of commits from six build servers: column, report tab, settings |
+//! | `web` | addresses, times and texts of web servers, and opening their pages |
 //! | `upkeep` | the editors of git's files, "add to .gitignore", sparse working copy, maintenance |
 //! | `file_editor`, `ignore_dialog`, `sparse_window`, `lost_objects` | their windows |
 //! | `command_log_window` | the Git command log window |
@@ -90,6 +92,7 @@ mod branch_dialogs;
 mod branch_menu;
 mod branch_ops;
 mod browse;
+mod build_server;
 mod clone_dialog;
 mod clone_ops;
 mod command_log_window;
@@ -165,6 +168,7 @@ mod ui_chrome;
 mod update;
 mod upkeep;
 mod view_ops;
+mod web;
 mod windows;
 mod worktree_dialogs;
 mod worktree_menu;
@@ -274,6 +278,7 @@ pub(crate) enum Action {
     Upkeep(upkeep::UpkeepCommand),
     Plugin(plugins::PluginCommand),
     GitHub(github::Command),
+    Build(build_server::BuildCommand),
 }
 
 /// Top-level application state.
@@ -333,6 +338,8 @@ pub struct GitExtApp {
     /// The built-in plugins: their settings, window and background fetch.
     plugins: plugins::Plugins,
     github: github::GitHub,
+    /// The build server of the repository shown.
+    builds: build_server::BuildServers,
 }
 
 impl Default for GitExtApp {
@@ -443,6 +450,7 @@ impl GitExtApp {
             external,
             plugins,
             github: github::GitHub::default(),
+            builds: build_server::BuildServers::default(),
         }
     }
 
@@ -586,6 +594,7 @@ impl GitExtApp {
                     move || wake_ctx.request_repaint_of(ViewportId::ROOT),
                 ));
                 self.grid = GridState::default();
+                self.builds.close();
                 self.grid.view = prefs;
                 self.nav = navigate::Navigation::default();
                 ctx.request_repaint();
@@ -645,6 +654,7 @@ impl GitExtApp {
                     self.reload_lists();
                 }
                 Action::Refresh => {
+                    self.builds.poke();
                     if let Some(r) = &mut self.repo {
                         r.reload();
                         ctx.request_repaint();
@@ -682,6 +692,7 @@ impl GitExtApp {
                 Action::Upkeep(command) => self.upkeep_command(ctx, command),
                 Action::Plugin(command) => self.plugin_command(ctx, command),
                 Action::GitHub(command) => self.github_command(ctx, command),
+                Action::Build(command) => self.build_command(command),
                 Action::Tag(command) => self.tag_command(ctx, command),
                 Action::Remote(command) => {
                     if let Some(r) = &self.repo
@@ -949,6 +960,7 @@ impl GitExtApp {
             || self.manage.is_active()
             || self.plugins.is_active()
             || self.github.is_active()
+            || self.builds.is_active()
             || self.filter.dialog.is_some()
             || self.repo_ops.is_active()
             || self.nav.is_active()
@@ -1084,6 +1096,7 @@ impl GitExtApp {
         self.poll_plugins(&ctx);
         self.show_fetched(&ctx);
         self.poll_external(&ctx);
+        self.poll_builds(&ctx);
         self.ops.retain(self.repo.as_ref().map(|r| r.info.root()));
         let outcome = self.ops.poll();
         self.after_operation(&ctx, outcome);
@@ -1169,6 +1182,7 @@ impl GitExtApp {
             self.show_manage(&ctx);
             self.show_plugins(&ctx);
             self.show_github(&ctx);
+            self.show_build_login(&ctx);
             self.show_filter_dialog(&ctx);
             let outcome = self.clone.show(&ctx, self.remotes.prefs.keep_dialog_open);
             self.after_clone_action(&ctx, outcome);
@@ -1204,6 +1218,7 @@ impl GitExtApp {
             || self.manage.is_active()
             || self.plugins.is_active()
             || self.github.is_active()
+            || self.builds.is_active()
             || self.settings.is_some();
         self.windows.set_blocked(&ctx, blocked);
 

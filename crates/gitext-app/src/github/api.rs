@@ -12,6 +12,7 @@ pub(crate) use pulls::{Discussion, Entry, NewPullRequest, PullRequest};
 use super::remotes::{self, GITHUB, Slug};
 use crate::fmt;
 use crate::http::{Cancel, Client, Error, Response};
+use crate::web::{encode, one_line};
 
 /// Where github.com's API is, and the version of it that is asked for.
 const API: &str = "https://api.github.com";
@@ -21,7 +22,6 @@ const ENTERPRISE_VERSION: &str = "2022-11-28";
 const JSON: &str = "application/vnd.github+json";
 /// Lists are read page by page, this many at most.
 const PAGES: usize = 10;
-const LINE: usize = 500;
 
 /// An access token. `Debug` does not show it.
 #[derive(Clone, PartialEq, Eq)]
@@ -326,31 +326,9 @@ fn json_of(answer: &Response) -> Result<Value, Failure> {
     answer.json().map_err(|_| unreadable())
 }
 
-/// Characters that are not shown: controls, and the ones that reorder text.
-fn hidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
 /// A string of the server as one line.
 pub(crate) fn line(value: &Value) -> String {
-    let text = value.as_str().unwrap_or_default();
-    let shown = text.chars().map(|c| if hidden(c) { ' ' } else { c });
-    shown.take(LINE).collect::<String>().trim().to_owned()
-}
-
-/// Text for the query of an address.
-fn encode(text: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            // Writing to a String cannot fail.
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
+    one_line(value.as_str().unwrap_or_default())
 }
 
 /// The address of the next page, from the `Link` header.

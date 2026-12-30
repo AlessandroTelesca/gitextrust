@@ -9,15 +9,16 @@ use gitext_git::{CloneBranch, CloneOptions, CloneResult, GitRunner, add_remote, 
 use gitext_ui::theme::metrics;
 use gitext_ui::widgets;
 
+use super::Outcome;
 use super::api::{Kind, Listed, Repository};
 use super::git_job::{Done, Jobs};
 use super::session::{Account, Env, Task, finished};
-use super::{Outcome, open_web_page};
 use crate::branch_dialogs::{combo_box, error_line, group, labeled};
 use crate::browse::{ListScroll, note};
 use crate::dialogs;
 use crate::history_tools::path_field::{self, PathField};
 use crate::history_tools::table::{self, Row, column};
+use crate::web::open_page;
 
 const WIDTH: f32 = 744.0;
 const LIST_HEIGHT: f32 = 160.0;
@@ -342,7 +343,7 @@ impl ForkClone {
         ui.horizontal(|ui| {
             let button = egui::Button::new("Open github page");
             if ui.add_enabled(homepage.is_some(), button).clicked()
-                && !homepage.is_some_and(|page| open_web_page(ui.ctx(), &page))
+                && !homepage.is_some_and(|page| open_page(ui.ctx(), &page))
             {
                 self.error = Some("No homepage defined".to_owned());
             }

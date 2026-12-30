@@ -8,7 +8,7 @@ mod fork_clone;
 mod git_job;
 mod hosted;
 mod pull_requests;
-mod remotes;
+pub(crate) mod remotes;
 mod session;
 pub(crate) mod settings;
 mod upstream;
@@ -20,7 +20,6 @@ use gitext_git::GitRunner;
 use gitext_ui::{Icon, widgets};
 
 use crate::config::Prefs;
-use crate::desktop::open_url;
 use crate::plugins::PluginId;
 use crate::{Action, Dialog, GitExtApp};
 use api::Token;
@@ -176,17 +175,6 @@ struct Outcome {
     reload: bool,
     /// Another branch was checked out.
     checked_out: bool,
-}
-
-/// Open `address` in the browser if it is a web page; returns whether it is one.
-fn open_web_page(ctx: &Context, address: &str) -> bool {
-    let lower = address.to_ascii_lowercase();
-    let web = (lower.starts_with("https://") || lower.starts_with("http://"))
-        && !address.contains(|c: char| c.is_control() || c.is_whitespace());
-    if web {
-        open_url(ctx, address);
-    }
-    web
 }
 
 impl GitExtApp {

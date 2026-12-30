@@ -8,7 +8,7 @@ use super::dashboard::start_page;
 use super::tabs::tabs;
 use crate::config::CommitInfoPosition;
 use crate::repo::{LoadState, RepoView};
-use crate::{Action, GitExtApp, commit_info, grid, left_panel, operation_notice};
+use crate::{Action, GitExtApp, build_server, commit_info, grid, left_panel, operation_notice};
 
 /// The default grid share of the right column: `RowDefinitions="211,6,*"` of `RightSplitContainer`
 /// (`FormBrowse.axaml:~3123`) over the 509 px the column has in the default window
@@ -184,5 +184,6 @@ fn history(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
                 grid::show(ui, r, &mut app.grid, actions);
                 load_note(ui, r);
             }
+            build_server::notice(ui, app, actions);
         });
 }

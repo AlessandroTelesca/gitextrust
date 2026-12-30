@@ -209,8 +209,8 @@ pub use conflicts::{
     side_labels, write_conflict_stage,
 };
 pub use credential::{
-    Credential, credential_approve, credential_fill, credential_helper_configured,
-    credential_reject,
+    Credential, credential_approve, credential_fill, credential_fill_at,
+    credential_helper_configured, credential_reject,
 };
 pub use diff::{ChangeStatus, ChangedFile, DiffBase, DiffSpec, changed_files, parse_changed_files};
 pub use discover::{RepoInfo, discover};

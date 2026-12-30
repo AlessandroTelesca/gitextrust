@@ -3,9 +3,10 @@
 
 use serde_json::{Value, json};
 
-use super::{Api, Failure, Listed, Repository, hidden, line, unreadable};
+use super::{Api, Failure, Listed, Repository, line, unreadable};
 use crate::github::remotes::{self, Slug};
 use crate::http::Error;
+use crate::web::hidden;
 
 /// The text of a description, a comment or a commit message is cut here.
 const BODY: usize = 100_000;
@@ -215,44 +216,9 @@ fn block(value: &Value) -> String {
     text.trim_end().to_owned()
 }
 
-/// `2026-12-30T10:20:30Z`, or with an offset such as `+01:00`, as seconds since the unix epoch.
+/// A time of GitHub as seconds since the unix epoch.
 fn time(value: &Value) -> Option<i64> {
-    let text = value.as_str()?;
-    let number = |from: usize, to: usize| -> Option<i64> {
-        let digits = text.get(from..to)?;
-        digits.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
-        digits.parse().ok()
-    };
-    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
-    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // Howard Hinnant's days_from_civil.
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let at = days * 86_400 + hour * 3600 + minute * 60 + second;
-    // After the seconds: perhaps a fraction, then `Z` or the offset.
-    let rest = text.get(19..)?;
-    let rest = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
-    let offset = match rest.as_bytes().first() {
-        Some(b'+' | b'-') => {
-            let from = text.len() - rest.len();
-            let seconds = number(from + 1, from + 3)? * 3600 + number(from + 4, from + 6)? * 60;
-            if rest.starts_with('-') {
-                -seconds
-            } else {
-                seconds
-            }
-        }
-        _ => 0,
-    };
-    Some(at - offset)
+    crate::web::iso_time(value.as_str()?).map(|ms| ms.div_euclid(1000))
 }
 
 #[cfg(test)]

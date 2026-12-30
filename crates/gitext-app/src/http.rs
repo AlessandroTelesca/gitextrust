@@ -1,7 +1,8 @@
 //! A small client for web APIs that speak JSON, such as GitHub's and those of build servers.
 //!
 //! - GET, POST and PATCH below one base URL. `https`; plain `http` only to this computer (for
-//!   the tests' own servers).
+//!   the tests' own servers), or to a server whose `http` address the user wrote themselves
+//!   ([`Client::plain_allowed`]).
 //! - TLS is checked against the certificates the system trusts.
 //! - Redirects are followed to `https` only, and a redirect to another server gets none of the
 //!   headers of the client, so that a token stays where it belongs.
@@ -235,10 +236,20 @@ impl Client {
 
     /// [`Client::new`] with another time limit for each request.
     pub fn with_timeout(base: &str, timeout: Duration) -> Result<Client, Error> {
-        let mut base = Url::parse(base)?;
-        if !base.https && !is_local(&base.host) {
-            return Err(Error::Url(format!("{} is not https", base.text())));
+        let url = Url::parse(base)?;
+        if !url.https && !is_local(&url.host) {
+            return Err(Error::Url(format!("{} is not https", url.text())));
         }
+        Client::build(url, timeout)
+    }
+
+    /// [`Client::new`] that also takes `http` for another computer. Only for an address the
+    /// user wrote with `http://` themselves: what is sent there can be read on the way.
+    pub fn plain_allowed(base: &str) -> Result<Client, Error> {
+        Client::build(Url::parse(base)?, TIMEOUT)
+    }
+
+    fn build(mut base: Url, timeout: Duration) -> Result<Client, Error> {
         base.path.truncate(base.path.trim_end_matches('/').len());
         // rustls points to its aws-lc provider, for the post-quantum key exchange; that one
         // needs cmake or bindgen, `ring` only the C compiler.

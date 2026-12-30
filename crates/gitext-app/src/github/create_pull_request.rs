@@ -12,9 +12,10 @@ use gitext_ui::widgets;
 use super::api::{Failure, Kind, Listed, NewPullRequest};
 use super::hosted::{HostedRemote, Remotes};
 use super::session::{Account, Env, Task, finished};
-use super::{NO_REMOTE, Outcome, Repo, open_web_page};
+use super::{NO_REMOTE, Outcome, Repo};
 use crate::branch_dialogs::{error_line, group, labeled};
 use crate::dialogs;
+use crate::web::open_page;
 
 const WIDTH: f32 = 546.0;
 const LABEL: f32 = 112.0;
@@ -414,7 +415,7 @@ impl CreatePullRequest {
         ui.label("Done");
         ui.add(egui::Label::new(format!("Pull request #{} was created.", created.number)).wrap());
         if ui.link(&created.url).clicked() {
-            open_web_page(ui.ctx(), &created.url);
+            open_page(ui.ctx(), &created.url);
         }
     }
 

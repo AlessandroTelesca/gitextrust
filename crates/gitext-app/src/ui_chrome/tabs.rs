@@ -1,4 +1,4 @@
-//! The tab strip, and the Commit / Diff / File tree pages below the grid.
+//! The tab strip, and the Commit / Diff / File tree / Build Report pages below the grid.
 
 use egui::{Color32, Panel, Rect, Response, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use gitext_ui::theme::{icon_tint, metrics, palette};
@@ -6,6 +6,7 @@ use gitext_ui::{Icon, icons, widgets};
 
 use super::ui_font;
 use crate::browse::Tab;
+use crate::build_server::report;
 use crate::config::CommitInfoPosition;
 use crate::{Action, GitExtApp, commit_info, diff_tab, tree_tab};
 
@@ -147,22 +148,42 @@ pub(crate) fn join_tab(ui: &Ui, slot: Rect) {
         .rect_filled(join, 0.0, palette().tab_selected_bg);
 }
 
-/// Tab strip (Commit, Diff, File tree) and the page of the selected tab. With the commit info
-/// beside the grid there is no Commit tab.
+/// Tab strip (Commit, Diff, File tree, Build Report) and the page of the selected tab. With the
+/// commit info beside the grid there is no Commit tab, and without a build of the selected
+/// commit no Build Report tab.
 pub(super) fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) {
     let pages = [
         (Tab::Commit, Icon::CommitSummary, "Commit"),
         (Tab::Diff, Icon::Diff, "Diff"),
         (Tab::FileTree, Icon::FileTree, "File tree"),
+        (Tab::BuildReport, Icon::Information, "Build Report"),
     ];
     let below = app.layout.commit_info == CommitInfoPosition::Below;
-    let pages = &pages[usize::from(!below)..];
-    let (tab, selected_slot) = tab_strip(ui, pages, app.tab);
+    let build = app
+        .repo
+        .as_ref()
+        .filter(|_| app.builds.show_report())
+        .and_then(|r| app.grid.builds.get(&r.selected?))
+        .filter(|b| b.url.is_some())
+        .cloned();
+    let pages = &pages[usize::from(!below)..3 + usize::from(build.is_some())];
+    // The report of a commit without a build: the first page stands in for it.
+    let current = if app.tab == Tab::BuildReport && build.is_none() {
+        pages[0].0
+    } else {
+        app.tab
+    };
+    let (tab, selected_slot) = tab_strip(ui, pages, current);
     egui::CentralPanel::default()
         .frame(widgets::section_frame())
         .show(ui, |ui| {
             let Some(r) = &mut app.repo else { return };
-            match app.tab {
+            match current {
+                Tab::BuildReport => {
+                    if let Some(build) = &build {
+                        report::show(ui, build);
+                    }
+                }
                 Tab::Commit => {
                     if let Some(id) = commit_info::show(ui, r) {
                         actions.push(Action::GoTo(id));
@@ -176,7 +197,7 @@ pub(super) fn tabs(ui: &mut Ui, app: &mut GitExtApp, actions: &mut Vec<Action>) 
                 }
             }
         });
-    if tab != app.tab {
+    if tab != current {
         app.tab = tab;
         ui.ctx().request_repaint();
     }

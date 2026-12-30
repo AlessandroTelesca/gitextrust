@@ -192,6 +192,13 @@ pub struct Palette {
     /// egui's warning and error text (`ui.visuals()`).
     pub warn_fg: Color32,
     pub error_fg: Color32,
+    /// The build status of a commit, on the rows of the list and in the build report (GE's
+    /// `BuildStatusColumnProvider`: DarkGreen, DarkRed, Blue, OrangeRed; stopped is
+    /// [`Palette::text_muted`]).
+    pub build_success: Color32,
+    pub build_failure: Color32,
+    pub build_running: Color32,
+    pub build_unstable: Color32,
     /// Shadow of popups, menus and egui windows.
     pub popup_shadow: Color32,
 
@@ -545,6 +552,10 @@ pub const LIGHT: Palette = Palette {
     input_bg: rgb(0xFFFFFF),
     warn_fg: rgb(0xA8A800),
     error_fg: rgb(0xFF0000),
+    build_success: rgb(0x006400),  // GE DarkGreen
+    build_failure: rgb(0x8B0000),  // GE DarkRed
+    build_running: rgb(0x0000FF),  // GE Blue
+    build_unstable: rgb(0xA83200), // derived: GE OrangeRed #FF4500 is 3.4:1
     popup_shadow: Color32::from_black_alpha(48),
 
     dialog_border: rgb(0x808080),
@@ -727,6 +738,10 @@ pub const DARK: Palette = Palette {
     input_bg: rgb(0x2E2E2E),                     // axaml TextInputBackground
     warn_fg: rgb(0xE5E510),                      // css AnsiTerminalYellowForeNormal
     error_fg: rgb(0xFF7070),                     // derived: red #FF0000 is 3.2:1
+    build_success: rgb(0x7FD97F),                // derived from DarkGreen
+    build_failure: rgb(0xFF9E9E),                // derived from DarkRed
+    build_running: rgb(0x9CC4FF),                // derived from Blue
+    build_unstable: rgb(0xFFA466),               // derived from OrangeRed
     popup_shadow: Color32::from_black_alpha(96), // derived
 
     dialog_border: rgb(0x6B6B6B),     // axaml MenuRenderedBorder
@@ -1423,6 +1438,14 @@ mod tests {
             tooltip_error on tooltip_bg;
             warn_fg on window_bg;
             error_fg on window_bg control_bg;
+            build_success on window_bg panel_bg grid_row_alt grid_row_authored grid_row_hover
+                grid_row_selected_inactive;
+            build_failure on window_bg panel_bg grid_row_alt grid_row_authored grid_row_hover
+                grid_row_selected_inactive;
+            build_running on window_bg panel_bg grid_row_alt grid_row_authored grid_row_hover
+                grid_row_selected_inactive;
+            build_unstable on window_bg panel_bg grid_row_alt grid_row_authored grid_row_hover
+                grid_row_selected_inactive;
             close_hover_fg on close_hover_bg;
             file_selected_decoration on grid_row_selected;
             grid_row_selected_text on grid_row_selected;

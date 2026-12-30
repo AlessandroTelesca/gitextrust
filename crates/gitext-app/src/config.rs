@@ -647,6 +647,10 @@ pub struct GridPrefs {
     pub show_date_column: bool,
     /// The commit id column.
     pub show_id_column: bool,
+    /// GE's `ShowBuildStatusIconColumn` and `ShowBuildStatusTextColumn`: what the build status
+    /// column shows, where there is build server integration.
+    pub show_build_icon: bool,
+    pub show_build_text: bool,
     /// GE's `RevisionSortOrder`.
     pub sort: SortOrder,
 }
@@ -666,6 +670,8 @@ impl Default for GridPrefs {
             show_author_column: true,
             show_date_column: true,
             show_id_column: true,
+            show_build_icon: true,
+            show_build_text: true,
             sort: SortOrder::GitDefault,
         }
     }
@@ -674,7 +680,7 @@ impl Default for GridPrefs {
 /// The `yes`/`no` settings of [`GridPrefs`].
 type GridFlag = (&'static str, fn(&mut GridPrefs) -> &mut bool);
 
-const GRID_FLAGS: [GridFlag; 12] = [
+const GRID_FLAGS: [GridFlag; 14] = [
     ("show_artificial_commits", |p| {
         &mut p.show_artificial_commits
     }),
@@ -693,6 +699,8 @@ const GRID_FLAGS: [GridFlag; 12] = [
     ("show_author_column", |p| &mut p.show_author_column),
     ("show_date_column", |p| &mut p.show_date_column),
     ("show_id_column", |p| &mut p.show_id_column),
+    ("show_build_icon", |p| &mut p.show_build_icon),
+    ("show_build_text", |p| &mut p.show_build_text),
 ];
 
 fn sort_name(sort: SortOrder) -> &'static str {

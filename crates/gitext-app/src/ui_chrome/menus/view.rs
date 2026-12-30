@@ -112,11 +112,13 @@ pub(super) fn view_menu(ui: &mut Ui, app: &GitExtApp, actions: &mut Vec<Action>)
     let relative: GridFlag = |p| &mut p.relative_date;
     toggle(ui, app, "Show relative date", None, relative, actions);
     menu_separator(ui);
-    let columns: [(&str, GridFlag); 4] = [
+    let columns: [(&str, GridFlag); 6] = [
         ("Show revision graph column", |p| &mut p.show_graph_column),
         ("Show author name column", |p| &mut p.show_author_column),
         ("Show date column", |p| &mut p.show_date_column),
         ("Show SHA-1 column", |p| &mut p.show_id_column),
+        ("Show build status icon", |p| &mut p.show_build_icon),
+        ("Show build status text", |p| &mut p.show_build_text),
     ];
     for (text, flag) in columns {
         toggle(ui, app, text, None, flag, actions);

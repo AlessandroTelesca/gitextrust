@@ -599,6 +599,7 @@ fn the_settings_fit_the_smallest_window_and_the_tree_takes_the_arrow_keys() {
         "Appearance",
         "Confirmations",
         "Detailed",
+        "Build server integration",
         "Config",
     ];
     let inside = |h: &Harness<'_, GitExtApp>, role, label: &str| {
@@ -626,6 +627,7 @@ fn the_settings_fit_the_smallest_window_and_the_tree_takes_the_arrow_keys() {
         }
         inside(&h, Role::Label, &format!("Settings - {page}"));
     }
+    key(&mut h, Key::ArrowUp);
     key(&mut h, Key::ArrowUp);
     assert!(focused(&h, Role::Button, "Detailed"));
     // The tree is one stop: Tab goes into the page, and back.

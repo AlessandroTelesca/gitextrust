@@ -15,6 +15,8 @@ mod blame;
 mod branches;
 #[path = "app/browse.rs"]
 mod browse;
+#[path = "app/build_server.rs"]
+mod build_server;
 #[path = "app/clone.rs"]
 mod clone;
 #[path = "app/commit.rs"]

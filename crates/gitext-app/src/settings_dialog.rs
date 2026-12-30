@@ -17,6 +17,7 @@ use gitext_ui::theme::{metrics, palette};
 use gitext_ui::{Icon, widgets};
 
 use crate::branch_dialogs::{DropDown, error_line, group, labeled};
+use crate::build_server::page::BuildPage;
 use crate::config::{
     CheckoutPrefs, ClonePrefs, CommitPrefs, GridPrefs, PullAction, RejectedAction, RemotePrefs,
     ShellPrefs, StashPrefs, ThemeChoice,
@@ -59,17 +60,23 @@ enum Page {
     Appearance,
     Confirmations,
     Detailed,
+    BuildServer,
     GitConfig,
     Plugin(PluginId),
 }
 
 impl Page {
     /// The program's own pages and git's: the group each is listed under and its name.
-    const OWN: [(Page, &'static str, &'static str); 5] = [
+    const OWN: [(Page, &'static str, &'static str); 6] = [
         (Page::General, "Git Extensions", "General"),
         (Page::Appearance, "Git Extensions", "Appearance"),
         (Page::Confirmations, "Git Extensions", "Confirmations"),
         (Page::Detailed, "Git Extensions", "Detailed"),
+        (
+            Page::BuildServer,
+            "Git Extensions",
+            "Build server integration",
+        ),
         (Page::GitConfig, "Git", "Config"),
     ];
 
@@ -108,6 +115,8 @@ pub(crate) struct SettingsDialog {
     /// What the pages show and change.
     pub(crate) edit: AppSettings,
     pub(crate) git: GitPage,
+    /// The build server of the repository shown.
+    pub(crate) build: BuildPage,
     /// What could not be read or written: an error box lies over the dialog.
     pub(crate) error: Option<String>,
     /// The folder list below "Default clone destination".
@@ -118,12 +127,13 @@ pub(crate) struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    pub(crate) fn new(settings: AppSettings, git: GitPage) -> Self {
+    pub(crate) fn new(settings: AppSettings, git: GitPage, build: BuildPage) -> Self {
         Self {
             page: Page::General,
             before: settings.clone(),
             edit: settings,
             git,
+            build,
             error: None,
             browsing: false,
             folders: FolderBrowser::default(),
@@ -150,8 +160,8 @@ impl SettingsDialog {
         let title = self.page.title();
         let mut answer = Answer::Open;
         let ((), close) = dialogs::dialog(ctx, "settings_dialog", &title, width, |ui| {
-            // Grey while the error box lies over it.
-            if self.error.is_some() {
+            // Grey while the error box or a dialog of a page lies over it.
+            if self.error.is_some() || self.build.has_dialog() {
                 ui.disable();
             }
             let mut submit = false;
@@ -190,9 +200,10 @@ impl SettingsDialog {
                 answer = Answer::Apply { close: true };
             }
         });
-        if close {
+        if close && !self.build.has_dialog() {
             answer = Answer::Cancel;
         }
+        self.build.show_over(ctx);
         if let Some(error) = &self.error
             && dialogs::message(ctx, "Settings", error, Icon::Warning)
         {
@@ -278,6 +289,7 @@ impl SettingsDialog {
             Page::Appearance => self.appearance(ui),
             Page::Confirmations => self.confirmations(ui),
             Page::Detailed => self.detailed(ui),
+            Page::BuildServer => return self.build.show(ui),
             Page::GitConfig => return self.git.show(ui),
             Page::Plugin(id) => return (id.plugin().settings)(ui, &mut self.edit.plugins),
         }
@@ -312,7 +324,8 @@ impl SettingsDialog {
             );
             let mut folder = edit.clone.destination.clone().unwrap_or_default();
             labeled(ui, "Default clone destination", CAPTION, |ui, label| {
-                let width = ui.available_width() - 80.0 - ui.spacing().item_spacing.x;
+                // Not less than a few letters, in the narrowest window.
+                let width = (ui.available_width() - 80.0 - ui.spacing().item_spacing.x).max(40.0);
                 let field = ui
                     .add_sized(
                         vec2(width, metrics::TEXT_BOX_HEIGHT),

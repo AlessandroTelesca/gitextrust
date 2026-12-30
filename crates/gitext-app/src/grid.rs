@@ -24,13 +24,17 @@ use crate::Action;
 use crate::artificial::{self, Artificial, is_artificial};
 use crate::branch_menu::{Picked, revision_menu};
 use crate::branch_ops::BranchCommand;
+use crate::build_server::BuildColumn;
+use crate::build_server::model::{BuildInfo, Builds};
+use crate::build_server::report::status_color;
 use crate::commit_info::full_message;
 use crate::config::GridPrefs;
 use crate::fmt;
 use crate::graph_paint::{COLUMN_LEFT_MARGIN, cell_metrics, graph_column_width, paint_graph_row};
 use crate::remote_ops::RemoteCommand;
 use crate::repo::RepoView;
-use crate::ui_chrome::context_menu;
+use crate::ui_chrome::{context_menu, menu_item, menu_separator};
+use crate::web::open_page;
 
 /// Default width of the author column (`AuthorNameColumnProvider`).
 pub const AUTHOR_WIDTH: f32 = 130.0;
@@ -42,6 +46,9 @@ pub const ID_WIDTH: f32 = 60.0;
 pub const MIN_COLUMN_WIDTH: f32 = 25.0;
 /// Smallest width of the message column: a ref label and the start of the subject.
 const MIN_MESSAGE_WIDTH: f32 = 180.0;
+/// The build status column (GE's `BuildStatusColumnProvider`): with a text, and its symbol only.
+const BUILD_WIDTH: f32 = 150.0;
+const BUILD_ICON_WIDTH: f32 = 16.0 + COLUMN_LEFT_MARGIN;
 /// What the author and date columns shrink to first: a name and a relative date still read.
 const READABLE_WIDTHS: [f32; 2] = [70.0, 95.0];
 /// Seconds the quick search waits for the next key (`RevisionGridQuickSearchTimeout`).
@@ -56,6 +63,12 @@ pub struct GridState {
     pub date_w: f32,
     /// Commit id column width.
     pub id_w: f32,
+    /// Build status column width, when it shows a text.
+    pub build_w: f32,
+    /// The builds of the commits, from the build server.
+    pub(crate) builds: Builds,
+    /// What the build status column shows; `None` without build server integration.
+    pub(crate) build_column: Option<BuildColumn>,
     scroll_offset: f32,
     viewport_h: f32,
     /// Row to bring into view on the next frame.
@@ -68,7 +81,8 @@ pub struct GridState {
     pub want_focus: bool,
     /// The columns of the last painted row, for the dividers.
     shown: Option<Columns>,
-    /// The column divider being dragged (`author`, `date` or `id`), if a press began in its band.
+    /// The column divider being dragged (`author`, `date`, `id` or `build`), if a press began in
+    /// its band.
     divider_drag: Option<&'static str>,
     /// Whether the grid had keyboard focus in the last frame.
     pub focused: bool,
@@ -90,6 +104,9 @@ impl Default for GridState {
             author_w: AUTHOR_WIDTH,
             date_w: DATE_WIDTH,
             id_w: ID_WIDTH,
+            build_w: BUILD_WIDTH,
+            builds: Builds::default(),
+            build_column: None,
             scroll_offset: 0.0,
             viewport_h: 0.0,
             reveal: None,
@@ -358,6 +375,38 @@ fn row_text_color(p: &Palette, highlighted: bool, grayed: bool) -> Color32 {
     }
 }
 
+/// What the build status column shows of `build`.
+fn build_text(column: BuildColumn, build: &BuildInfo) -> String {
+    match column {
+        BuildColumn { icon: true, text } if text && !build.description.is_empty() => {
+            format!("{} {}", build.status.symbol(), build.description)
+        }
+        BuildColumn { icon: true, .. } => build.status.symbol().to_owned(),
+        BuildColumn { .. } => build.description.clone(),
+    }
+}
+
+/// The entries of a commit's menu that its build adds.
+fn build_entries(ui: &mut Ui, build: Option<&BuildInfo>) {
+    let Some(build) = build else { return };
+    let entries = [
+        ("Open build report", &build.url),
+        ("Open pull request page", &build.pull_request_url),
+    ];
+    if entries.iter().all(|(_, url)| url.is_none()) {
+        return;
+    }
+    menu_separator(ui);
+    for (text, url) in entries {
+        if let Some(url) = url
+            && menu_item(ui, None, text, None, true).clicked()
+        {
+            open_page(ui.ctx(), url);
+            ui.close();
+        }
+    }
+}
+
 /// Map a git ref to the label kind of the UI crate.
 pub fn label_kind(r: &GitRef) -> RefKind {
     match r.kind {
@@ -449,6 +498,8 @@ pub struct Columns {
     pub date: (f32, f32),
     /// Commit id column.
     pub id: (f32, f32),
+    /// Build status column.
+    pub build: (f32, f32),
 }
 
 impl Columns {
@@ -464,8 +515,13 @@ impl Columns {
             width(st.view.show_date_column, st.date_w),
             width(st.view.show_id_column, st.id_w),
         ];
+        let mut build_w = match st.build_column {
+            Some(BuildColumn { text: true, .. }) => st.build_w,
+            Some(_) => BUILD_ICON_WIDTH,
+            None => 0.0,
+        };
         let room = right - msg_left - MIN_MESSAGE_WIDTH;
-        let mut over = widths.iter().sum::<f32>() - room;
+        let mut over = widths.iter().sum::<f32>() + build_w - room;
         for floors in [READABLE_WIDTHS, [MIN_COLUMN_WIDTH; 2]] {
             for (width, floor) in widths.iter_mut().zip(floors) {
                 let cut = over.min(*width - floor).max(0.0);
@@ -473,15 +529,19 @@ impl Columns {
                 over -= cut;
             }
         }
+        // Then the build column, down to its symbol.
+        build_w -= over.min(build_w - BUILD_ICON_WIDTH).max(0.0);
         let [author_w, date_w, id_w] = widths;
-        let msg_right = (right - id_w - date_w - author_w)
+        let msg_right = (right - build_w - id_w - date_w - author_w)
             .max(msg_left + MIN_MESSAGE_WIDTH)
             .min(right)
             .max(msg_left);
         // Where even that does not fit, the columns on the right are cut off.
-        let id_left = (right - id_w).max(msg_right);
-        let date_left = (right - id_w - date_w).max(msg_right);
-        let id = (id_left, right.max(id_left));
+        let build_left = (right - build_w).max(msg_right);
+        let id_left = (right - build_w - id_w).max(msg_right);
+        let date_left = (right - build_w - id_w - date_w).max(msg_right);
+        let build = (build_left, right.max(build_left));
+        let id = (id_left, build_left);
         let date = (date_left, id_left);
         let author = (msg_right, date_left);
         Columns {
@@ -490,6 +550,7 @@ impl Columns {
             author,
             date,
             id,
+            build,
         }
     }
 }
@@ -1021,6 +1082,23 @@ fn show_inner(
                 ref_nodes
             };
 
+            let build = st
+                .build_column
+                .and_then(|column| Some((column, st.builds.get(&rev.id)?.clone())));
+            let build_cell = Rect::from_x_y_ranges(cols.build.0..=cols.build.1, rect.y_range());
+            if let Some((column, build)) = &build {
+                let highlighted = selected && has_focus;
+                paint_text(
+                    &painter,
+                    cols.build.0 + COLUMN_LEFT_MARGIN.min(4.0),
+                    cy,
+                    cols.build.1,
+                    &build_text(*column, build),
+                    font.clone(),
+                    status_color(p, build.status, highlighted, text_color),
+                );
+            }
+
             // Accessibility nodes (and clicks) for the visible row and its ref labels.
             resp.widget_info(|| {
                 WidgetInfo::selected(Role::ListItem, true, selected, rev.subject.clone())
@@ -1063,8 +1141,45 @@ fn show_inner(
                         bisecting,
                     };
                     revision_menu(ui, rev, &message(), None, &picked, actions);
+                    build_entries(ui, st.builds.get(&rev.id).map(|b| &**b));
                 }
             });
+            // The status over its column: a click opens the build's page, as GE's column does.
+            if let Some((_, build)) = &build {
+                let r = ui.interact(build_cell, resp.id.with("build"), Sense::click());
+                r.widget_info(|| {
+                    let text = format!("Build status: {}", build.tooltip_text());
+                    let role = match build.url {
+                        Some(_) => Role::Link,
+                        None => Role::Label,
+                    };
+                    WidgetInfo::labeled(role, true, text)
+                });
+                let r = match build.url {
+                    Some(_) => r.on_hover_cursor(CursorIcon::PointingHand),
+                    None => r,
+                };
+                let r = r.on_hover_text(build.tooltip_text());
+                match &build.url {
+                    Some(url) => {
+                        if r.clicked() {
+                            open_page(ui.ctx(), url);
+                        }
+                    }
+                    None => clicked |= r.clicked(),
+                }
+                clicked |= r.secondary_clicked();
+                secondary |= r.secondary_clicked();
+                context_menu(&r, |ui| {
+                    let selection = st.selection(Some(rev.id));
+                    let picked = Picked {
+                        selection: &selection,
+                        bisecting: view.bisect().is_some(),
+                    };
+                    revision_menu(ui, rev, &message(), None, &picked, actions);
+                    build_entries(ui, Some(build));
+                });
+            }
             for (i, (node, name)) in ref_nodes.iter().enumerate() {
                 let r = ui.interact(*node, resp.id.with(("ref", i)), Sense::click());
                 r.widget_info(|| WidgetInfo::labeled(Role::Label, true, *name));
@@ -1077,6 +1192,7 @@ fn show_inner(
                         bisecting: view.bisect().is_some(),
                     };
                     revision_menu(ui, rev, &message(), Some(name), &picked, actions);
+                    build_entries(ui, st.builds.get(&rev.id).map(|b| &**b));
                 });
             }
             if clicked {
@@ -1134,6 +1250,11 @@ fn show_inner(
             ("author", shown.author, st.view.show_author_column),
             ("date", shown.date, st.view.show_date_column),
             ("id", shown.id, st.view.show_id_column),
+            (
+                "build",
+                shown.build,
+                st.build_column.is_some_and(|c| c.text),
+            ),
         ]
         .into_iter()
         .filter(|&(_, _, shown)| shown)
@@ -1171,6 +1292,7 @@ fn show_inner(
             let (w, (left, right)) = match name {
                 "author" => (&mut st.author_w, shown.author),
                 "date" => (&mut st.date_w, shown.date),
+                "build" => (&mut st.build_w, shown.build),
                 _ => (&mut st.id_w, shown.id),
             };
             if delta != 0.0 {
